@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish or update (defaults to v<package.json version>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run full verification suite
+        run: npm run verify
+
+      - name: Publish .NET 10 Windows x64 single-file executable
+        run: |
+          dotnet publish desktop/MihomoForge.Desktop.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -o desktop/publish
+          Get-ChildItem desktop/publish -Filter '*.xml' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+          if (-not (Test-Path "desktop/publish/MihomoForge.exe")) {
+            throw "desktop/publish/MihomoForge.exe not found"
+          }
+
+      - name: Prepare release assets & notes
+        id: prep
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkg = Get-Content -Raw "package.json" | ConvertFrom-Json
+          if ($env:REF_TYPE -eq "tag" -and $env:REF_NAME) {
+            $tag = $env:REF_NAME.Trim()
+          } elseif ($env:INPUT_TAG -and $env:INPUT_TAG.Trim()) {
+            $tag = $env:INPUT_TAG.Trim()
+          } else {
+            $tag = "v$($pkg.version)"
+          }
+          $ver = $tag.TrimStart("v")
+
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          Copy-Item -Path "desktop/publish/MihomoForge.exe" -Destination "release-assets/MihomoForge.exe" -Force
+
+          $exeItem = Get-Item "release-assets/MihomoForge.exe"
+          $exeBytes = $exeItem.Length
+          $exeMb = [math]::Round($exeBytes / 1MB, 2)
+          $exeHash = (Get-FileHash "release-assets/MihomoForge.exe" -Algorithm SHA256).Hash
+          $htmlHash = (Get-FileHash "dist/mihomo-forge.html" -Algorithm SHA256).Hash
+
+          @(
+            "$exeHash  MihomoForge.exe"
+            "$htmlHash  mihomo-forge.html"
+          ) | Set-Content -Path "release-assets/SHA256SUMS.txt" -Encoding UTF8
+
+          $changelog = Get-Content -Raw "CHANGELOG.md" -Encoding UTF8
+          $pattern = "(?ms)^## \[" + [regex]::Escape($ver) + "\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+          $m = [regex]::Match($changelog, $pattern)
+          if ($m.Success) {
+            $notesBody = $m.Groups[1].Value.Trim()
+          } else {
+            $notesBody = "Mihomo Forge $tag 正式发布版本。"
+          }
+
+          $notesBody = [regex]::Replace(
+            $notesBody,
+            '\[([^\]]+)\]\(((?!https?://|#)[^)]+)\)',
+            {
+              param($match)
+              $label = $match.Groups[1].Value
+              $rel = $match.Groups[2].Value.TrimStart("./")
+              $encoded = ($rel.Split("/") | ForEach-Object { [uri]::EscapeDataString($_) }) -join "/"
+              "[$label](https://github.com/$($env:REPO)/blob/$tag/$encoded)"
+            }
+          )
+
+          $guideUrl = "https://github.com/$($env:REPO)/blob/$tag/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md"
+
+          $lines = @(
+            "## Mihomo Forge $tag"
+            ""
+            $notesBody
+            ""
+            "---"
+            ""
+            "### 下载与校验（Windows x64）"
+            ""
+            "| 文件 | 体积 | SHA256 |"
+            "|---|---|---|"
+            ('| `MihomoForge.exe` | {0} MB ({1} B) | `{2}` |' -f $exeMb, $exeBytes, $exeHash)
+            ""
+            "### 运行环境要求"
+            ""
+            "- [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)（框架依赖单文件必须）"
+            "- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 通常自带）"
+            "- 使用说明：[docs/使用说明.md]($guideUrl)"
+          )
+          $lines -join "`n" | Set-Content -Path "release-assets/release-notes.md" -Encoding UTF8
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.prep.outputs.tag }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          gh release view "$env:TAG" 2>&1 | Out-Null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($exists) {
+            gh release upload "$env:TAG" "release-assets/MihomoForge.exe" "release-assets/SHA256SUMS.txt" --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit "$env:TAG" --title "Mihomo Forge $env:TAG" --notes-file "release-assets/release-notes.md"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create "$env:TAG" "release-assets/MihomoForge.exe" "release-assets/SHA256SUMS.txt" --title "Mihomo Forge $env:TAG" --notes-file "release-assets/release-notes.md" --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
