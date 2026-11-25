@@ -1,0 +1,272 @@
+#!/usr/bin/env node
+// Mihomo Forge CLI（Node ESM，仅使用 node: 内置模块）。
+// 架构与 CLI 用法见 docs/ARCHITECTURE.md：
+//   node src/cli.mjs gen <project.json> [-o outDir] [--full [--base verge|mihomo] [--tun]]
+//   node src/cli.mjs gen --sample [-o outDir] [--full ...]
+//   node src/cli.mjs check <project.json>
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { VERSION, normalizeProject, validateProject, buildArtifacts, buildFullConfig, buildOverrideScript } from "./engine.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "..");
+const SAMPLE_FILE = path.join(ROOT, "examples", "project.sample.json");
+const DEFAULT_OUT_DIR = "out";
+const MERGE_NAME = "forge-merge.yaml";
+const SCRIPT_NAME = "forge-script.js";
+const CONFIG_NAME = "forge-config.yaml";
+const OVERRIDE_NAME = "forge-override.js";
+
+const USAGE = `Mihomo Forge v${VERSION} - CLI (zero-dependency)
+
+用法:
+  node src/cli.mjs gen <project.json> [-o outDir] [--full [--base verge|mihomo] [--tun]] [--override]
+  node src/cli.mjs gen --sample [-o outDir] [--full ...] [--override]
+     写入 forge-merge.yaml / forge-script.js；加 --full 额外写 forge-config.yaml；
+     设了 carrierProvider 或加 --override 时写 forge-override.js
+  node src/cli.mjs check <project.json>             只校验，不写文件
+  node src/cli.mjs check --sample                   校验示例工程
+
+选项:
+  -o, --out <dir>   输出目录（缺省 ./out）
+  --full            额外生成单文件完整配置 forge-config.yaml
+  --base <name>     --full 的基础段：verge（缺省，交给 Verge）/ mihomo（完整）
+  --tun             --full + base=mihomo 时输出 TUN 配置
+  --override        额外生成主订阅覆写脚本 forge-override.js（设了 carrierProvider 时默认写入）
+  -h, --help        显示帮助
+`;
+
+function stdout(line) {
+  process.stdout.write(String(line) + "\n");
+}
+
+function stderr(line) {
+  process.stderr.write(String(line) + "\n");
+}
+
+function die(lines) {
+  for (const line of Array.isArray(lines) ? lines : [lines]) stderr(line);
+  process.exit(1);
+}
+
+function parseArgs(argv) {
+  const args = { command: null, project: null, outDir: DEFAULT_OUT_DIR, sample: false, help: false, full: false, base: null, tun: false, override: false };
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "-h" || arg === "--help") {
+      args.help = true;
+    } else if (arg === "--sample") {
+      args.sample = true;
+    } else if (arg === "--full") {
+      args.full = true;
+    } else if (arg === "--override") {
+      args.override = true;
+    } else if (arg === "--base") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("-")) die(`缺少 --base 后面的预设（verge / mihomo）。\n\n${USAGE}`);
+      args.base = value;
+      i += 1;
+    } else if (arg.startsWith("--base=") && arg.length > "--base=".length) {
+      args.base = arg.slice("--base=".length);
+    } else if (arg === "--tun") {
+      args.tun = true;
+    } else if (arg === "-o" || arg === "--out") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("-")) die(`缺少 -o/--out 后面的输出目录。\n\n${USAGE}`);
+      args.outDir = value;
+      i += 1;
+    } else if (arg.startsWith("--out=") && arg.length > "--out=".length) {
+      args.outDir = arg.slice("--out=".length);
+    } else if (arg === "--") {
+      for (let j = i + 1; j < argv.length; j += 1) positional.push(argv[j]);
+      break;
+    } else if (arg.startsWith("-") && arg.length > 1) {
+      die(`未知参数: ${arg}\n\n${USAGE}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  if (positional.length > 2) die(`多余的参数: ${positional.slice(2).join(" ")}\n\n${USAGE}`);
+  args.command = positional[0] || null;
+  args.project = positional[1] || null;
+  return args;
+}
+
+function readProjectFile(file) {
+  const abs = path.resolve(process.cwd(), file);
+  let text;
+  try {
+    text = fs.readFileSync(abs, "utf8");
+  } catch (error) {
+    die([`无法读取工程文件: ${abs}`, String(error && error.message ? error.message : error)]);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    die([`JSON 解析失败: ${abs}`, String(error && error.message ? error.message : error)]);
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    die(`工程文件必须是 JSON 对象: ${abs}`);
+  }
+  return { raw, file: abs };
+}
+
+function loadProject(args) {
+  const source = args.sample ? SAMPLE_FILE : args.project;
+  if (!source) {
+    die([args.command === "gen" ? "缺少工程文件：gen <project.json> 或 gen --sample" : "缺少工程文件：check <project.json> 或 check --sample", "", USAGE.trimEnd()]);
+  }
+  const { raw, file } = readProjectFile(source);
+  const project = normalizeProject(raw);
+  const report = validateProject(project) || {};
+  const errors = Array.isArray(report.errors) ? report.errors : [];
+  const warnings = Array.isArray(report.warnings) ? report.warnings : [];
+  return { project, file, errors, warnings };
+}
+
+function displayPath(target) {
+  const relative = path.relative(process.cwd(), target);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return target;
+  return relative;
+}
+
+function printDiagnostics(errors, warnings) {
+  for (const warning of warnings) stdout(`[forge] warning: ${warning}`);
+  for (const error of errors) stderr(`[forge] error: ${error}`);
+}
+
+// 规则条数从产物自身数出来（每条 `  - "..."`），不依赖 meta.rules 的具体口径。
+function countRulesInMerge(merge) {
+  const index = merge.lastIndexOf("\nrules:");
+  if (index < 0) return 0;
+  const tail = merge.slice(index);
+  return tail.split("\n").filter((line) => /^ {2}- "/.test(line)).length;
+}
+
+function countCustomNodes(project) {
+  return Array.isArray(project.customNodes) ? project.customNodes.length : 0;
+}
+
+function countProviders(project) {
+  return Array.isArray(project.providers) ? project.providers.length : 0;
+}
+
+function countRegions(project) {
+  return Array.isArray(project.regions) ? project.regions.length : 0;
+}
+
+function cmdGen(args) {
+  const { project, file, errors, warnings } = loadProject(args);
+  printDiagnostics(errors, warnings);
+  if (errors.length > 0) {
+    stderr(`[forge] 校验失败：${errors.length} 个 error，未写入任何文件。`);
+    process.exit(1);
+  }
+
+  const artifacts = buildArtifacts(project);
+  const outDir = path.resolve(process.cwd(), args.outDir || DEFAULT_OUT_DIR);
+  fs.mkdirSync(outDir, { recursive: true });
+  const mergePath = path.join(outDir, MERGE_NAME);
+  const scriptPath = path.join(outDir, SCRIPT_NAME);
+  fs.writeFileSync(mergePath, artifacts.merge, "utf8");
+  fs.writeFileSync(scriptPath, artifacts.script, "utf8");
+
+  let config = "";
+  let configPath = null;
+  if (args.full) {
+    const fullOptions = {};
+    if (args.base) fullOptions.base = args.base;
+    if (args.tun) fullOptions.tun = true;
+    config = buildFullConfig(project, fullOptions);
+    configPath = path.join(outDir, CONFIG_NAME);
+    fs.writeFileSync(configPath, config, "utf8");
+  }
+
+  const writeOverride = args.override || Boolean(project.carrierProvider);
+  let override = "";
+  let overridePath = null;
+  if (writeOverride) {
+    override = artifacts.override || buildOverrideScript(project);
+    overridePath = path.join(outDir, OVERRIDE_NAME);
+    fs.writeFileSync(overridePath, override, "utf8");
+  }
+
+  const meta = artifacts.meta || {};
+  const groups = Array.isArray(meta.groups) ? meta.groups : [];
+  const rules = args.full
+    ? countRulesInMerge(config)
+    : (countRulesInMerge(artifacts.merge) || (Number.isInteger(meta.rules) ? meta.rules : 0));
+  const mergeBytes = Buffer.byteLength(artifacts.merge, "utf8");
+  const scriptBytes = Buffer.byteLength(artifacts.script, "utf8");
+  const providers = countProviders(project);
+  const customNodes = countCustomNodes(project);
+
+  stdout(`[forge] Mihomo Forge v${VERSION}`);
+  stdout(`[forge] project: ${displayPath(file)}`);
+  stdout(`[forge] providers: ${providers}${customNodes > 0 ? ` + p_custom (${customNodes} node${customNodes > 1 ? "s" : ""})` : ""}`);
+  if (project.carrierProvider) stdout(`[forge] carrier: ${project.carrierProvider}`);
+  stdout(`[forge] regions: ${countRegions(project)}`);
+  stdout(`[forge] groups: ${groups.length}`);
+  stdout(`[forge] rules: ${rules}`);
+  stdout(`[forge] merge: ${mergeBytes} bytes -> ${displayPath(mergePath)}`);
+  stdout(`[forge] script: ${scriptBytes} bytes -> ${displayPath(scriptPath)}`);
+  if (args.full && configPath) {
+    stdout(`[forge] config: ${Buffer.byteLength(config, "utf8")} bytes -> ${displayPath(configPath)}`);
+  }
+  if (writeOverride && overridePath) {
+    stdout(`[forge] override: ${Buffer.byteLength(override, "utf8")} bytes -> ${displayPath(overridePath)}`);
+  }
+  stdout(`[forge] done.`);
+}
+
+function cmdCheck(args) {
+  const { project, file, errors, warnings } = loadProject(args);
+  const items = project.rules && Array.isArray(project.rules.items) ? project.rules.items : [];
+  const nonDefault = items.filter((item) => item && item.source !== "default").length;
+  const ruleSource = project.ruleSource || {};
+  const sourceText = ruleSource.base === "custom" ? "custom(" + (ruleSource.custom || "") + ")" : (ruleSource.base || "fastly");
+  const customRuleProviders = Array.isArray(project.customRuleProviders) ? project.customRuleProviders.length : 0;
+  stdout(`[forge] Mihomo Forge v${VERSION} - check`);
+  stdout(`[forge] project: ${displayPath(file)}`);
+  stdout(
+    `[forge] providers: ${countProviders(project)}, customNodes: ${countCustomNodes(project)}, regions: ${countRegions(project)}, ` +
+      `rules: ${items.length} (default ${items.length - nonDefault} / custom+imported ${nonDefault}), ` +
+      `customRuleProviders: ${customRuleProviders}, ruleSource: ${sourceText}` +
+      (project.carrierProvider ? `, carrier: ${project.carrierProvider}` : "")
+  );
+  printDiagnostics(errors, warnings);
+  stdout(`[forge] ${errors.length} error(s), ${warnings.length} warning(s)`);
+  if (errors.length > 0) {
+    stderr("[forge] check failed.");
+    process.exit(1);
+  }
+  stdout("[forge] check passed.");
+}
+
+function main(argv) {
+  const args = parseArgs(argv);
+  if (args.help) {
+    stdout(USAGE);
+    return;
+  }
+  if (!args.command) die([USAGE.trimEnd(), "", "[forge] 缺少子命令。"].join("\n"));
+  if (args.command !== "gen" && (args.full || args.base !== null || args.tun || args.override)) {
+    die(["--full / --base / --tun / --override 只用于 gen 子命令。", "", USAGE.trimEnd()].join("\n"));
+  }
+  if (!args.full && (args.base !== null || args.tun)) {
+    die(["--base / --tun 只能与 --full 一起使用。", "", USAGE.trimEnd()].join("\n"));
+  }
+  if (args.base !== null && args.base !== "verge" && args.base !== "mihomo") {
+    die([`--base 只能是 verge 或 mihomo：${args.base}`, "", USAGE.trimEnd()].join("\n"));
+  }
+  if (args.command === "gen") return cmdGen(args);
+  if (args.command === "check") return cmdCheck(args);
+  die([`未知子命令: ${args.command}`, "", USAGE.trimEnd()].join("\n"));
+}
+
+main(process.argv.slice(2));

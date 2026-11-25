@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>Mihomo Forge v1.0.0 · Clash Verge / FlClash 原生配置工作台</title>
+  <script>
+    (function () {
+      try {
+        var mode = localStorage.getItem("mihomo-forge:theme:v1") || "light";
+        var bg = localStorage.getItem("mihomo-forge:theme-bg:v1");
+        var isDark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+        if (bg && /^#[0-9a-f]{6}$/i.test(bg)) {
+          document.documentElement.style.backgroundColor = bg;
+        } else {
+          document.documentElement.style.backgroundColor = isDark ? "#11131a" : "#f7f9ff";
+        }
+      } catch (e) { /* 忽略 */ }
+    })();
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

@@ -1,0 +1,170 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-surface: var(--md-sys-color-surface);
+  --color-surface-dim: var(--md-sys-color-surface-dim);
+  --color-surface-lowest: var(--md-sys-color-surface-container-lowest);
+  --color-surface-low: var(--md-sys-color-surface-container-low);
+  --color-surface-container: var(--md-sys-color-surface-container);
+  --color-surface-high: var(--md-sys-color-surface-container-high);
+  --color-surface-highest: var(--md-sys-color-surface-container-highest);
+  --color-on-surface: var(--md-sys-color-on-surface);
+  --color-on-surface-variant: var(--md-sys-color-on-surface-variant);
+
+  --color-primary: var(--md-sys-color-primary);
+  --color-on-primary: var(--md-sys-color-on-primary);
+  --color-primary-container: var(--md-sys-color-primary-container);
+  --color-on-primary-container: var(--md-sys-color-on-primary-container);
+
+  --color-secondary: var(--md-sys-color-secondary);
+  --color-on-secondary: var(--md-sys-color-on-secondary);
+  --color-secondary-container: var(--md-sys-color-secondary-container);
+  --color-on-secondary-container: var(--md-sys-color-on-secondary-container);
+
+  --color-tertiary: var(--md-sys-color-tertiary);
+  --color-on-tertiary: var(--md-sys-color-on-tertiary);
+  --color-tertiary-container: var(--md-sys-color-tertiary-container);
+  --color-on-tertiary-container: var(--md-sys-color-on-tertiary-container);
+
+  --color-outline: var(--md-sys-color-outline);
+  --color-outline-variant: var(--md-sys-color-outline-variant);
+
+  --color-error: var(--md-sys-color-error);
+  --color-on-error: var(--md-sys-color-on-error);
+  --color-error-container: var(--md-sys-color-error-container);
+  --color-on-error-container: var(--md-sys-color-on-error-container);
+
+  --color-success: var(--mf-color-success);
+  --color-success-container: var(--mf-color-success-container);
+  --color-on-success-container: var(--mf-color-on-success-container);
+
+  --color-warning: var(--mf-color-warning);
+  --color-warning-container: var(--mf-color-warning-container);
+  --color-on-warning-container: var(--mf-color-on-warning-container);
+
+  --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, monospace;
+}
+
+:root {
+  --md-sys-color-surface: #f7f9ff;
+  --md-sys-color-surface-dim: #d8dae3;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #f1f4fb;
+  --md-sys-color-surface-container: #eaeef7;
+  --md-sys-color-surface-container-high: #e4e8f2;
+  --md-sys-color-surface-container-highest: #dee2ec;
+  --md-sys-color-on-surface: #181c23;
+  --md-sys-color-on-surface-variant: #444753;
+
+  --md-sys-color-primary: #3b5be0;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #dfe4ff;
+  --md-sys-color-on-primary-container: #001552;
+
+  --md-sys-color-secondary: #585e72;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #dce2f9;
+  --md-sys-color-on-secondary-container: #151b2c;
+
+  --md-sys-color-tertiary: #735473;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #fed6fa;
+  --md-sys-color-on-tertiary-container: #2b122d;
+
+  --md-sys-color-outline: #747784;
+  --md-sys-color-outline-variant: #c4c6d5;
+
+  --md-sys-color-error: #ba1a1a;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #ffdad6;
+  --md-sys-color-on-error-container: #410002;
+
+  --mf-color-success: #146c43;
+  --mf-color-success-container: #d1fae5;
+  --mf-color-on-success-container: #064e3b;
+
+  --mf-color-warning: #9a5b13;
+  --mf-color-warning-container: #fef3c7;
+  --mf-color-on-warning-container: #78350f;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* 细窄 M3 风格滚动条 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--md-sys-color-outline-variant) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--md-sys-color-outline) 35%, transparent);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-outline) 60%, transparent);
+}
+
+/* View Transitions 圆形主题切换水波纹 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* CodeMirror 容器圆角与字号调优 */
+.cm-editor {
+  height: 100%;
+  font-family: var(--font-mono) !important;
+  font-size: 12.5px;
+  background-color: transparent !important;
+}
+
+.cm-editor.cm-focused {
+  outline: none !important;
+}
+
+.cm-gutters {
+  background-color: transparent !important;
+  border-right: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent) !important;
+  color: var(--md-sys-color-on-surface-variant) !important;
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

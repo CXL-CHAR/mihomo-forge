@@ -1,0 +1,90 @@
+# tests/fixtures/subscription.yaml
+# 一份“整订阅”样例（ACL4SSR 风格组名），用于测试导入规则解析与目标映射。
+# 注意：仅测试数据，URL/密码均为占位。
+
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+external-controller: 127.0.0.1:9090
+
+proxies:
+  - name: "🇭🇰 香港 01"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-128-gcm
+    password: "test-password-1"
+    udp: true
+  - name: "🇯🇵 日本 01"
+    type: trojan
+    server: 198.51.100.20
+    port: 443
+    password: "test-password-2"
+    sni: jp.example.net
+    udp: true
+  - name: "🇺🇸 美国 01"
+    type: vmess
+    server: 198.51.100.30
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    alterId: 0
+    cipher: auto
+    tls: true
+
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "♻️ 自动选择"
+      - "🇭🇰 香港 01"
+      - "🇯🇵 日本 01"
+      - "🇺🇸 美国 01"
+  - name: "♻️ 自动选择"
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    proxies:
+      - "🇭🇰 香港 01"
+      - "🇯🇵 日本 01"
+      - "🇺🇸 美国 01"
+  - name: "🎯 全球直连"
+    type: select
+    proxies:
+      - DIRECT
+  - name: "🛑 广告拦截"
+    type: select
+    proxies:
+      - REJECT
+      - DIRECT
+  - name: "📲 电报消息"
+    type: select
+    proxies:
+      - "🚀 节点选择"
+      - DIRECT
+
+rules:
+  - RULE-SET,reject,🛑 广告拦截
+  - RULE-SET,telegram,📲 电报消息
+  - DOMAIN-SUFFIX,google.com,🚀 节点选择
+  - DOMAIN-SUFFIX,cn,🎯 全球直连
+  - DOMAIN-KEYWORD,adservice,🛑 广告拦截
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - GEOIP,CN,🎯 全球直连
+  - MATCH,🚀 节点选择
+
+rule-providers:
+  reject:
+    type: http
+    behavior: domain
+    format: yaml
+    url: "https://example.com/ruleset/reject.yaml"
+    interval: 86400
+    path: ./ruleset/reject.yaml
+  telegram:
+    type: http
+    behavior: classical
+    format: yaml
+    url: "https://example.com/ruleset/telegram.yaml"
+    interval: 86400
+    path: ./ruleset/telegram.yaml

@@ -1,0 +1,126 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace MihomoForge.Desktop;
+
+/// <summary>
+/// 原生桌面工作区本地持久化：将多方案工程草稿、订阅节点缓存与覆盖前自动快照保存在
+/// %LOCALAPPDATA%\MihomoForge 目录，脱离浏览器 localStorage 容量与隔离限制（v0.17.0）。
+/// </summary>
+internal static class WorkspaceStore
+{
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+
+    internal static string WorkspaceFile => Path.Combine(AppHost.LocalAppDataRoot, "workspace.json");
+
+    internal static string NodeCacheFile => Path.Combine(AppHost.LocalAppDataRoot, "node-cache.json");
+
+    internal static string BackupsDirectory => Path.Combine(AppHost.LocalAppDataRoot, "backups");
+
+    internal static string LoadWorkspaceJson() => ReadFileOrEmpty(WorkspaceFile);
+
+    internal static Task SaveWorkspaceJsonAsync(string json, CancellationToken cancellationToken)
+        => WriteTextAtomicAsync(WorkspaceFile, json, cancellationToken);
+
+    internal static string LoadNodeCacheJson() => ReadFileOrEmpty(NodeCacheFile);
+
+    internal static Task SaveNodeCacheJsonAsync(string json, CancellationToken cancellationToken)
+        => WriteTextAtomicAsync(NodeCacheFile, json, cancellationToken);
+
+    private static string ReadFileOrEmpty(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                return File.ReadAllText(path, Utf8NoBom);
+            }
+        }
+        catch
+        {
+            // 读取失败回退为空串，交由前端尝试从 localStorage 迁移或新建。
+        }
+
+        return string.Empty;
+    }
+
+    internal static async Task<int> WriteTextAtomicAsync(
+        string targetPath,
+        string content,
+        CancellationToken cancellationToken)
+    {
+        var dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+        var bytes = Utf8NoBom.GetBytes(content ?? string.Empty);
+        var tmpPath = targetPath + ".tmp." + Guid.NewGuid().ToString("N");
+        try
+        {
+            await File.WriteAllBytesAsync(tmpPath, bytes, cancellationToken);
+            File.Move(tmpPath, targetPath, overwrite: true);
+            return bytes.Length;
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(tmpPath)) File.Delete(tmpPath);
+            }
+            catch
+            {
+                // 忽略临时文件清理异常。
+            }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 覆盖写入前为已存在的目标文件保留最多 maxKeep 份时间戳备份，失败时不阻断正常写入。
+    /// </summary>
+    internal static string CreateRollingBackup(string targetPath, int maxKeep = 5)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
+            {
+                return string.Empty;
+            }
+
+            Directory.CreateDirectory(BackupsDirectory);
+            var safeName = Path.GetFileName(targetPath);
+            if (string.IsNullOrWhiteSpace(safeName)) safeName = "backup.dat";
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+            var backupPath = Path.Combine(BackupsDirectory, $"{safeName}.{stamp}.bak");
+            File.Copy(targetPath, backupPath, overwrite: true);
+
+            if (maxKeep > 0)
+            {
+                var pattern = safeName + ".*.bak";
+                var files = new DirectoryInfo(BackupsDirectory)
+                    .GetFiles(pattern)
+                    .OrderByDescending(f => f.CreationTimeUtc)
+                    .ThenByDescending(f => f.Name, StringComparer.Ordinal)
+                    .Skip(maxKeep);
+                foreach (var old in files)
+                {
+                    try { old.Delete(); } catch { }
+                }
+            }
+
+            return backupPath;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    internal static void OpenDataDirectory()
+    {
+        Directory.CreateDirectory(AppHost.LocalAppDataRoot);
+        Process.Start(new ProcessStartInfo("explorer.exe", AppHost.LocalAppDataRoot)
+        {
+            UseShellExecute = true
+        });
+    }
+}

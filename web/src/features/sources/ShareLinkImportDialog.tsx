@@ -1,0 +1,97 @@
+import React, { useMemo, useState } from "react";
+import { parseNodeImportText } from "@engine";
+import { useForge } from "../../store/useForgeStore";
+import { Dialog } from "../../components/ui/Dialog";
+import { Button } from "../../components/ui/Button";
+import { Textarea } from "../../components/ui/Textarea";
+import { Switch } from "../../components/ui/Switch";
+import { Badge } from "../../components/ui/Badge";
+
+interface ShareLinkImportDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onImported?: () => void;
+}
+
+export const ShareLinkImportDialog: React.FC<ShareLinkImportDialogProps> = ({
+  open,
+  onOpenChange,
+  onImported
+}) => {
+  const { importCustomNodes } = useForge();
+  const [text, setText] = useState("");
+  const [replace, setReplace] = useState(false);
+
+  const parsed = useMemo(() => parseNodeImportText(text), [text]);
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        if (!v) setText("");
+        onOpenChange(v);
+      }}
+      title="批量导入分享链接 / Clash YAML 节点"
+      description="支持 ss:// / vmess:// / vless:// / trojan:// / hysteria2:// / tuic:// / Base64 整段以及 Clash proxies: YAML 块。"
+      maxWidthClass="max-w-2xl"
+      footer={
+        <>
+          <Button variant="outlined" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button
+            variant="filled"
+            disabled={parsed.nodes.length === 0}
+            onClick={() => {
+              importCustomNodes(parsed.nodes, replace);
+              setText("");
+              onOpenChange(false);
+              onImported?.();
+            }}
+          >
+            导入 {parsed.nodes.length} 个节点
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <Textarea
+          mono
+          rows={6}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={"粘贴节点分享链接（每行一条）、Base64 订阅，或 Clash YAML proxies: 片段…"}
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Badge variant={parsed.nodes.length > 0 ? "success" : "default"}>
+              已识别 {parsed.nodes.length} 个节点
+            </Badge>
+            {parsed.errors.length > 0 && (
+              <Badge variant="error">{parsed.errors.length} 条错误</Badge>
+            )}
+            {parsed.warnings.length > 0 && (
+              <Badge variant="warning">{parsed.warnings.length} 条警告</Badge>
+            )}
+          </div>
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <span>覆盖现有自建节点</span>
+            <Switch checked={replace} onCheckedChange={setReplace} />
+          </label>
+        </div>
+
+        {parsed.nodes.length > 0 && (
+          <div className="max-h-40 overflow-y-auto rounded-2xl bg-surface-low p-3 space-y-1 border border-outline-variant/40">
+            {parsed.nodes.slice(0, 30).map((n, i) => (
+              <div key={i} className="flex items-center justify-between text-xs font-mono">
+                <span className="truncate">{String(n.name || "")}</span>
+                <Badge variant="outline">{String(n.type || "")}</Badge>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Dialog>
+  );
+};

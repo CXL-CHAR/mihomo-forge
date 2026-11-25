@@ -1,0 +1,1382 @@
+// ============================================================
+// Mihomo Forge — 引擎模块 06：YAML / Script / 完整配置渲染
+// ============================================================
+import {
+  VERSION, REGIONS, OTHER_GROUP_LABEL, ENTRY_GROUP_LABEL, INFO_GROUP_LABEL,
+  INFO_FILTER, TEST_URL, CUSTOM_GROUP_TYPES, CUSTOM_GROUP_BUILTIN_PROXIES, CUSTOM_GROUP_LB_STRATEGIES, CUSTOM_GROUP_LB_STRATEGY_DEFAULT,
+  CUSTOM_GROUP_INTERVAL, CUSTOM_GROUP_TOLERANCE,
+  DEFAULT_FULL_CONFIG_PORT, DEFAULT_DNS_CN, DEFAULT_DNS_FOREIGN,
+  RULE_PROVIDER_DEFS, BASE_RULES, MATCH_RULE
+} from "./01-constants.mjs";
+import {
+  q, yamlScalar, renderPort, renderInterval, utf8Length, dedupe, hasOwn,
+  selectedRegionCodes, effectiveRegex, unionExcludeFilter, customGroupsOf,
+  groupNameList, providerExcludeFilter, ruleProviderUrl, ruleProviderPath, parseRuleLine,
+  splitLines, indentOf, stripInlineComment, unquoteYaml
+} from "./02-helpers.mjs";
+import { normalizeProject, enabledBuiltinRuleProviders } from "./04-normalize.mjs";
+
+// ============================================================
+// §4 Merge 渲染
+// ============================================================
+
+function renderProviderBlock(prov, project) {
+  const lines = [
+    "  " + prov.id + ":",
+    "    type: http",
+    "    url: " + q(prov.url),
+    "    interval: " + renderInterval(prov.interval),
+    "    path: ./providers/" + prov.id + ".yaml",
+    "    header:",
+    "      User-Agent:",
+    "        - " + q(prov.ua),
+    "      Accept:",
+    "        - " + q("*/*"),
+    "    health-check:",
+    "      enable: true",
+    "      url: " + TEST_URL,
+    "      interval: 300",
+    "      timeout: 5000",
+    "      lazy: true",
+    "    override:",
+    "      additional-prefix: " + q(prov.prefix)
+  ];
+  const exclude = providerExcludeFilter(project, prov);
+  if (exclude) lines.push("    exclude-filter: " + q(exclude));
+  return lines.join("\n");
+}
+
+// 自定义节点字段渲染：标量一行；普通对象递归成块（用于 ws-opts / grpc-opts 等）
+function renderYamlFieldLines(key, value, indent) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const lines = [indent + key + ":"];
+    for (const child of Object.keys(value)) {
+      lines.push.apply(lines, renderYamlFieldLines(child, value[child], indent + "  "));
+    }
+    return lines;
+  }
+  return [indent + key + ": " + yamlScalar(value)];
+}
+
+function renderCustomProviderBlock(nodes) {
+  const lines = ["  p_custom:", "    type: inline", "    payload:"];
+  for (const node of nodes) {
+    lines.push("      - name: " + yamlScalar(node.name == null ? "" : String(node.name)));
+    lines.push("        type: " + yamlScalar(node.type == null ? "" : String(node.type)));
+    lines.push("        server: " + yamlScalar(node.server == null ? "" : String(node.server)));
+    lines.push("        port: " + renderPort(node.port));
+
+    // advanced 在标准字段之后合并：同名标准字段让位，避免 YAML 出现重复键。
+    const advanced = node.advanced && typeof node.advanced === "object" && !Array.isArray(node.advanced)
+      ? node.advanced
+      : null;
+    const overridden = new Set(advanced ? Object.keys(advanced) : []);
+    for (const key of Object.keys(node)) {
+      if (key === "name" || key === "type" || key === "server" || key === "port" || key === "advanced") continue;
+      if (overridden.has(key)) continue;
+      lines.push.apply(lines, renderYamlFieldLines(key, node[key], "        "));
+    }
+    if (advanced) {
+      for (const key of Object.keys(advanced)) {
+        if (key === "name" || key === "type" || key === "server" || key === "port") continue;
+        lines.push.apply(lines, renderYamlFieldLines(key, advanced[key], "        "));
+      }
+    }
+  }
+  return lines.join("\n");
+}
+
+function validCustomGroupProxies(group, name, allowedRefs) {
+  if (!group || !Array.isArray(group.proxies)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of group.proxies) {
+    const px = String(item == null ? "" : item).trim();
+    if (!px || px === name || px === INFO_GROUP_LABEL || seen.has(px)) continue;
+    if (CUSTOM_GROUP_BUILTIN_PROXIES.indexOf(px) >= 0 || (allowedRefs && allowedRefs.has(px))) {
+      seen.add(px);
+      out.push(px);
+    }
+  }
+  return out;
+}
+
+function validCustomGroupProviders(group, allowedProviderIds) {
+  if (!group || !Array.isArray(group.providers)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of group.providers) {
+    const pid = String(item == null ? "" : item).trim();
+    if (!pid || seen.has(pid)) continue;
+    if (!allowedProviderIds || allowedProviderIds.has(pid)) {
+      seen.add(pid);
+      out.push(pid);
+    }
+  }
+  return out;
+}
+
+// 自定义分组块（v0.7；v0.13 支持 select / url-test / fallback / load-balance、置顶策略/引用组、指定机场 use）
+function renderCustomGroupBlock(group, name, allowedRefs, allowedProviderIds) {
+  const type = CUSTOM_GROUP_TYPES.indexOf(group.type) >= 0 ? group.type : "select";
+  const isUrlTest = type === "url-test";
+  const isFallback = type === "fallback";
+  const isLoadBalance = type === "load-balance";
+  const isAuto = isUrlTest || isFallback || isLoadBalance;
+  const url = String(group.url == null ? "" : group.url).trim() || TEST_URL;
+  const intervalRaw = Number(group.interval);
+  const interval = Number.isFinite(intervalRaw) && intervalRaw > 0 ? Math.trunc(intervalRaw) : CUSTOM_GROUP_INTERVAL;
+  const toleranceRaw = Number(group.tolerance);
+  const tolerance = Number.isFinite(toleranceRaw) && toleranceRaw >= 0 ? Math.trunc(toleranceRaw) : CUSTOM_GROUP_TOLERANCE;
+  const strategy = CUSTOM_GROUP_LB_STRATEGIES.indexOf(group.strategy) >= 0 ? group.strategy : CUSTOM_GROUP_LB_STRATEGY_DEFAULT;
+  const proxies = validCustomGroupProxies(group, name, allowedRefs);
+  const providers = validCustomGroupProviders(group, allowedProviderIds);
+  const filter = String(group.filter == null ? "" : group.filter);
+  const exclude = String(group.excludeFilter == null ? "" : group.excludeFilter).trim();
+  const hasFilter = filter.trim() !== "";
+  const hasProxies = proxies.length > 0;
+  const hasProviders = providers.length > 0;
+  const usesDynamic = hasFilter || hasProviders;
+
+  const lines = [
+    "  - name: " + q(name),
+    "    type: " + type
+  ];
+  if (hasProxies) {
+    lines.push("    proxies:");
+    for (const px of proxies) lines.push("      - " + q(px));
+  }
+  if (!usesDynamic && hasProxies) {
+    if (isAuto) {
+      lines.push("    url: " + q(url));
+      lines.push("    interval: " + interval);
+      if (isUrlTest) lines.push("    tolerance: " + tolerance);
+      if (isLoadBalance) lines.push("    strategy: " + strategy);
+      lines.push("    lazy: true");
+    }
+    return lines.join("\n");
+  }
+  lines.push("    url: " + q(url));
+  if (isAuto) {
+    lines.push("    interval: " + interval);
+    if (isUrlTest) lines.push("    tolerance: " + tolerance);
+    if (isLoadBalance) lines.push("    strategy: " + strategy);
+  } else {
+    lines.push("    interval: " + CUSTOM_GROUP_INTERVAL);
+  }
+  lines.push("    lazy: true");
+  if (hasProviders) {
+    lines.push("    use:");
+    for (const pid of providers) lines.push("      - " + pid);
+  } else {
+    lines.push("    include-all-providers: true");
+  }
+  if (hasFilter) lines.push("    filter: " + q(filter));
+  if (exclude) lines.push("    exclude-filter: " + q(exclude));
+  lines.push("    empty-fallback: DIRECT");
+  return lines.join("\n");
+}
+
+function renderGroupBlocks(project) {
+  const codes = selectedRegionCodes(project);
+  const groups = customGroupsOf(project);
+  const blocks = [];
+
+  // 入口组：勾选 includeInEntry 的自定义组排在「其他地区」之后、DIRECT 之前
+  const entry = ["  - name: " + q(ENTRY_GROUP_LABEL), "    type: select", "    proxies:"];
+  for (const code of codes) entry.push("      - " + q(REGIONS[code].label));
+  if (codes.length > 0) entry.push("      - " + q(OTHER_GROUP_LABEL));
+  for (const item of groups) {
+    if (item.group.includeInEntry === true) entry.push("      - " + q(item.name));
+  }
+  entry.push("      - " + q("DIRECT"));
+  blocks.push(entry.join("\n"));
+
+  // 地区组（仅勾选的，按 REGION_ORDER）
+  for (const code of codes) {
+    const lines = [
+      "  - name: " + q(REGIONS[code].label),
+      "    type: select",
+      "    url: " + TEST_URL,
+      "    interval: 300",
+      "    lazy: true",
+      "    include-all-providers: true",
+      "    filter: " + q(effectiveRegex(project, code))
+    ];
+    // 信息组开启时，防止名字带地区词的信息节点混进地区组
+    if (project.infoGroup !== false) lines.push("    exclude-filter: " + q(INFO_FILTER));
+    lines.push("    empty-fallback: DIRECT");
+    blocks.push(lines.join("\n"));
+  }
+
+  // 其他地区组（无地区组时不生成）
+  if (codes.length > 0) {
+    blocks.push(
+      [
+        "  - name: " + q(OTHER_GROUP_LABEL),
+        "    type: select",
+        "    url: " + TEST_URL,
+        "    interval: 300",
+        "    lazy: true",
+        "    include-all-providers: true",
+        "    exclude-filter: " + q(unionExcludeFilter(project)),
+        "    empty-fallback: DIRECT"
+      ].join("\n")
+    );
+  }
+
+  // 自定义分组：排在「其他地区」之后、「机场信息」之前（数组顺序）
+  const allowedRefs = new Set([ENTRY_GROUP_LABEL]);
+  for (const code of codes) allowedRefs.add(REGIONS[code].label);
+  if (codes.length > 0) allowedRefs.add(OTHER_GROUP_LABEL);
+  for (const item of groups) allowedRefs.add(item.name);
+  const allowedProviderIds = new Set(project.providers.map((prov) => prov.id).filter(Boolean));
+  if (project.customNodes.length > 0) allowedProviderIds.add("p_custom");
+  for (const item of groups) {
+    blocks.push(renderCustomGroupBlock(item.group, item.name, allowedRefs, allowedProviderIds));
+  }
+
+  // 机场信息组（只做展示：剩余流量 / 到期时间；不参与分流，不加入入口组）
+  if (project.infoGroup !== false) {
+    blocks.push(
+      [
+        "  - name: " + q(INFO_GROUP_LABEL),
+        "    type: select",
+        "    include-all-providers: true",
+        "    filter: " + q(INFO_FILTER)
+      ].join("\n")
+    );
+  }
+
+  return blocks;
+}
+
+function renderFixedRuleProviderBlocks(project) {
+  const blocks = [];
+  for (const name of enabledBuiltinRuleProviders(project)) {
+    const def = RULE_PROVIDER_DEFS[name];
+    blocks.push(
+      [
+        "  " + name + ":",
+        "    type: " + def.type,
+        "    behavior: " + def.behavior,
+        "    format: " + def.format,
+        "    url: " + q(ruleProviderUrl(project.ruleSource, def.file)),
+        "    interval: " + def.interval,
+        "    path: " + def.path
+      ].join("\n")
+    );
+  }
+  return blocks.join("\n");
+}
+
+// v0.12：自定义规则集（type 固定 http，path 由 name/format 自动生成）。
+function renderCustomRuleProviderBlocks(project) {
+  const blocks = [];
+  for (const prov of project.customRuleProviders || []) {
+    const name = String(prov.name == null ? "" : prov.name).trim();
+    if (!name) continue;
+    const format = String(prov.format == null ? "" : prov.format).trim() || "mrs";
+    blocks.push(
+      [
+        "  " + name + ":",
+        "    type: http",
+        "    behavior: " + prov.behavior,
+        "    format: " + format,
+        "    url: " + q(prov.url),
+        "    interval: " + prov.interval,
+        "    path: " + ruleProviderPath(name, format)
+      ].join("\n")
+    );
+  }
+  return blocks.join("\n");
+}
+
+// v0.11：单一规则列表。输出所有非空规则；剔除全部 MATCH/FINAL 后，
+// 把「最后一条 MATCH」补到末尾（没有则用 MATCH_RULE），保证产物永远合法。
+export function collectRuleLines(project) {
+  const p = normalizeProject(project);
+  const lines = [];
+  let matchLine = "";
+  for (const item of p.rules.items) {
+    const text = String(item.raw == null ? "" : item.raw).trim();
+    if (text === "") continue;
+    const parsed = parseRuleLine(text);
+    if (parsed.match) {
+      matchLine = text;
+      continue;
+    }
+    if (item.disabled === true) continue;
+    lines.push(text);
+  }
+  lines.push(matchLine || MATCH_RULE);
+  return lines;
+}
+
+function resolveNow(value) {
+  if (value === undefined || value === null) return new Date();
+  if (value instanceof Date) {
+    const d = new Date(value.getTime());
+    if (Number.isNaN(d.getTime())) throw new Error("options.now 不是合法时间");
+    return d;
+  }
+  const d = new Date(String(value));
+  if (Number.isNaN(d.getTime())) throw new Error("options.now 不是合法时间: " + String(value));
+  return d;
+}
+
+// Merge 与完整配置共用同一套 section 渲染，避免两套 provider/group/rules 逻辑漂移。
+function renderForgeSections(p) {
+  const parts = [];
+
+  // §4.2 proxy-providers
+  const providerBlocks = [];
+  for (const prov of p.providers) providerBlocks.push(renderProviderBlock(prov, p));
+  if (p.customNodes.length > 0) providerBlocks.push(renderCustomProviderBlock(p.customNodes));
+  if (providerBlocks.length > 0) {
+    parts.push("proxy-providers:\n" + providerBlocks.join("\n\n"));
+  }
+
+  // §4.3 清空载体
+  parts.push("proxies: []");
+
+  // §4.4 proxy-groups
+  parts.push("proxy-groups:\n" + renderGroupBlocks(p).join("\n\n"));
+
+  // §4.5 rule-providers（已启用的内置规则集 → 自定义（数组顺序）→ 合并导入片段）
+  const rpChunks = [];
+  const fixedRuleProviderText = renderFixedRuleProviderBlocks(p);
+  if (fixedRuleProviderText) rpChunks.push(fixedRuleProviderText);
+  const customRuleProviderText = renderCustomRuleProviderBlocks(p);
+  if (customRuleProviderText) rpChunks.push(customRuleProviderText);
+  if (typeof p.rules.ruleProviders === "string") {
+    // 只去掉尾部空白，保留片段首行的 2 空格缩进（挂在 rule-providers: 下）
+    const fragment = p.rules.ruleProviders.replace(/\s+$/, "");
+    if (fragment) rpChunks.push(fragment);
+  }
+  if (rpChunks.length > 0) {
+    parts.push("rule-providers:\n" + rpChunks.join("\n"));
+  }
+
+  // §4.6 rules
+  const ruleLines = collectRuleLines(p);
+  parts.push("rules:\n" + ruleLines.map((line) => "  - " + q(line)).join("\n"));
+
+  return parts;
+}
+
+export function buildMerge(project, options) {
+  const p = normalizeProject(project);
+  const opts = options && typeof options === "object" ? options : {};
+  const now = resolveNow(opts.now);
+
+  // §4.1 头部
+  const header = [
+    "# " + "=".repeat(60),
+    "# Mihomo Forge v" + VERSION + " — 扩展配置（Merge）",
+    "# 生成时间: " + now.toISOString(),
+    "# 粘贴位置: Clash Verge → 配置 → Forge 卡片右键 → 编辑扩展",
+    "# 说明: 端口 / TUN / DNS / mode 等由 Verge 接管，本文件不写",
+    "# " + "=".repeat(60)
+  ].join("\n");
+
+  return [header].concat(renderForgeSections(p)).join("\n\n") + "\n";
+}
+
+// ------------------------------------------------------------
+// §4.7 完整配置（单文件）：文件头 + 基础段 + 复用 Merge sections
+// ------------------------------------------------------------
+
+const VERGE_BASE_LINES = [
+  "# Clash Verge 本地配置：端口 / TUN / DNS / 系统代理由 Verge 接管",
+  "mixed-port: 7890",
+  "mode: rule",
+  "log-level: warning",
+  "ipv6: false"
+];
+
+const MIHOMO_BASE_LINES = [
+  "mixed-port: 7890",
+  "allow-lan: false",
+  "mode: rule",
+  "log-level: warning",
+  "ipv6: false",
+  "unified-delay: true",
+  "tcp-concurrent: true",
+  "keep-alive-interval: 30",
+  "keep-alive-idle: 600",
+  "profile:",
+  "  store-selected: true",
+  "  store-fake-ip: true",
+  "geox-url:",
+  "  geoip: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
+  "  geosite: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+  "  mmdb: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+  "dns:",
+  "  enable: true",
+  "  listen: 127.0.0.1:1053",
+  "  ipv6: false",
+  "  prefer-h3: true",
+  "  enhanced-mode: fake-ip",
+  "  fake-ip-range: 198.18.0.1/16",
+  "  respect-rules: true",
+  "  fake-ip-filter:",
+  '    - "*.lan"',
+  '    - "*.local"',
+  '    - "*.localhost"',
+  '    - "time.*.com"',
+  '    - "time.nist.gov"',
+  '    - "+.stun.*.*"',
+  '    - "+.stun.*.*.*"',
+  '    - "+.xboxlive.com"',
+  '    - "+.nintendo.net"',
+  '    - "+.push.apple.com"',
+  "  proxy-server-nameserver:",
+  "    - https://223.5.5.5/dns-query",
+  "    - https://doh.pub/dns-query",
+  "  nameserver-policy:",
+  '    "geosite:cn,private":',
+  "      - https://223.5.5.5/dns-query",
+  "      - https://doh.pub/dns-query",
+  '    "geosite:geolocation-!cn":',
+  '      - "tls://8.8.8.8"',
+  '      - "tls://1.1.1.1"',
+  "  nameserver:",
+  "    - system",
+  "    - https://223.5.5.5/dns-query",
+  "    - https://doh.pub/dns-query",
+  "sniffer:",
+  "  enable: true",
+  "  sniff:",
+  "    HTTP:",
+  "      ports: [80, 8080-8880]",
+  "      override-destination: true",
+  "    TLS:",
+  "      ports: [443, 8443]",
+  "    QUIC:",
+  "      ports: [443, 8443]"
+];
+
+const TUN_LINES = [
+  "tun:",
+  "  enable: true",
+  "  stack: mixed",
+  "  device: mihomo",
+  '  dns-hijack: ["any:53", "tcp://any:53"]',
+  "  auto-detect-interface: true",
+  "  auto-route: true",
+  "  strict-route: false",
+  "  mtu: 1500",
+  "  route-exclude-address:",
+  "    - 192.168.0.0/16",
+  "    - 10.0.0.0/8",
+  "    - 172.16.0.0/12"
+];
+
+function renderDnsEntry(addr, quoteIfColon) {
+  const s = String(addr == null ? "" : addr).trim();
+  if (!s) return "";
+  if (quoteIfColon || /^tls:|^quic:|^tcp:|^udp:/.test(s)) return q(s);
+  return s;
+}
+
+function collectExtraHostsMap(project, excludeCarrierId) {
+  const out = {};
+  const list = Array.isArray(project && project.providers) ? project.providers : [];
+  for (const prov of list) {
+    if (!prov || (excludeCarrierId && prov.id === excludeCarrierId)) continue;
+    const eh = prov.extraHosts;
+    if (!eh || typeof eh !== "object" || Array.isArray(eh)) continue;
+    for (const key of Object.keys(eh)) {
+      if (!hasOwn(out, key)) out[key] = eh[key];
+    }
+  }
+  return out;
+}
+
+function renderHostsSectionLines(hostsMap) {
+  const keys = Object.keys(hostsMap || {});
+  if (keys.length === 0) return [];
+  const lines = ["hosts:"];
+  for (const k of keys) {
+    const val = hostsMap[k];
+    if (Array.isArray(val)) {
+      lines.push("  " + q(k) + ":");
+      for (const item of val) lines.push("    - " + q(item));
+    } else {
+      lines.push("  " + q(k) + ": " + q(val));
+    }
+  }
+  return lines;
+}
+
+function renderMihomoBaseLines(fc, extraHosts) {
+  const port = Number.isInteger(fc.mixedPort) && fc.mixedPort >= 1 && fc.mixedPort <= 65535
+    ? fc.mixedPort
+    : DEFAULT_FULL_CONFIG_PORT;
+  const allowLan = fc.allowLan === true;
+  const ipv6 = fc.ipv6 === true;
+  const enhancedMode = fc.enhancedMode === "redir-host" ? "redir-host" : "fake-ip";
+  const dnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
+  const dnsForeign = Array.isArray(fc.dnsForeign) && fc.dnsForeign.length ? fc.dnsForeign : DEFAULT_DNS_FOREIGN;
+  const hostLines = renderHostsSectionLines(extraHosts);
+
+  const lines = [
+    "mixed-port: " + port,
+    "allow-lan: " + (allowLan ? "true" : "false"),
+    "mode: rule",
+    "log-level: warning",
+    "ipv6: " + (ipv6 ? "true" : "false"),
+    "unified-delay: true",
+    "tcp-concurrent: true",
+    "keep-alive-interval: 30",
+    "keep-alive-idle: 600",
+    "profile:",
+    "  store-selected: true",
+    "  store-fake-ip: true",
+    "geox-url:",
+    "  geoip: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
+    "  geosite: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+    "  mmdb: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+    "dns:",
+    "  enable: true",
+    "  listen: 127.0.0.1:1053",
+    "  ipv6: " + (ipv6 ? "true" : "false"),
+    "  prefer-h3: true",
+    "  enhanced-mode: " + enhancedMode,
+    "  fake-ip-range: 198.18.0.1/16",
+    "  respect-rules: true"
+  ];
+  if (hostLines.length > 0) {
+    lines.push("  use-hosts: true");
+  }
+  lines.push(
+    "  fake-ip-filter:",
+    '    - "*.lan"',
+    '    - "*.local"',
+    '    - "*.localhost"',
+    '    - "time.*.com"',
+    '    - "time.nist.gov"',
+    '    - "+.stun.*.*"',
+    '    - "+.stun.*.*.*"',
+    '    - "+.xboxlive.com"',
+    '    - "+.nintendo.net"',
+    '    - "+.push.apple.com"',
+    "  proxy-server-nameserver:"
+  );
+  for (const addr of dnsCn) lines.push("    - " + renderDnsEntry(addr, false));
+  lines.push("  nameserver-policy:");
+  lines.push('    "geosite:cn,private":');
+  for (const addr of dnsCn) lines.push("      - " + renderDnsEntry(addr, false));
+  lines.push('    "geosite:geolocation-!cn":');
+  for (const addr of dnsForeign) lines.push("      - " + renderDnsEntry(addr, true));
+  lines.push("  nameserver:");
+  lines.push("    - system");
+  for (const addr of dnsCn) lines.push("    - " + renderDnsEntry(addr, false));
+  if (hostLines.length > 0) {
+    lines.push.apply(lines, hostLines);
+  }
+  lines.push(
+    "sniffer:",
+    "  enable: true",
+    "  sniff:",
+    "    HTTP:",
+    "      ports: [80, 8080-8880]",
+    "      override-destination: true",
+    "    TLS:",
+    "      ports: [443, 8443]",
+    "    QUIC:",
+    "      ports: [443, 8443]"
+  );
+  return lines;
+}
+
+function renderBaseSection(base, tun, fullConfig, extraHosts) {
+  const fc = fullConfig && typeof fullConfig === "object" ? fullConfig : {};
+  const lines = base === "mihomo" ? renderMihomoBaseLines(fc, extraHosts) : VERGE_BASE_LINES.slice();
+  if (base === "mihomo" && tun) lines.push.apply(lines, TUN_LINES);
+  return lines.join("\n");
+}
+
+// 静态兜底自检：proxies: [] 必须存在，最后一条规则必须是 MATCH（允许用户自定义 MATCH 目标）。
+function verifyFullConfig(text) {
+  if (!/(^|\n)proxies: \[\](\n|$)/.test(text)) {
+    throw new Error("完整配置自检失败：缺少 proxies: []");
+  }
+  if (!text.endsWith("\n")) {
+    throw new Error("完整配置自检失败：缺少结尾换行");
+  }
+  const trimmedLines = text.replace(/\s+$/, "").split("\n");
+  const lastLine = trimmedLines[trimmedLines.length - 1] || "";
+  if (!/^  - "MATCH,[^"]+"$/.test(lastLine)) {
+    throw new Error("完整配置自检失败：最后一条规则不是合法 MATCH 规则（实际：" + lastLine + "）");
+  }
+  return text;
+}
+
+export function buildFullConfig(project, options = {}) {
+  const p = normalizeProject(project);
+  const opts = options && typeof options === "object" ? options : {};
+  const now = resolveNow(opts.now);
+
+  const base = (opts.base === "verge" || opts.base === "mihomo") ? opts.base : p.fullConfig.base;
+  const tun = base === "mihomo"
+    ? (typeof opts.tun === "boolean" ? opts.tun : p.fullConfig.tun)
+    : false;
+
+  const header = [
+    "# " + "=".repeat(60),
+    "# Mihomo Forge v" + VERSION + " — 完整配置（单文件）",
+    "# 生成时间: " + now.toISOString(),
+    "# 用法: Clash Verge → 配置 → 新建本地配置，直接导入本文件",
+    "# 说明: 已包含代理、组、规则与基础设置，无需再叠加扩展或脚本",
+    "# 注意: 本文件含订阅 token，请勿公开分享",
+    "# " + "=".repeat(60)
+  ].join("\n");
+
+  const allExtraHosts = base === "mihomo" ? collectExtraHostsMap(p, "") : null;
+  const parts = [header, renderBaseSection(base, tun, p.fullConfig, allExtraHosts)];
+  for (const section of renderForgeSections(p)) parts.push(section);
+  return verifyFullConfig(parts.join("\n\n") + "\n");
+}
+
+// ============================================================
+// §5 Script 渲染（逐字使用契约文本，仅替换 VERSION）
+// ============================================================
+
+export function buildScript(project) {
+  const lines = [
+    "// " + "=".repeat(60),
+    "// Mihomo Forge v" + VERSION + " — 扩展脚本（Script）",
+    "// 与 forge-merge.yaml 成对使用；职责：兜底与清理",
+    "// 沙箱无网络/文件 IO；入口 main(config, profileName)",
+    "// " + "=".repeat(60),
+    "",
+    "function main(config, profileName) {",
+    '  const providers = config["proxy-providers"] || {};',
+    "  const names = Object.keys(providers);",
+    "  if (names.length === 0) {",
+    '    console.warn("[forge] " + profileName + ": no proxy-providers, skip");',
+    "    return config;",
+    "  }",
+    '  config["proxies"] = [];',
+    '  const rules = (config["rules"] || []).filter(function (r) {',
+    '    return typeof r === "string" && r.trim().length > 0;',
+    "  });",
+    "  const hasMatch = rules.some(function (r) {",
+    '    return r.trim().toUpperCase().indexOf("MATCH") === 0;',
+    "  });",
+    '  if (!hasMatch) rules.push("MATCH,🚀 节点选择");',
+    '  config["rules"] = rules;',
+    '  console.log("[forge] profile=" + profileName + " providers=" + names.length + " rules=" + rules.length);',
+    "  return config;",
+    "}"
+  ];
+  return lines.join("\n") + "\n";
+}
+
+// ============================================================
+// §5.5 主订阅覆写脚本渲染（forge-override.js，兼容 Clash Verge 与 FlClash）
+// ============================================================
+
+function jsonLiteral(value) {
+  return JSON.stringify(value, null, 2).replace(/<\//g, "<\\/");
+}
+
+function buildCustomNodeObject(node) {
+  const out = {
+    name: node.name == null ? "" : String(node.name),
+    type: node.type == null ? "" : String(node.type),
+    server: node.server == null ? "" : String(node.server)
+  };
+  const portNum = typeof node.port === "number" && Number.isFinite(node.port)
+    ? Math.trunc(node.port)
+    : Number(String(node.port == null ? "" : node.port).trim());
+  out.port = Number.isInteger(portNum) && portNum > 0 ? portNum : (node.port == null ? 0 : node.port);
+
+  const advanced = node.advanced && typeof node.advanced === "object" && !Array.isArray(node.advanced)
+    ? node.advanced
+    : null;
+  const overridden = new Set(advanced ? Object.keys(advanced) : []);
+  for (const key of Object.keys(node)) {
+    if (key === "name" || key === "type" || key === "server" || key === "port" || key === "advanced") continue;
+    if (overridden.has(key)) continue;
+    out[key] = node[key];
+  }
+  if (advanced) {
+    for (const key of Object.keys(advanced)) {
+      if (key === "name" || key === "type" || key === "server" || key === "port") continue;
+      out[key] = advanced[key];
+    }
+  }
+  return out;
+}
+
+function splitFlowItems(inner) {
+  const items = [];
+  let quote = null;
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      if (quote === '"' && ch === "\\") { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === "[" || ch === "{") { depth++; continue; }
+    if ((ch === "]" || ch === "}") && depth > 0) { depth--; continue; }
+    if (ch === "," && depth === 0) {
+      items.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  items.push(inner.slice(start));
+  return items;
+}
+
+function parseYamlScalarValue(raw) {
+  const s = stripInlineComment(String(raw == null ? "" : raw)).trim();
+  if (s === "") return "";
+  if ((s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') ||
+      (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'")) {
+    return unquoteYaml(s);
+  }
+  if (s === "null" || s === "~") return null;
+  if (s === "true") return true;
+  if (s === "false") return false;
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  if (s[0] === "[" && s[s.length - 1] === "]") {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    return splitFlowItems(inner).map((part) => parseYamlScalarValue(part)).filter((v, idx, arr) => !(v === "" && idx === arr.length - 1));
+  }
+  if (s === "{}") return {};
+  return s;
+}
+
+function parseYamlEntries(entries, startIndex) {
+  const first = entries[startIndex];
+  const baseIndent = first.indent;
+  if (/^-(?:\s|$)/.test(first.text)) {
+    const arr = [];
+    let i = startIndex;
+    while (i < entries.length) {
+      const cur = entries[i];
+      if (cur.indent < baseIndent) break;
+      if (cur.indent > baseIndent) { i++; continue; }
+      if (!/^-(?:\s|$)/.test(cur.text)) break;
+      const rest = cur.text.slice(1).trim();
+      if (rest === "") {
+        if (i + 1 < entries.length && entries[i + 1].indent > baseIndent) {
+          const nested = parseYamlEntries(entries, i + 1);
+          arr.push(nested.value);
+          i = nested.nextIndex;
+        } else {
+          arr.push(null);
+          i++;
+        }
+      } else {
+        arr.push(parseYamlScalarValue(rest));
+        i++;
+      }
+    }
+    return { value: arr, nextIndex: i };
+  }
+
+  const obj = {};
+  let i = startIndex;
+  while (i < entries.length) {
+    const cur = entries[i];
+    if (cur.indent < baseIndent) break;
+    if (cur.indent > baseIndent || /^-(?:\s|$)/.test(cur.text)) { i++; continue; }
+    const kv = /^("[^"]*"|'[^']*'|[^:#][^:]*?):(?:\s+(.*))?$/.exec(cur.text);
+    if (!kv) { i++; continue; }
+    const key = unquoteYaml(kv[1].trim());
+    const valText = (kv[2] == null ? "" : kv[2]).trim();
+    if (valText !== "") {
+      obj[key] = parseYamlScalarValue(valText);
+      i++;
+    } else if (i + 1 < entries.length && (entries[i + 1].indent > baseIndent || (entries[i + 1].indent === baseIndent && /^-(?:\s|$)/.test(entries[i + 1].text)))) {
+      const child = parseYamlEntries(entries, i + 1);
+      obj[key] = child.value;
+      i = child.nextIndex;
+    } else {
+      obj[key] = {};
+      i++;
+    }
+  }
+  return { value: obj, nextIndex: i };
+}
+
+function parseImportedRuleProvidersToObjects(fragment) {
+  const out = {};
+  const text = typeof fragment === "string" ? fragment : "";
+  if (!text.trim()) return out;
+  const lines = splitLines(text);
+  const blocks = [];
+  let current = null;
+  for (const line of lines) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const header = /^ {2}([A-Za-z0-9_.-]+):[ \t]*(?:#.*)?$/.exec(line);
+    if (header) {
+      if (current) blocks.push(current);
+      current = { name: header[1], entries: [] };
+      continue;
+    }
+    if (current && indentOf(line) >= 4) {
+      const cleaned = stripInlineComment(line).trimEnd();
+      if (!cleaned.trim()) continue;
+      const indent = indentOf(cleaned);
+      current.entries.push({ indent, text: cleaned.slice(indent) });
+    }
+  }
+  if (current) blocks.push(current);
+
+  for (const block of blocks) {
+    if (!block.name || hasOwn(out, block.name) || block.entries.length === 0) continue;
+    out[block.name] = parseYamlEntries(block.entries, 0).value;
+  }
+  return out;
+}
+
+function buildOverrideProviderMap(project, carrierProv) {
+  const out = {};
+  const carrierId = carrierProv ? carrierProv.id : "";
+  for (const prov of project.providers) {
+    if (carrierId && prov.id === carrierId) continue;
+    const intervalNum = Number(prov.interval);
+    const interval = Number.isFinite(intervalNum) && intervalNum > 0 ? Math.trunc(intervalNum) : 3600;
+    const item = {
+      type: "http",
+      url: prov.url,
+      interval,
+      path: "./providers/" + prov.id + ".yaml",
+      header: {
+        "User-Agent": [prov.ua],
+        "Accept": ["*/*"]
+      },
+      "health-check": {
+        enable: true,
+        url: TEST_URL,
+        interval: 300,
+        timeout: 5000,
+        lazy: true
+      },
+      override: {
+        "additional-prefix": prov.prefix
+      }
+    };
+    const exclude = providerExcludeFilter(project, prov);
+    if (exclude) item["exclude-filter"] = exclude;
+    out[prov.id] = item;
+  }
+  if (project.customNodes.length > 0) {
+    out.p_custom = {
+      type: "inline",
+      payload: project.customNodes.map(buildCustomNodeObject)
+    };
+  }
+  return out;
+}
+
+function buildCustomGroupObject(group, name, allowedRefs, allowedProviderIds, carrierId) {
+  const type = CUSTOM_GROUP_TYPES.indexOf(group.type) >= 0 ? group.type : "select";
+  const isUrlTest = type === "url-test";
+  const isFallback = type === "fallback";
+  const isLoadBalance = type === "load-balance";
+  const isAuto = isUrlTest || isFallback || isLoadBalance;
+  const url = String(group.url == null ? "" : group.url).trim() || TEST_URL;
+  const intervalRaw = Number(group.interval);
+  const interval = Number.isFinite(intervalRaw) && intervalRaw > 0 ? Math.trunc(intervalRaw) : CUSTOM_GROUP_INTERVAL;
+  const toleranceRaw = Number(group.tolerance);
+  const tolerance = Number.isFinite(toleranceRaw) && toleranceRaw >= 0 ? Math.trunc(toleranceRaw) : CUSTOM_GROUP_TOLERANCE;
+  const strategy = CUSTOM_GROUP_LB_STRATEGIES.indexOf(group.strategy) >= 0 ? group.strategy : CUSTOM_GROUP_LB_STRATEGY_DEFAULT;
+  const proxies = validCustomGroupProxies(group, name, allowedRefs);
+  const providers = validCustomGroupProviders(group, allowedProviderIds);
+  const filter = String(group.filter == null ? "" : group.filter);
+  const exclude = String(group.excludeFilter == null ? "" : group.excludeFilter).trim();
+  const hasFilter = filter.trim() !== "";
+  const hasProxies = proxies.length > 0;
+  const hasProviders = providers.length > 0;
+  const usesDynamic = hasFilter || hasProviders;
+
+  const obj = { name, type };
+  if (hasProxies) obj.proxies = proxies;
+  if (!usesDynamic && hasProxies) {
+    if (isAuto) {
+      obj.url = url;
+      obj.interval = interval;
+      if (isUrlTest) obj.tolerance = tolerance;
+      if (isLoadBalance) obj.strategy = strategy;
+      obj.lazy = true;
+    }
+    return obj;
+  }
+  obj.url = url;
+  obj.interval = isAuto ? interval : CUSTOM_GROUP_INTERVAL;
+  if (isAuto) {
+    if (isUrlTest) obj.tolerance = tolerance;
+    if (isLoadBalance) obj.strategy = strategy;
+  }
+  obj.lazy = true;
+  if (hasProviders) {
+    const usesCarrier = !!carrierId && providers.indexOf(carrierId) >= 0;
+    const otherProviders = carrierId ? providers.filter((pid) => pid !== carrierId) : providers;
+    if (usesCarrier) obj["include-all-proxies"] = true;
+    if (otherProviders.length > 0) obj.use = otherProviders;
+  } else {
+    obj[carrierId ? "include-all" : "include-all-providers"] = true;
+  }
+  if (hasFilter) obj.filter = filter;
+  if (exclude) obj["exclude-filter"] = exclude;
+  obj["empty-fallback"] = "DIRECT";
+  return obj;
+}
+
+function buildOverrideGroupObjects(project, carrierProv) {
+  const codes = selectedRegionCodes(project);
+  const groups = customGroupsOf(project);
+  const carrierId = carrierProv ? carrierProv.id : "";
+  const allFlagKey = carrierId ? "include-all" : "include-all-providers";
+  const out = [];
+
+  // 入口组
+  const entryProxies = codes.map((code) => REGIONS[code].label);
+  if (codes.length > 0) entryProxies.push(OTHER_GROUP_LABEL);
+  for (const item of groups) {
+    if (item.group.includeInEntry === true) entryProxies.push(item.name);
+  }
+  entryProxies.push("DIRECT");
+  out.push({ name: ENTRY_GROUP_LABEL, type: "select", proxies: entryProxies });
+
+  // 地区组
+  for (const code of codes) {
+    const g = {
+      name: REGIONS[code].label,
+      type: "select",
+      url: TEST_URL,
+      interval: 300,
+      lazy: true,
+      [allFlagKey]: true,
+      filter: effectiveRegex(project, code)
+    };
+    if (project.infoGroup !== false) g["exclude-filter"] = INFO_FILTER;
+    g["empty-fallback"] = "DIRECT";
+    out.push(g);
+  }
+
+  // 其他地区组
+  if (codes.length > 0) {
+    out.push({
+      name: OTHER_GROUP_LABEL,
+      type: "select",
+      url: TEST_URL,
+      interval: 300,
+      lazy: true,
+      [allFlagKey]: true,
+      "exclude-filter": unionExcludeFilter(project),
+      "empty-fallback": "DIRECT"
+    });
+  }
+
+  // 自定义分组
+  const allowedRefs = new Set([ENTRY_GROUP_LABEL]);
+  for (const code of codes) allowedRefs.add(REGIONS[code].label);
+  if (codes.length > 0) allowedRefs.add(OTHER_GROUP_LABEL);
+  for (const item of groups) allowedRefs.add(item.name);
+  const allowedProviderIds = new Set(project.providers.map((prov) => prov.id).filter(Boolean));
+  if (project.customNodes.length > 0) allowedProviderIds.add("p_custom");
+  for (const item of groups) {
+    out.push(buildCustomGroupObject(item.group, item.name, allowedRefs, allowedProviderIds, carrierId));
+  }
+
+  // 机场信息组
+  if (project.infoGroup !== false) {
+    out.push({
+      name: INFO_GROUP_LABEL,
+      type: "select",
+      [allFlagKey]: true,
+      filter: INFO_FILTER
+    });
+  }
+  return out;
+}
+
+function buildOverrideRuleProviderMap(project) {
+  const out = {};
+  for (const name of enabledBuiltinRuleProviders(project)) {
+    const def = RULE_PROVIDER_DEFS[name];
+    out[name] = {
+      type: def.type,
+      behavior: def.behavior,
+      format: def.format,
+      url: ruleProviderUrl(project.ruleSource, def.file),
+      interval: def.interval,
+      path: def.path
+    };
+  }
+  for (const prov of project.customRuleProviders || []) {
+    const name = String(prov.name == null ? "" : prov.name).trim();
+    if (!name) continue;
+    const format = String(prov.format == null ? "" : prov.format).trim() || "mrs";
+    out[name] = {
+      type: "http",
+      behavior: prov.behavior,
+      format,
+      url: prov.url,
+      interval: prov.interval,
+      path: ruleProviderPath(name, format)
+    };
+  }
+  const imported = parseImportedRuleProvidersToObjects(project.rules && project.rules.ruleProviders);
+  for (const name of Object.keys(imported)) {
+    if (!hasOwn(out, name)) out[name] = imported[name];
+  }
+  return out;
+}
+
+export function buildOverrideScript(project, options) {
+  const p = normalizeProject(project);
+  const opts = options && typeof options === "object" ? options : {};
+  const now = resolveNow(opts.now);
+  const carrierProv = p.carrierProvider
+    ? (p.providers.find((prov) => prov.id === p.carrierProvider) || null)
+    : null;
+  const carrierData = carrierProv
+    ? {
+        id: carrierProv.id,
+        name: carrierProv.name || carrierProv.id,
+        prefix: String(carrierProv.prefix == null ? "" : carrierProv.prefix),
+        excludeFilter: providerExcludeFilter(p, carrierProv)
+      }
+    : null;
+
+  const extraHosts = collectExtraHostsMap(p, carrierProv ? carrierProv.id : "");
+  const extraProviders = buildOverrideProviderMap(p, carrierProv);
+  const proxyGroups = buildOverrideGroupObjects(p, carrierProv);
+  const ruleProviders = buildOverrideRuleProviderMap(p);
+  const rules = collectRuleLines(p);
+
+  const carrierSummary = carrierData
+    ? (carrierData.id + (carrierData.name && carrierData.name !== carrierData.id ? " (" + carrierData.name + ")" : "") + (carrierData.prefix ? " | 前缀: " + carrierData.prefix : ""))
+    : "未指定主订阅（脚本将清空原 proxies，全部走 proxy-providers）";
+
+  const lines = [
+    "// " + "=".repeat(60),
+    "// Mihomo Forge v" + VERSION + " — 主订阅覆写脚本（forge-override.js）",
+    "// 生成时间: " + now.toISOString(),
+    "// 主订阅: " + carrierSummary,
+    "// 用法（FlClash）: 导入主订阅远程链接 -> 在该订阅绑定/启用覆写脚本 -> 粘贴本脚本",
+    "// 用法（Clash Verge）: 导入主订阅远程链接 -> 右键配置 -> 编辑脚本 -> 粘贴本脚本",
+    "// 说明: 保留主订阅原有的 hosts / dns / 延迟优化与节点；若检测到回环 proxy-server-nameserver 自动按 hosts 分流，仅追加其余订阅、自建节点、策略组与规则",
+    "// 注意: 本脚本含其余订阅 URL 与凭据，请勿公开分享",
+    "// " + "=".repeat(60),
+    "",
+    "var FORGE_CARRIER = " + jsonLiteral(carrierData) + ";",
+    "",
+    "var FORGE_EXTRA_HOSTS = " + jsonLiteral(extraHosts) + ";",
+    "",
+    "var FORGE_EXTRA_PROVIDERS = " + jsonLiteral(extraProviders) + ";",
+    "",
+    "var FORGE_PROXY_GROUPS = " + jsonLiteral(proxyGroups) + ";",
+    "",
+    "var FORGE_RULE_PROVIDERS = " + jsonLiteral(ruleProviders) + ";",
+    "",
+    "var FORGE_RULES = " + jsonLiteral(rules) + ";",
+    "",
+    "var FORGE_FALLBACK_PROXY_DNS = " + jsonLiteral(DEFAULT_DNS_CN) + ";",
+    "",
+    "function forgeClone(val) {",
+    "  return JSON.parse(JSON.stringify(val));",
+    "}",
+    "",
+    "function forgeCompileFilter(pattern) {",
+    '  if (!pattern || typeof pattern !== "string") return [];',
+    '  var rawParts = pattern.split("`");',
+    "  var compiled = [];",
+    "  for (var i = 0; i < rawParts.length; i++) {",
+    "    var src = rawParts[i];",
+    "    if (!src) continue;",
+    '    var flags = "";',
+    '    if (src.indexOf("(?i)") === 0) {',
+    '      flags = "i";',
+    "      src = src.slice(4);",
+    "    }",
+    "    try {",
+    "      compiled.push(new RegExp(src, flags));",
+    "    } catch (e) {",
+    '      console.warn("[forge-override] ignore invalid exclude-filter:", rawParts[i]);',
+    "    }",
+    "  }",
+    "  return compiled;",
+    "}",
+    "",
+    "function forgeMatchesAny(regs, name) {",
+    "  for (var i = 0; i < regs.length; i++) {",
+    "    regs[i].lastIndex = 0;",
+    "    if (regs[i].test(name)) return true;",
+    "  }",
+    "  return false;",
+    "}",
+    "",
+    "function forgeIsLoopbackDns(entry) {",
+    '  if (typeof entry !== "string") return false;',
+    '  var s = entry.trim().toLowerCase().replace(/^[a-z0-9+.-]+:\\/\\//, "");',
+    "  s = s.split(/[\\/?#]/)[0];",
+    "  if (!s) return false;",
+    '  if (s.charAt(0) === "[") {',
+    '    var end = s.indexOf("]");',
+    "    var v6 = end > 0 ? s.slice(1, end) : s.slice(1);",
+    '    return v6 === "::1" || v6 === "0:0:0:0:0:0:0:1" || v6 === "::";',
+    "  }",
+    '  if (s === "::1" || s === "0:0:0:0:0:0:0:1" || s === "::") return true;',
+    '  var host = s.split(":")[0];',
+    '  return host === "localhost" || host === "0.0.0.0" || /^127(?:\\.\\d{1,3}){3}$/.test(host);',
+    "}",
+    "",
+    "function forgeIsIpLiteral(val) {",
+    '  if (typeof val !== "string") return true;',
+    "  var s = val.trim();",
+    "  if (!s) return true;",
+    "  if (/^\\d{1,3}(?:\\.\\d{1,3}){3}(?:\\/\\d+)?$/.test(s)) return true;",
+    '  return s.indexOf(":") >= 0;',
+    "}",
+    "",
+    "function forgeCollectNonLoopbackDns(list) {",
+    '  var arr = Array.isArray(list) ? list : (typeof list === "string" ? [list] : []);',
+    "  var out = [];",
+    "  var seen = {};",
+    "  for (var i = 0; i < arr.length; i++) {",
+    '    if (typeof arr[i] !== "string") continue;',
+    "    var item = arr[i].trim();",
+    "    if (!item || forgeIsLoopbackDns(item)) continue;",
+    "    if (!Object.prototype.hasOwnProperty.call(seen, item)) {",
+    "      seen[item] = true;",
+    "      out.push(item);",
+    "    }",
+    "  }",
+    "  return out;",
+    "}",
+    "",
+    "function forgeFakeIpFilterCovers(filters, domain) {",
+    '  var d = String(domain || "").trim().toLowerCase().replace(/\\.+$/, "");',
+    "  if (!d) return true;",
+    "  var list = Array.isArray(filters) ? filters : [];",
+    "  for (var i = 0; i < list.length; i++) {",
+    '    if (typeof list[i] !== "string") continue;',
+    '    var pat = list[i].trim().toLowerCase().replace(/\\.+$/, "");',
+    "    if (!pat) continue;",
+    '    if (pat === d || pat === "*" || pat === "+.*") return true;',
+    '    if (pat.indexOf("+.") === 0) {',
+    "      var sfx = pat.slice(2);",
+    '      if (sfx && (d === sfx || (d.length > sfx.length + 1 && d.slice(-(sfx.length + 1)) === "." + sfx))) return true;',
+    '    } else if (pat.charAt(0) === ".") {',
+    "      var sfx2 = pat.slice(1);",
+    '      if (sfx2 && d.length > sfx2.length + 1 && d.slice(-(sfx2.length + 1)) === "." + sfx2) return true;',
+    '    } else if (pat.indexOf("*.") === 0) {',
+    "      var sfx3 = pat.slice(2);",
+    '      if (sfx3 && d.length > sfx3.length + 1 && d.slice(-(sfx3.length + 1)) === "." + sfx3 && d.slice(0, -(sfx3.length + 1)).indexOf(".") < 0) return true;',
+    "    }",
+    "  }",
+    "  return false;",
+    "}",
+    "",
+    "// 部分自带自定义 hosts 的主订阅常将 proxy-server-nameserver 设为本机监听端口以展开 hosts CNAME；",
+    "// 若直接保留会导致其它订阅节点域名落入 Fake-IP (198.18.x.x) 超时，按 hosts 动态分流可兼顾各方。",
+    "function forgeFixCarrierLoopbackDns(config) {",
+    '  if (!config || typeof config !== "object" || !config.dns || typeof config.dns !== "object" || Array.isArray(config.dns)) return 0;',
+    '  var rawPsn = config.dns["proxy-server-nameserver"];',
+    '  var psnArr = Array.isArray(rawPsn) ? rawPsn : (typeof rawPsn === "string" ? [rawPsn] : []);',
+    "  if (psnArr.length === 0) return 0;",
+    "  var loopbackServers = [];",
+    "  var seenLoop = {};",
+    "  var realServers = [];",
+    "  var seenReal = {};",
+    "  var i;",
+    "  for (i = 0; i < psnArr.length; i++) {",
+    '    if (typeof psnArr[i] !== "string") continue;',
+    "    var item = psnArr[i].trim();",
+    "    if (!item) continue;",
+    "    if (forgeIsLoopbackDns(item)) {",
+    "      if (!Object.prototype.hasOwnProperty.call(seenLoop, item)) { seenLoop[item] = true; loopbackServers.push(item); }",
+    "    } else {",
+    "      if (!Object.prototype.hasOwnProperty.call(seenReal, item)) { seenReal[item] = true; realServers.push(item); }",
+    "    }",
+    "  }",
+    "  if (loopbackServers.length === 0) return 0;",
+    "",
+    "  var dns = forgeClone(config.dns);",
+    "  if (realServers.length === 0) {",
+    '    realServers = forgeCollectNonLoopbackDns(dns["nameserver"]);',
+    '    if (realServers.length === 0) realServers = forgeCollectNonLoopbackDns(dns["default-nameserver"]);',
+    "    if (realServers.length === 0) realServers = FORGE_FALLBACK_PROXY_DNS.slice();",
+    "  }",
+    '  dns["proxy-server-nameserver"] = realServers;',
+    "",
+    "  var splitCount = 0;",
+    '  if (config.hosts && typeof config.hosts === "object" && !Array.isArray(config.hosts)) {',
+    "    var allHostKeys = Object.keys(config.hosts);",
+    "    var hostKeys = [];",
+    "    for (i = 0; i < allHostKeys.length; i++) {",
+    "      var hk = String(allHostKeys[i]).trim();",
+    "      if (hk && !forgeIsIpLiteral(hk)) hostKeys.push(hk);",
+    "    }",
+    "    if (hostKeys.length > 0) {",
+    '      var existingPolicy = dns["proxy-server-nameserver-policy"];',
+    '      var policy = (existingPolicy && typeof existingPolicy === "object" && !Array.isArray(existingPolicy)) ? forgeClone(existingPolicy) : {};',
+    "      for (i = 0; i < hostKeys.length; i++) {",
+    "        var key = hostKeys[i];",
+    "        if (!Object.prototype.hasOwnProperty.call(policy, key)) {",
+    "          policy[key] = loopbackServers.slice();",
+    "          splitCount++;",
+    "        }",
+    "      }",
+    '      dns["proxy-server-nameserver-policy"] = policy;',
+    "",
+    '      if (dns["enhanced-mode"] === "fake-ip" && String(dns["fake-ip-filter-mode"] || "").toLowerCase() !== "whitelist") {',
+    '        var filters = Array.isArray(dns["fake-ip-filter"]) ? dns["fake-ip-filter"].slice() : [];',
+    "        var addedFilter = false;",
+    "        for (i = 0; i < hostKeys.length; i++) {",
+    "          var rawVal = config.hosts[hostKeys[i]];",
+    "          var targets = Array.isArray(rawVal) ? rawVal : [rawVal];",
+    "          for (var j = 0; j < targets.length; j++) {",
+    '            if (typeof targets[j] !== "string") continue;',
+    "            var target = targets[j].trim();",
+    "            if (!target || forgeIsIpLiteral(target)) continue;",
+    "            if (!forgeFakeIpFilterCovers(filters, target)) {",
+    "              filters.push(target);",
+    "              addedFilter = true;",
+    "            }",
+    "          }",
+    "        }",
+    '        if (addedFilter) dns["fake-ip-filter"] = filters;',
+    "      }",
+    "    }",
+    "  }",
+    "  config.dns = dns;",
+    "  return splitCount > 0 ? splitCount : -1;",
+    "}",
+    "",
+    "function forgeMergeExtraHosts(config) {",
+    "  var extraKeys = Object.keys(FORGE_EXTRA_HOSTS);",
+    "  if (extraKeys.length === 0) return 0;",
+    '  var hosts = (config.hosts && typeof config.hosts === "object" && !Array.isArray(config.hosts)) ? forgeClone(config.hosts) : {};',
+    "  var added = 0;",
+    "  for (var i = 0; i < extraKeys.length; i++) {",
+    "    var k = extraKeys[i];",
+    "    if (!Object.prototype.hasOwnProperty.call(hosts, k)) {",
+    "      hosts[k] = forgeClone(FORGE_EXTRA_HOSTS[k]);",
+    "      added++;",
+    "    }",
+    "  }",
+    "  config.hosts = hosts;",
+    '  if (added > 0 && config.dns && typeof config.dns === "object" && !Array.isArray(config.dns) && config.dns["use-hosts"] !== true) {',
+    "    var dnsCopy = forgeClone(config.dns);",
+    '    dnsCopy["use-hosts"] = true;',
+    "    config.dns = dnsCopy;",
+    "  }",
+    "  return added;",
+    "}",
+    "",
+    "function main(config, profileName) {",
+    '  if (!config || typeof config !== "object") config = {};',
+    "",
+    "  // 1) 保留主订阅的 hosts / dns / unified-delay / keep-alive-interval 与原始节点",
+    "  if (FORGE_CARRIER) {",
+    '    var rawProxies = Array.isArray(config["proxies"]) ? config["proxies"] : [];',
+    "    if (rawProxies.length === 0) {",
+    '      console.warn("[forge-override] " + (profileName || "") + ": config.proxies is empty; check carrier subscription");',
+    "    }",
+    "    var excludeRegs = forgeCompileFilter(FORGE_CARRIER.excludeFilter);",
+    "    var kept = [];",
+    "    var i;",
+    "    for (i = 0; i < rawProxies.length; i++) {",
+    "      var node = rawProxies[i];",
+    '      if (!node || typeof node !== "object") continue;',
+    '      var nodeName = node.name == null ? "" : String(node.name);',
+    "      if (excludeRegs.length && forgeMatchesAny(excludeRegs, nodeName)) continue;",
+    "      kept.push(node);",
+    "    }",
+    "    var prefix = FORGE_CARRIER.prefix || \"\";",
+    "    var renameMap = {};",
+    "    var nextProxies = [];",
+    "    if (prefix) {",
+    "      for (i = 0; i < kept.length; i++) {",
+    '        var orig = kept[i].name == null ? "" : String(kept[i].name);',
+    "        if (orig) {",
+    "          renameMap[orig] = orig.indexOf(prefix) === 0 ? orig : (prefix + orig);",
+    "        }",
+    "      }",
+    "    }",
+    "    for (i = 0; i < kept.length; i++) {",
+    "      var copy = forgeClone(kept[i]);",
+    "      if (prefix && copy.name != null) {",
+    "        var cname = String(copy.name);",
+    "        if (cname && renameMap[cname]) copy.name = renameMap[cname];",
+    "      }",
+    '      if (prefix && typeof copy["dialer-proxy"] === "string" && Object.prototype.hasOwnProperty.call(renameMap, copy["dialer-proxy"])) {',
+    '        copy["dialer-proxy"] = renameMap[copy["dialer-proxy"]];',
+    "      }",
+    "      nextProxies.push(copy);",
+    "    }",
+    '    config["proxies"] = nextProxies;',
+    "  } else {",
+    '    config["proxies"] = [];',
+    "  }",
+    "  var extraHostsAdded = forgeMergeExtraHosts(config);",
+    "  var dnsSplit = forgeFixCarrierLoopbackDns(config);",
+    "",
+    "  // 2) 写入其余订阅 proxy-providers（主订阅已走顶层 proxies，不重复挂载）",
+    "  var extraProviders = forgeClone(FORGE_EXTRA_PROVIDERS);",
+    "  var extraNames = Object.keys(extraProviders);",
+    "  if (extraNames.length > 0) {",
+    '    config["proxy-providers"] = extraProviders;',
+    "  } else {",
+    '    delete config["proxy-providers"];',
+    "  }",
+    "",
+    "  // 3) 覆盖策略组、规则集与规则链",
+    '  config["proxy-groups"] = forgeClone(FORGE_PROXY_GROUPS);',
+    "  var ruleProviders = forgeClone(FORGE_RULE_PROVIDERS);",
+    "  if (Object.keys(ruleProviders).length > 0) {",
+    '    config["rule-providers"] = ruleProviders;',
+    "  } else {",
+    '    delete config["rule-providers"];',
+    "  }",
+    '  config["rules"] = forgeClone(FORGE_RULES);',
+    "",
+    '  console.log("[forge-override] profile=" + (profileName || "-") + " carrier=" + (FORGE_CARRIER ? FORGE_CARRIER.id : "none") + " proxies=" + config["proxies"].length + " extraProviders=" + extraNames.length + " groups=" + config["proxy-groups"].length + " rules=" + config["rules"].length + (extraHostsAdded > 0 ? " extraHosts=" + extraHostsAdded : "") + (dnsSplit !== 0 ? " dnsPolicy=" + (dnsSplit > 0 ? dnsSplit : "cleaned") : ""));',
+    "  return config;",
+    "}"
+  ];
+
+  return lines.join("\n") + "\n";
+}
+
+// ============================================================
+// §6 buildArtifacts
+// ============================================================
+
+export function buildArtifacts(project, options) {
+  const p = normalizeProject(project);
+  const merge = buildMerge(p, options);
+  const script = buildScript(p);
+  const override = buildOverrideScript(p, options);
+  const groups = groupNameList(p);
+  const rules = collectRuleLines(p).length;
+  return {
+    merge,
+    script,
+    override,
+    meta: {
+      providers: p.providers.length,
+      regions: p.regions.length,
+      groups,
+      rules,
+      carrierProvider: p.carrierProvider || "",
+      bytes: utf8Length(merge) + utf8Length(script)
+    }
+  };
+}

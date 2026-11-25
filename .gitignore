@@ -1,0 +1,25 @@
+# 前端与测试依赖目录
+node_modules/
+
+# 前端单文件构建产物（通过 npm run build 本地生成，供桌面壳嵌入）
+dist/
+
+# 生成器输出目录（node src/cli.mjs gen ... -o out 的产物）
+out/
+
+# 临时文件
+*.log
+*.tmp
+.tmp/
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# 桌面版构建产物（不提交 exe / bin / obj）
+desktop/bin/
+desktop/obj/
+desktop/publish/
+desktop/.vs/

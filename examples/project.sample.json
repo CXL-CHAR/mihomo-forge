@@ -1,0 +1,103 @@
+{
+  "version": "1.0.0",
+  "providers": [
+    {
+      "id": "01_alpha",
+      "name": "订阅 Alpha",
+      "url": "https://sub.example.com/alpha",
+      "ua": "clash-verge/v2.5.10",
+      "interval": 3600,
+      "prefix": "[Alpha] ",
+      "excludeFilter": ""
+    },
+    {
+      "id": "02_beta",
+      "name": "订阅 Beta",
+      "url": "https://sub.example.com/beta",
+      "ua": "",
+      "interval": 3600,
+      "prefix": "[Beta] ",
+      "excludeFilter": ""
+    },
+    {
+      "id": "03_gamma",
+      "name": "订阅 Gamma",
+      "url": "https://sub.example.com/gamma",
+      "ua": "",
+      "interval": 3600,
+      "prefix": "[Gamma] ",
+      "excludeFilter": ""
+    },
+    {
+      "id": "04_delta",
+      "name": "订阅 Delta",
+      "url": "https://sub.example.com/delta",
+      "ua": "",
+      "interval": 3600,
+      "prefix": "[Delta] ",
+      "excludeFilter": ""
+    }
+  ],
+  "customNodes": [
+    {
+      "name": "[自建] 香港节点",
+      "type": "trojan",
+      "server": "203.0.113.10",
+      "port": 443,
+      "password": "change-me",
+      "sni": "hk.example.net",
+      "udp": true
+    },
+    {
+      "name": "[自建] 日本节点",
+      "type": "trojan",
+      "server": "203.0.113.11",
+      "port": 443,
+      "password": "change-me",
+      "sni": "jp.example.net",
+      "udp": true
+    }
+  ],
+  "customGroups": [
+    {
+      "name": "🤖 AI 服务",
+      "type": "select",
+      "filter": "(?i)(openai|chatgpt|claude|gemini)",
+      "excludeFilter": "",
+      "includeInEntry": false,
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "tolerance": 50
+    }
+  ],
+  "regions": [
+    "HK",
+    "TW",
+    "JP",
+    "SG",
+    "US",
+    "DE",
+    "KR"
+  ],
+  "regionRegex": {},
+  "customRuleProviders": [],
+  "rules": {
+    "items": [
+      { "raw": "DOMAIN-SUFFIX,example.com,DIRECT", "source": "custom", "modified": false },
+      { "raw": "DOMAIN-SUFFIX,corp.internal,DIRECT", "source": "custom", "modified": false },
+      { "raw": "RULE-SET,private,DIRECT", "source": "default", "modified": false },
+      { "raw": "RULE-SET,reject,REJECT", "source": "default", "modified": false },
+      { "raw": "RULE-SET,direct,DIRECT", "source": "default", "modified": false },
+      { "raw": "RULE-SET,proxy,🚀 节点选择", "source": "default", "modified": false },
+      { "raw": "GEOIP,LAN,DIRECT,no-resolve", "source": "default", "modified": false },
+      { "raw": "GEOIP,CN,DIRECT", "source": "default", "modified": false },
+      { "raw": "MATCH,🚀 节点选择", "source": "default", "modified": false }
+    ],
+    "ruleProviders": ""
+  },
+  "infoGroup": true,
+  "fullConfig": {
+    "base": "verge",
+    "tun": false
+  }
+}

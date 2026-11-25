@@ -1,0 +1,251 @@
+# ============================================================
+# Mihomo Forge v1.0.0 — 扩展配置（Merge）
+# 生成时间: 2026-11-25T16:46:25.467Z
+# 粘贴位置: Clash Verge → 配置 → Forge 卡片右键 → 编辑扩展
+# 说明: 端口 / TUN / DNS / mode 等由 Verge 接管，本文件不写
+# ============================================================
+
+proxy-providers:
+  01_alpha:
+    type: http
+    url: "https://sub.example.com/alpha"
+    interval: 3600
+    path: ./providers/01_alpha.yaml
+    header:
+      User-Agent:
+        - "clash-verge/v2.5.10"
+      Accept:
+        - "*/*"
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+      timeout: 5000
+      lazy: true
+    override:
+      additional-prefix: "[Alpha] "
+
+  02_beta:
+    type: http
+    url: "https://sub.example.com/beta"
+    interval: 3600
+    path: ./providers/02_beta.yaml
+    header:
+      User-Agent:
+        - "clash-verge/v2.5.10"
+      Accept:
+        - "*/*"
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+      timeout: 5000
+      lazy: true
+    override:
+      additional-prefix: "[Beta] "
+
+  03_gamma:
+    type: http
+    url: "https://sub.example.com/gamma"
+    interval: 3600
+    path: ./providers/03_gamma.yaml
+    header:
+      User-Agent:
+        - "clash-verge/v2.5.10"
+      Accept:
+        - "*/*"
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+      timeout: 5000
+      lazy: true
+    override:
+      additional-prefix: "[Gamma] "
+
+  04_delta:
+    type: http
+    url: "https://sub.example.com/delta"
+    interval: 3600
+    path: ./providers/04_delta.yaml
+    header:
+      User-Agent:
+        - "clash-verge/v2.5.10"
+      Accept:
+        - "*/*"
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+      timeout: 5000
+      lazy: true
+    override:
+      additional-prefix: "[Delta] "
+
+  p_custom:
+    type: inline
+    payload:
+      - name: "[自建] 香港节点"
+        type: trojan
+        server: 203.0.113.10
+        port: 443
+        password: change-me
+        sni: hk.example.net
+        udp: true
+      - name: "[自建] 日本节点"
+        type: trojan
+        server: 203.0.113.11
+        port: 443
+        password: change-me
+        sni: jp.example.net
+        udp: true
+
+proxies: []
+
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "🇭🇰 香港"
+      - "🇹🇼 台湾"
+      - "🇯🇵 日本"
+      - "🇸🇬 新加坡"
+      - "🇺🇸 美国"
+      - "🇩🇪 德国"
+      - "🇰🇷 韩国"
+      - "🌐 其他地区"
+      - "DIRECT"
+
+  - name: "🇭🇰 香港"
+    type: select
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    filter: "(?i)(香港|港岛|港島|九龙|九龍|新界|Hong ?Kong|HKG|HKT|(?:^|[^A-Za-z])HK(?:[^A-Za-z]|$)|🇭🇰)"
+    exclude-filter: "(?i)(剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+    empty-fallback: DIRECT
+
+  - name: "🇹🇼 台湾"
+    type: select
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    filter: "(?i)(台湾|臺灣|台北|臺北|新北|桃园|桃園|台中|台南|高雄|彰化|新竹|Taiwan|Taipei|(?:^|[^A-Za-z])TW(?:[^A-Za-z]|$)|🇹🇼)"
+    exclude-filter: "(?i)(剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+    empty-fallback: DIRECT
+
+  - name: "🇯🇵 日本"
+    type: select
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    filter: "(?i)(日本|东京|東京|大阪|名古屋|横滨|橫濱|福冈|福岡|札幌|九州|冲绳|沖繩|Japan|Tokyo|Osaka|Nagoya|(?:^|[^A-Za-z])JP(?:[^A-Za-z]|$)|🇯🇵)"
+    exclude-filter: "(?i)(剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+    empty-fallback: DIRECT
+
+  - name: "🇸🇬 新加坡"
+    type: select
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    filter: "(?i)(新加坡|狮城|獅城|Singapore|SGP|(?:^|[^A-Za-z])SG(?:[^A-Za-z]|$)|🇸🇬)"
+    exclude-filter: "(?i)(剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+    empty-fallback: DIRECT
+
+  - name: "🇺🇸 美国"
+    type: select
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    filter: "(?i)(美国|美國|洛杉矶|洛杉磯|圣何塞|聖荷西|硅谷|矽谷|西雅图|西雅圖|纽约|紐約|达拉斯|達拉斯|芝加哥|迈阿密|United States|America|Los Angeles|San Jose|Silicon Valley|Seattle|New York|Dallas|Chicago|Miami|USA|(?:^|[^A-Za-z])US(?:[^A-Za-z]|$)|🇺🇸)"
+    exclude-filter: "(?i)(剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+    empty-fallback: DIRECT
+
+  - name: "🇩🇪 德国"
+    type: select
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    filter: "(?i)(德国|德國|法兰克福|法蘭克福|柏林|慕尼黑|Germany|Frankfurt|Berlin|Munich|(?:^|[^A-Za-z])DE(?:[^A-Za-z]|$)|🇩🇪)"
+    exclude-filter: "(?i)(剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+    empty-fallback: DIRECT
+
+  - name: "🇰🇷 韩国"
+    type: select
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    filter: "(?i)(韩国|韓國|首尔|首爾|釜山|仁川|Korea|Seoul|Busan|Incheon|(?:^|[^A-Za-z])KR(?:[^A-Za-z]|$)|🇰🇷)"
+    exclude-filter: "(?i)(剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+    empty-fallback: DIRECT
+
+  - name: "🌐 其他地区"
+    type: select
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    exclude-filter: "(?i)(香港|港岛|港島|九龙|九龍|新界|Hong ?Kong|HKG|HKT|(?:^|[^A-Za-z])HK(?:[^A-Za-z]|$)|🇭🇰|台湾|臺灣|台北|臺北|新北|桃园|桃園|台中|台南|高雄|彰化|新竹|Taiwan|Taipei|(?:^|[^A-Za-z])TW(?:[^A-Za-z]|$)|🇹🇼|日本|东京|東京|大阪|名古屋|横滨|橫濱|福冈|福岡|札幌|九州|冲绳|沖繩|Japan|Tokyo|Osaka|Nagoya|(?:^|[^A-Za-z])JP(?:[^A-Za-z]|$)|🇯🇵|新加坡|狮城|獅城|Singapore|SGP|(?:^|[^A-Za-z])SG(?:[^A-Za-z]|$)|🇸🇬|美国|美國|洛杉矶|洛杉磯|圣何塞|聖荷西|硅谷|矽谷|西雅图|西雅圖|纽约|紐約|达拉斯|達拉斯|芝加哥|迈阿密|United States|America|Los Angeles|San Jose|Silicon Valley|Seattle|New York|Dallas|Chicago|Miami|USA|(?:^|[^A-Za-z])US(?:[^A-Za-z]|$)|🇺🇸|德国|德國|法兰克福|法蘭克福|柏林|慕尼黑|Germany|Frankfurt|Berlin|Munich|(?:^|[^A-Za-z])DE(?:[^A-Za-z]|$)|🇩🇪|韩国|韓國|首尔|首爾|釜山|仁川|Korea|Seoul|Busan|Incheon|(?:^|[^A-Za-z])KR(?:[^A-Za-z]|$)|🇰🇷|剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+    empty-fallback: DIRECT
+
+  - name: "🤖 AI 服务"
+    type: select
+    url: "https://www.gstatic.com/generate_204"
+    interval: 300
+    lazy: true
+    include-all-providers: true
+    filter: "(?i)(openai|chatgpt|claude|gemini)"
+    empty-fallback: DIRECT
+
+  - name: "📊 机场信息"
+    type: select
+    include-all-providers: true
+    filter: "(?i)(剩余|到期|过期|流量|官网|网址|订阅|客服|通知|套餐|重置|购买|失联|群组)"
+
+rule-providers:
+  private:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.mrs"
+    interval: 86400
+    path: ./ruleset/private.mrs
+  reject:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ads-all.mrs"
+    interval: 86400
+    path: ./ruleset/reject.mrs
+  direct:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs"
+    interval: 86400
+    path: ./ruleset/direct.mrs
+  proxy:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/gfw.mrs"
+    interval: 86400
+    path: ./ruleset/proxy.mrs
+
+rules:
+  - "DOMAIN-SUFFIX,example.com,DIRECT"
+  - "DOMAIN-SUFFIX,corp.internal,DIRECT"
+  - "RULE-SET,private,DIRECT"
+  - "RULE-SET,reject,REJECT"
+  - "RULE-SET,direct,DIRECT"
+  - "RULE-SET,proxy,🚀 节点选择"
+  - "GEOIP,LAN,DIRECT,no-resolve"
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,🚀 节点选择"

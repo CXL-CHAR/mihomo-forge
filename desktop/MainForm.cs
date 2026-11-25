@@ -1,0 +1,754 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace MihomoForge.Desktop;
+
+internal sealed class MainForm : Form
+{
+    /// <summary>与页面 --bg 一致的浅色/深色主题底色，避免 WebView2 初始化或切换主题时闪白/闪黑。</summary>
+    private static readonly Color PageBackground = Color.FromArgb(0xF5, 0xF7, 0xFB);
+    private static readonly Color DarkPageBackground = Color.FromArgb(0x0B, 0x10, 0x1D);
+
+    private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int DwmwaUseImmersiveDarkModeLegacy = 19;
+    private const int DwmwaCaptionColor = 35;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private static readonly TimeSpan SmokeTimeout = TimeSpan.FromSeconds(60);
+
+    private readonly bool _smoke;
+    private readonly string _htmlPath;
+    private readonly WebView2 _webView = new();
+    private readonly System.Windows.Forms.Timer _smokeTimer = new();
+    private readonly CancellationTokenSource _lifetimeCts = new();
+    private readonly SemaphoreSlim _verifyLock = new(1, 1);
+    private readonly SemaphoreSlim _exportLock = new(1, 1);
+    private readonly SemaphoreSlim _workspaceLock = new(1, 1);
+    private readonly SemaphoreSlim _fetchConcurrency = new(3, 3);
+
+    private bool _finished;
+
+    internal MainForm(bool smoke, string htmlPath)
+    {
+        _smoke = smoke;
+        _htmlPath = htmlPath;
+        ExitCode = smoke ? 1 : 0;
+
+        Text = Program.Title;
+        ClientSize = new Size(1280, 900);
+        MinimumSize = new Size(960, 640);
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = PageBackground;
+        Font = new Font("Segoe UI", 9F);
+
+        try
+        {
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        }
+        catch
+        {
+            // 图标缺失不影响启动。
+        }
+
+        _webView.Dock = DockStyle.Fill;
+        _webView.DefaultBackgroundColor = PageBackground;
+        Controls.Add(_webView);
+
+        if (smoke)
+        {
+            // --smoke：不显示窗口（放到屏幕外、无边框、不进任务栏），只跑页面与脚本。
+            ShowInTaskbar = false;
+            ShowIcon = false;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(-32000, -32000);
+            Size = new Size(1280, 900);
+        }
+
+        Shown += OnShown;
+        FormClosing += OnFormClosing;
+        FormClosed += OnFormClosed;
+
+        _smokeTimer.Interval = (int)SmokeTimeout.TotalMilliseconds;
+        _smokeTimer.Tick += (_, _) => FailSmoke($"页面加载超时（{SmokeTimeout.TotalSeconds:0} 秒）");
+    }
+
+    /// <summary>0 = 成功；非 0 = 失败。--smoke 以该值作为进程退出码。</summary>
+    internal int ExitCode { get; private set; }
+
+    internal string? SmokeVersion { get; private set; }
+
+    private async void OnShown(object? sender, EventArgs e)
+    {
+        if (_smoke)
+        {
+            _smokeTimer.Start();
+        }
+
+        await InitializeWebViewAsync();
+    }
+
+    private async Task InitializeWebViewAsync()
+    {
+        try
+        {
+            var environment = await CoreWebView2Environment.CreateAsync(
+                browserExecutableFolder: null,
+                userDataFolder: AppHost.WebView2UserDataDirectory,
+                options: null);
+
+            if (IsDisposed || Disposing || _lifetimeCts.IsCancellationRequested) return;
+            await _webView.EnsureCoreWebView2Async(environment);
+            if (IsDisposed || Disposing || _lifetimeCts.IsCancellationRequested) return;
+
+            var core = _webView.CoreWebView2;
+            ConfigureSettings(core.Settings);
+
+            // https://app.local/index.html 是固定 origin：localStorage 跨版本保留。
+            core.SetVirtualHostNameToFolderMapping(
+                AppHost.VirtualHost,
+                Path.GetDirectoryName(_htmlPath)!,
+                CoreWebView2HostResourceAccessKind.Allow);
+
+            core.DownloadStarting += OnDownloadStarting;
+            core.NewWindowRequested += OnNewWindowRequested;
+            core.NavigationStarting += OnNavigationStarting;
+            core.NavigationCompleted += OnNavigationCompleted;
+            core.ProcessFailed += OnProcessFailed;
+            core.WebMessageReceived += OnWebMessageReceived;
+
+            core.Navigate(AppHost.PageUrl);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed && !Disposing)
+            {
+                HandleInitializationError(ex);
+            }
+        }
+    }
+
+    private static void ConfigureSettings(CoreWebView2Settings settings)
+    {
+        settings.AreDevToolsEnabled = false;
+        settings.IsStatusBarEnabled = false;
+        settings.IsPasswordAutosaveEnabled = false;
+        settings.IsGeneralAutofillEnabled = false;
+        settings.IsSwipeNavigationEnabled = false;
+        settings.AreBrowserAcceleratorKeysEnabled = true;
+        settings.AreDefaultContextMenusEnabled = true;
+        settings.IsWebMessageEnabled = true;
+    }
+
+    /* ---- WebView2 桥接：本机 mihomo -t 真机校验 & 一键原子覆盖导出 ---- */
+
+    private void PostBridgeMessage(object payload)
+    {
+        if (IsDisposed || Disposing || _lifetimeCts.IsCancellationRequested) return;
+        try
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(() => PostBridgeMessage(payload));
+                return;
+            }
+            var core = _webView.CoreWebView2;
+            if (core == null) return;
+            core.PostWebMessageAsJson(JsonSerializer.Serialize(payload));
+        }
+        catch
+        {
+            // 窗口关闭过程中的异步回发静默忽略。
+        }
+    }
+
+    private static string ReadJsonString(JsonElement root, string propName)
+        => root.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? (prop.GetString() ?? string.Empty)
+            : string.Empty;
+
+    private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        var type = string.Empty;
+        var requestId = string.Empty;
+        var providerId = string.Empty;
+        try
+        {
+            var raw = e.TryGetWebMessageAsString();
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            type = ReadJsonString(root, "type");
+            if (string.IsNullOrEmpty(type)) return;
+
+            switch (type)
+            {
+                case "workspace-init":
+                    PostBridgeMessage(new
+                    {
+                        type = "workspace-loaded",
+                        workspaceJson = WorkspaceStore.LoadWorkspaceJson(),
+                        nodeCacheJson = WorkspaceStore.LoadNodeCacheJson(),
+                        dataDir = AppHost.LocalAppDataRoot
+                    });
+                    return;
+
+                case "workspace-save":
+                {
+                    var json = ReadJsonString(root, "json");
+                    await HandleWorkspaceSaveAsync(isCache: false, json);
+                    return;
+                }
+
+                case "node-cache-save":
+                {
+                    var json = ReadJsonString(root, "json");
+                    await HandleWorkspaceSaveAsync(isCache: true, json);
+                    return;
+                }
+
+                case "open-data-dir":
+                    WorkspaceStore.OpenDataDirectory();
+                    return;
+
+                case "sub-fetch":
+                {
+                    requestId = ReadJsonString(root, "requestId");
+                    providerId = ReadJsonString(root, "providerId");
+                    var url = ReadJsonString(root, "url");
+                    var ua = ReadJsonString(root, "ua");
+                    var proxyMode = ReadJsonString(root, "proxyMode");
+                    var proxyUrl = ReadJsonString(root, "proxyUrl");
+                    await HandleSubFetchAsync(requestId, providerId, url, ua, proxyMode, proxyUrl);
+                    return;
+                }
+
+                case "mihomo-init":
+                    PostBridgeMessage(new { type = "mihomo-path", path = MihomoVerifier.ResolvePath() });
+                    return;
+
+                case "mihomo-pick":
+                {
+                    var picked = MihomoVerifier.PickExe(this);
+                    if (!string.IsNullOrEmpty(picked))
+                    {
+                        MihomoVerifier.SavePath(picked);
+                        PostBridgeMessage(new { type = "mihomo-path", path = picked });
+                    }
+                    return;
+                }
+
+                case "mihomo-test":
+                {
+                    var yaml = ReadJsonString(root, "yaml");
+                    await HandleMihomoTestAsync(yaml);
+                    return;
+                }
+
+                case "export-init":
+                    PostBridgeMessage(new { type = "export-path", path = ConfigExporter.ResolvePath() });
+                    return;
+
+                case "export-pick":
+                {
+                    var preferred = ReadJsonString(root, "fileName");
+                    var picked = ConfigExporter.PickTargetPath(this, DefaultDownloadsDirectory(), preferred);
+                    if (!string.IsNullOrEmpty(picked))
+                    {
+                        ConfigExporter.SavePath(picked);
+                        PostBridgeMessage(new { type = "export-path", path = picked });
+                    }
+                    return;
+                }
+
+                case "export-overwrite":
+                {
+                    var content = ReadJsonString(root, "content");
+                    if (string.IsNullOrWhiteSpace(content)) content = ReadJsonString(root, "yaml");
+                    var preferred = ReadJsonString(root, "fileName");
+                    await HandleExportOverwriteAsync(content, preferred);
+                    return;
+                }
+
+                case "theme-change":
+                {
+                    var isDark = root.TryGetProperty("dark", out var dProp) && dProp.ValueKind == JsonValueKind.True;
+                    var bgHex = ReadJsonString(root, "bg");
+                    ApplyWindowTheme(isDark, bgHex);
+                    return;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (type == "sub-fetch")
+            {
+                PostBridgeMessage(new
+                {
+                    type = "sub-fetch-result",
+                    requestId,
+                    providerId,
+                    ok = false,
+                    httpStatus = 0,
+                    elapsedMs = 0L,
+                    content = string.Empty,
+                    userinfo = (object?)null,
+                    error = "订阅拉取异常：" + ex.Message
+                });
+            }
+            else if (type.StartsWith("export-", StringComparison.Ordinal))
+            {
+                PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(), bytes = 0, backupPath = string.Empty, message = "覆盖导出失败：" + ex.Message });
+            }
+            else if (type.StartsWith("workspace-", StringComparison.Ordinal) || type == "node-cache-save" || type == "open-data-dir")
+            {
+                PostBridgeMessage(new { type = "workspace-error", message = "本机工作区操作失败：" + ex.Message });
+            }
+            else
+            {
+                PostBridgeMessage(new { type = "mihomo-result", ok = false, exitCode = -1, output = "校验调用异常：" + ex.Message, path = MihomoVerifier.ResolvePath() });
+            }
+        }
+    }
+
+    private async Task HandleWorkspaceSaveAsync(bool isCache, string json)
+    {
+        if (_lifetimeCts.IsCancellationRequested || string.IsNullOrWhiteSpace(json)) return;
+        await _workspaceLock.WaitAsync(_lifetimeCts.Token);
+        try
+        {
+            if (isCache) await WorkspaceStore.SaveNodeCacheJsonAsync(json, _lifetimeCts.Token);
+            else await WorkspaceStore.SaveWorkspaceJsonAsync(json, _lifetimeCts.Token);
+        }
+        finally
+        {
+            _workspaceLock.Release();
+        }
+    }
+
+    private async Task HandleSubFetchAsync(
+        string requestId,
+        string providerId,
+        string url,
+        string ua,
+        string proxyMode,
+        string proxyUrl)
+    {
+        await _fetchConcurrency.WaitAsync(_lifetimeCts.Token);
+        try
+        {
+            var res = await SubscriptionFetcher.FetchAsync(url, ua, proxyMode, proxyUrl, _lifetimeCts.Token);
+            PostBridgeMessage(new
+            {
+                type = "sub-fetch-result",
+                requestId,
+                providerId,
+                ok = res.Ok,
+                httpStatus = res.HttpStatus,
+                elapsedMs = res.ElapsedMs,
+                content = res.Content,
+                userinfo = (res.Upload.HasValue || res.Download.HasValue || res.Total.HasValue || res.Expire.HasValue)
+                    ? new { upload = res.Upload, download = res.Download, total = res.Total, expire = res.Expire }
+                    : null,
+                error = res.Error
+            });
+        }
+        finally
+        {
+            _fetchConcurrency.Release();
+        }
+    }
+
+    private static Color ParseHexColor(string? hex, Color fallback)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return fallback;
+        var s = hex.Trim();
+        if (s.Length != 7 || s[0] != '#') return fallback;
+        try
+        {
+            return ColorTranslator.FromHtml(s);
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
+    private void ApplyWindowTheme(bool dark, string? bgHex = null)
+    {
+        if (IsDisposed || Disposing) return;
+        var bg = ParseHexColor(bgHex, dark ? DarkPageBackground : PageBackground);
+        BackColor = bg;
+        _webView.DefaultBackgroundColor = bg;
+        if (!IsHandleCreated) return;
+        try
+        {
+            var useDark = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkMode, ref useDark, sizeof(int)) != 0)
+            {
+                _ = DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkModeLegacy, ref useDark, sizeof(int));
+            }
+            // Win11 原生标题栏背景与 M3 surface 表面色无缝融为一体 (COLORREF = 0x00BBGGRR)。
+            var captionColor = (bg.B << 16) | (bg.G << 8) | bg.R;
+            _ = DwmSetWindowAttribute(Handle, DwmwaCaptionColor, ref captionColor, sizeof(int));
+        }
+        catch
+        {
+            // 非 Win10/11 或不支持 DWM 属性时静默忽略。
+        }
+    }
+
+    private async Task HandleMihomoTestAsync(string yaml)
+    {
+        if (!_verifyLock.Wait(0))
+        {
+            PostBridgeMessage(new { type = "mihomo-result", ok = false, exitCode = -1, output = "上一次 mihomo -t 校验尚未完成，请稍候。", path = MihomoVerifier.ResolvePath() });
+            return;
+        }
+        try
+        {
+            var exe = MihomoVerifier.ResolvePath();
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            {
+                exe = MihomoVerifier.PickExe(this);
+                if (string.IsNullOrEmpty(exe))
+                {
+                    PostBridgeMessage(new { type = "mihomo-result", ok = false, exitCode = -1, output = "未选择 mihomo 内核可执行文件（verge-mihomo.exe / mihomo.exe）。", path = "" });
+                    return;
+                }
+                MihomoVerifier.SavePath(exe);
+            }
+
+            var result = await MihomoVerifier.RunVerifyAsync(exe, yaml, _lifetimeCts.Token);
+            PostBridgeMessage(new { type = "mihomo-result", ok = result.Ok, exitCode = result.ExitCode, output = result.Output, path = exe });
+        }
+        finally
+        {
+            _verifyLock.Release();
+        }
+    }
+
+    private async Task HandleExportOverwriteAsync(string content, string? preferredFileName = null)
+    {
+        if (!_exportLock.Wait(0))
+        {
+            PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(), bytes = 0, backupPath = string.Empty, message = "正在写入目标文件，请勿重复点击。" });
+            return;
+        }
+        try
+        {
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(), bytes = 0, backupPath = string.Empty, message = "配置内容为空，请先点击「⚡ 生成配置」。" });
+                return;
+            }
+            var targetPath = ConfigExporter.ResolvePath();
+            if (string.IsNullOrEmpty(targetPath))
+            {
+                targetPath = ConfigExporter.PickTargetPath(this, DefaultDownloadsDirectory(), preferredFileName);
+                if (string.IsNullOrEmpty(targetPath))
+                {
+                    PostBridgeMessage(new { type = "export-result", ok = false, path = "", bytes = 0, backupPath = string.Empty, message = "未选择导出保存路径。" });
+                    return;
+                }
+                ConfigExporter.SavePath(targetPath);
+            }
+
+            var (bytes, backupPath) = await ConfigExporter.WriteAtomicAsync(targetPath, content, _lifetimeCts.Token);
+            var msg = string.IsNullOrEmpty(backupPath)
+                ? $"已覆盖写入：{targetPath}"
+                : $"已自动备份旧配置并覆盖写入：{targetPath}";
+            PostBridgeMessage(new { type = "export-result", ok = true, path = targetPath, bytes, backupPath, message = msg });
+        }
+        finally
+        {
+            _exportLock.Release();
+        }
+    }
+
+    /* ---- 下载 / 导航 / 外链拦截 ---- */
+
+    private void OnDownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)
+    {
+        try
+        {
+            e.Handled = true;
+
+            var suggestedName = string.IsNullOrWhiteSpace(e.ResultFilePath)
+                ? string.Empty
+                : Path.GetFileName(e.ResultFilePath);
+            if (string.IsNullOrWhiteSpace(suggestedName))
+            {
+                suggestedName = "mihomo-forge-download.txt";
+            }
+
+            using var dialog = new SaveFileDialog
+            {
+                Title = "保存下载文件",
+                FileName = suggestedName,
+                Filter = BuildFilter(suggestedName),
+                InitialDirectory = DefaultDownloadsDirectory(),
+                AddExtension = true,
+                OverwritePrompt = true,
+                RestoreDirectory = true,
+            };
+
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            e.ResultFilePath = dialog.FileName;
+        }
+        catch (Exception ex)
+        {
+            e.Cancel = true;
+            ShowError($"下载保存失败：{ex.Message}");
+        }
+    }
+
+    private static string BuildFilter(string fileName)
+    {
+        var extension = Path.GetExtension(fileName).ToLowerInvariant();
+        return extension switch
+        {
+            ".yaml" or ".yml" => "YAML 配置 (*.yaml;*.yml)|*.yaml;*.yml|所有文件 (*.*)|*.*",
+            ".js" => "JavaScript 脚本 (*.js)|*.js|所有文件 (*.*)|*.*",
+            ".json" => "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*",
+            ".txt" or ".md" => "文本文件 (*.txt;*.md)|*.txt;*.md|所有文件 (*.*)|*.*",
+            _ => "所有文件 (*.*)|*.*",
+        };
+    }
+
+    private static string DefaultDownloadsDirectory()
+    {
+        var downloads = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Downloads");
+        return Directory.Exists(downloads)
+            ? downloads
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+    }
+
+    private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        e.Handled = true;
+        OpenInSystemBrowser(e.Uri);
+    }
+
+    private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (IsAppUri(e.Uri)) return;
+        e.Cancel = true;
+        OpenInSystemBrowser(e.Uri);
+    }
+
+    private static bool IsAppUri(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return true;
+
+        if (uri.StartsWith("https://app.local/", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(uri, "https://app.local", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return uri.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
+               uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
+               uri.StartsWith("blob:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void OpenInSystemBrowser(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri) ||
+            !Uri.TryCreate(uri, UriKind.Absolute, out var parsed) ||
+            (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch
+        {
+            // 打开浏览器失败不影响主程序。
+        }
+    }
+
+    /* ---- 冒烟检查与生命周期 ---- */
+
+    private async void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        if (!e.IsSuccess)
+        {
+            var message = $"页面加载失败：{e.WebErrorStatus}（HttpStatusCode={e.HttpStatusCode}）";
+            if (_smoke) FailSmoke(message);
+            else ShowError(message + "\n\n请确认程序文件完整，或重新运行。");
+            return;
+        }
+
+        if (!_smoke || _finished) return;
+
+        try
+        {
+            await RunSmokeCheckAsync();
+        }
+        catch (Exception ex)
+        {
+            FailSmoke($"执行冒烟脚本失败：{ex.Message}");
+        }
+    }
+
+    private async Task RunSmokeCheckAsync()
+    {
+        var version = string.Empty;
+        for (var attempt = 0; attempt < 50; attempt++)
+        {
+            if (_lifetimeCts.IsCancellationRequested) return;
+            version = (await ReadTextAsync("(document.getElementById('app-version') || {}).textContent || ''")).Trim();
+            if (version.Length > 0) break;
+            await Task.Delay(200, _lifetimeCts.Token);
+        }
+
+        if (version.Length == 0)
+        {
+            FailSmoke("导航完成但读取不到 #app-version 文本");
+            return;
+        }
+
+        var title = (await ReadTextAsync("document.title || ''")).Trim();
+        SmokeVersion = version;
+
+        Console.WriteLine($"[smoke] url: {AppHost.PageUrl}");
+        Console.WriteLine($"[smoke] title: {title}");
+        Console.WriteLine($"[smoke] app-version: {version}");
+        Console.WriteLine("[smoke] result: OK");
+
+        ExitCode = 0;
+        CloseForm();
+    }
+
+    private async Task<string> ReadTextAsync(string script)
+    {
+        var raw = await _webView.CoreWebView2.ExecuteScriptAsync(script);
+        if (string.IsNullOrEmpty(raw) || raw == "null" || raw == "undefined")
+        {
+            return string.Empty;
+        }
+
+        return JsonSerializer.Deserialize<string>(raw) ?? string.Empty;
+    }
+
+    private void OnProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        var message = $"WebView2 进程异常：{e.ProcessFailedKind}";
+        if (_smoke)
+        {
+            FailSmoke(message);
+        }
+        else if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.BrowserProcessExited)
+        {
+            ShowError(message + "\n\n请重新打开 Mihomo Forge。");
+        }
+    }
+
+    private void HandleInitializationError(Exception ex)
+    {
+        var message = "无法初始化页面组件（WebView2）。\n\n" +
+                      "请确认已安装 Microsoft Edge WebView2 Runtime，然后重试：\n" +
+                      "https://go.microsoft.com/fwlink/p/?LinkId=2124703\n\n" +
+                      $"详细信息：{ex.Message}";
+
+        if (_smoke)
+        {
+            FailSmoke("WebView2 初始化失败：" + ex.Message);
+            return;
+        }
+
+        ShowError(message);
+    }
+
+    private void ShowError(string message)
+    {
+        MessageBox.Show(this, message, Program.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    private void FailSmoke(string message)
+    {
+        if (_finished) return;
+        Console.WriteLine($"[smoke] ERROR: {message}");
+        Console.WriteLine("[smoke] result: FAILED");
+        ExitCode = 1;
+        CloseForm();
+    }
+
+    private void CloseForm()
+    {
+        if (_finished) return;
+        _finished = true;
+        _smokeTimer.Stop();
+
+        try
+        {
+            if (IsHandleCreated)
+            {
+                BeginInvoke(Close);
+                return;
+            }
+        }
+        catch
+        {
+            // 句柄已销毁时直接关闭。
+        }
+
+        Close();
+    }
+
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        try
+        {
+            if (!_lifetimeCts.IsCancellationRequested) _lifetimeCts.Cancel();
+        }
+        catch
+        {
+            // 忽略已释放时的取消异常。
+        }
+    }
+
+    private void OnFormClosed(object? sender, FormClosedEventArgs e)
+    {
+        _smokeTimer.Stop();
+
+        if (_smoke && !_finished)
+        {
+            Console.WriteLine("[smoke] ERROR: 窗口在冒烟检查完成前被关闭");
+            Console.WriteLine("[smoke] result: FAILED");
+            ExitCode = 1;
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            try { if (!_lifetimeCts.IsCancellationRequested) _lifetimeCts.Cancel(); } catch { }
+            _lifetimeCts.Dispose();
+            _verifyLock.Dispose();
+            _exportLock.Dispose();
+            _workspaceLock.Dispose();
+            _fetchConcurrency.Dispose();
+            _smokeTimer.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+}

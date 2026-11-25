@@ -1,0 +1,107 @@
+// ============================================================
+// Mihomo Forge — 纯函数配置渲染引擎（零依赖、无 I/O）
+// 模块拆分在 src/engine/01..07-*.mjs；本文件为统一对外入口（ESM barrel）
+// 供前端工作台、Node CLI 与测试套件统一导入
+// ============================================================
+
+export {
+  VERSION,
+  REGION_ORDER,
+  DEFAULT_REGIONS,
+  REGIONS,
+  OTHER_GROUP_LABEL,
+  ENTRY_GROUP_LABEL,
+  INFO_GROUP_LABEL,
+  DEFAULT_EXCLUDE_FILTER,
+  INFO_FILTER,
+  DEFAULT_UA,
+  DEFAULT_INTERVAL,
+  TEST_URL,
+  CUSTOM_GROUP_TYPES,
+  CUSTOM_GROUP_BUILTIN_PROXIES,
+  CUSTOM_GROUP_LB_STRATEGIES,
+  CUSTOM_GROUP_LB_STRATEGY_DEFAULT,
+  CUSTOM_GROUP_INTERVAL,
+  CUSTOM_GROUP_TOLERANCE,
+  FULL_CONFIG_BASES,
+  FULL_CONFIG_ENHANCED_MODES,
+  DEFAULT_FULL_CONFIG_PORT,
+  DEFAULT_DNS_CN,
+  DEFAULT_DNS_FOREIGN,
+  DEFAULT_FULL_CONFIG,
+  RULE_SOURCE_BASES,
+  RULE_SOURCE_IDS,
+  DEFAULT_RULE_SOURCE,
+  RULE_PROVIDER_DEFS,
+  BUILTIN_RULE_PROVIDER_IDS,
+  RULE_SET_BEHAVIORS,
+  RULE_SET_FORMATS,
+  RULE_PROVIDER_INTERVAL,
+  BASE_RULES,
+  MATCH_RULE,
+  RULE_SOURCES,
+  RULE_TYPES,
+  NO_RESOLVE_TYPES,
+  RULE_TEMPLATES,
+  ALIAS_TARGETS,
+  IMPORT_GROUP_CATEGORIES,
+  CUSTOM_PROTOCOL_REQUIRED,
+  COMMUNITY_RULE_PROVIDER_PRESETS
+} from "./engine/01-constants.mjs";
+
+export {
+  ruleSourceBaseUrl,
+  ruleProviderUrl,
+  ruleProviderPath,
+  parseImportedRuleProviderNames,
+  parseImportedRuleProviderBlocks,
+  removeImportedRuleProvider,
+  defaultRuleItems,
+  DEFAULT_RULE_ITEMS,
+  normalizeRegionOrder,
+  effectiveRegionOrder,
+  compileFilter,
+  parseRuleLine,
+  splitRuleSegments,
+  extractRuleTarget
+} from "./engine/02-helpers.mjs";
+
+export {
+  parseImportedRules,
+  suggestImportedTarget,
+  suggestImportedTargetMap,
+  mapImportedRules,
+  parseBatchRuleProviders
+} from "./engine/03-import.mjs";
+
+export {
+  normalizeCustomRuleProviders,
+  normalizeBuiltinRuleProviders,
+  enabledBuiltinRuleProviders,
+  ruleProviderNames,
+  defaultProject,
+  normalizeCustomGroups,
+  normalizeProject
+} from "./engine/04-normalize.mjs";
+
+export {
+  validateProject
+} from "./engine/05-validate.mjs";
+
+export {
+  collectRuleLines,
+  buildMerge,
+  buildFullConfig,
+  buildScript,
+  buildOverrideScript,
+  buildArtifacts
+} from "./engine/06-render.mjs";
+
+export {
+  parseClashYamlNodes,
+  parseNodeImportText,
+  parseShareLinks,
+  extractNodeNamesFromText,
+  inspectSubscriptionPayload,
+  simulateNodeClassification
+} from "./engine/07-nodes.mjs";
