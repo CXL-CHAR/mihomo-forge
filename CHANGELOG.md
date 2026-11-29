@@ -2,6 +2,24 @@
 
 版本规则（遵循语义化版本）：**破坏性变更升 major，功能新增升 minor，修复与调优升 patch**。技术架构与工程规范详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
+## [1.1.0] — 2026-11-29
+
+新增对标准 JSON 格式 Clash 订阅、节点专属 DoH/DoT 策略共存（`extraProxyDns`）以及 `anytls` 协议的完整支持，并完善相关文档与交互细节。
+
+### 新增与增强
+
+- **JSON 格式 Clash 订阅全链路适配**：
+  - 节点解析、订阅结构探测（`parseClashYamlNodes`、`looksLikeClashYamlNodes`、`extractNodeNamesFromText`、`inspectSubscriptionPayload`）以及订阅规则导入（`parseImportedRules`）均原生支持标准 JSON 订阅文档，无需手动转写为 YAML。
+- **节点专属 DoH/DoT 策略与多订阅 DNS 共存（`extraProxyDns`）**：
+  - 自动识别订阅 `dns.proxy-server-nameserver` / `nameserver` / `proxy-server-nameserver-policy` 中的非公共加密 DNS（内置常见公共 DNS 域名防误报过滤，如阿里云 DNS、DNSPod、Cloudflare、Google、Quad9、AdGuard），并在订阅拉取后显示「⚡ 专属 DNS · N 条」徽标。
+  - 支持在订阅卡片一键「同步专属 DNS / 刷新专属 DNS」，并在订阅编辑抽屉新增「节点专属 DNS 策略」卡片（支持从拉取缓存同步、折叠式手动新增、单条删除与一键清空）。
+  - 在 `forge-override.js` 主订阅覆写脚本与 `forge-config.yaml`（`mihomo` 预设）中自动将 `extraProxyDns` 合并至 `dns.proxy-server-nameserver-policy`（无损保留并优先尊重主订阅原有策略，可与 `extraHosts` / 回环 DNS 主订阅并行生效）、按需补齐纯 IP `default-nameserver`，并在 `rules` 头部去重写入 `DOMAIN,<doh-host>,DIRECT` 防回环直连规则。
+- **`anytls` 协议完整支持**：
+  - 自建节点表单、工程校验（必填 `password`）与分享链接批量导入现支持 `anytls://` 链接及 Clash JSON / YAML 节点，自建节点扩展至 **9 种协议**。
+- **文档、示例产物与交互细节完善**：
+  - 更新 [README.md](README.md)、[docs/使用说明.md](docs/使用说明.md)、[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[desktop/README.md](desktop/README.md) 与 `docs/samples/` 示例产物。
+  - 修复校验错误跳转定位（补全 `extraProxyDns` 跳往「概览与订阅」页）并更新导入提示文案以反映 JSON 订阅与 `anytls://` 支持。
+
 ## [1.0.0] — 2026-11-26
 
 Mihomo Forge 首个公开正式版本，提供面向 mihomo 内核（兼容 Clash Verge Rev 与 FlClash）的 Windows 原生多订阅配置聚合工作台、ESM 配置引擎与 CLI 工具。

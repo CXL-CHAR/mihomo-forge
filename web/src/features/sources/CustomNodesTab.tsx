@@ -43,7 +43,7 @@ export const CustomNodesTab: React.FC<CustomNodesTabProps> = ({ onOpenImport }) 
         <Card tone="low" className="p-10 text-center space-y-3 border-dashed">
           <div className="text-sm font-medium text-on-surface">暂无自建节点（可选）</div>
           <p className="text-xs text-on-surface-variant">
-            支持粘贴 ss:// / vmess:// / vless:// / trojan:// / hysteria2:// / tuic:// 分享链接或 Clash YAML proxies: 段落一键导入。
+            支持粘贴 ss:// / vmess:// / vless:// / trojan:// / hysteria2:// / tuic:// / anytls:// 分享链接或 Clash JSON / YAML proxies: 段落一键导入。
           </p>
           <div className="flex justify-center gap-2">
             <Button variant="tonal" onClick={onOpenImport}>

@@ -6,7 +6,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| `MihomoForge.Desktop.csproj` | `.NET 10` WinForms + WebView2 项目文件（产品版本 `1.0.0`） |
+| `MihomoForge.Desktop.csproj` | `.NET 10` WinForms + WebView2 项目文件（产品版本 `1.1.0`） |
 | `Program.cs` | 入口：解析 `--smoke`、检测 WebView2 Runtime、启动主窗体与退出码处理 |
 | `AppHost.cs` | 解包内嵌 HTML 到 `%LOCALAPPDATA%\MihomoForge\app-<version>\`（失败回退 `%TEMP%`）并映射到 `https://app.local/` |
 | `MainForm.cs` | WebView2 初始化、前后端消息路由、窗体底色与 Win11 `DWMWA_CAPTION_COLOR` 莫奈标题栏融色 |
@@ -37,7 +37,7 @@ dotnet build desktop/MihomoForge.Desktop.csproj -c Release
 dotnet publish desktop/MihomoForge.Desktop.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o desktop/publish
 ```
 
-- **产物路径**：`desktop/publish/MihomoForge.exe`（v1.0.0 实测 **2,839,280 字节**，约 **2.71 MB**；不纳入 Git 版本控制）。
+- **产物路径**：`desktop/publish/MihomoForge.exe`（v1.1.0 实测 **2,855,664 字节**，约 **2.72 MB**；不纳入 Git 版本控制）。
 - 如需免装 .NET 运行时的完全自包含分发包，可改传 `--self-contained true`（体积约 101 MB）。
 
 ## 自检（`--smoke`）
@@ -48,14 +48,14 @@ dotnet publish desktop/MihomoForge.Desktop.csproj -c Release -r win-x64 --self-c
 pwsh -File desktop/smoke.ps1
 ```
 
-正常桌面会话下将隐藏启动窗口、映射 `https://app.local/index.html`、读取 `#app-version`（`v1.0.0`）并退出 `0`。若在部分无交互桌面权限的隔离终端/容器环境中运行，`CoreWebView2` 创建 HWND 可能触发 `0x80070578`，请在普通 Windows 桌面会话运行自检或直接双击启动。
+正常桌面会话下将隐藏启动窗口、映射 `https://app.local/index.html`、读取 `#app-version`（`v1.1.0`）并退出 `0`。若在部分无交互桌面权限的隔离终端/容器环境中运行，`CoreWebView2` 创建 HWND 可能触发 `0x80070578`，请在普通 Windows 桌面会话运行自检或直接双击启动。
 
 ## 本机数据位置与安全行为
 
 | 路径 | 用途 |
 |---|---|
 | `%LOCALAPPDATA%\MihomoForge\workspace.json` | 多方案配置、工程草稿、界面主题与拉取代理设置 |
-| `%LOCALAPPDATA%\MihomoForge\node-cache.json` | 各机场订阅节点、`hosts` 与流量元数据缓存 |
+| `%LOCALAPPDATA%\MihomoForge\node-cache.json` | 各机场订阅节点、`hosts`、专属 DNS 与流量元数据缓存 |
 | `%LOCALAPPDATA%\MihomoForge\backups\` | 覆盖导出前的历史快照（同一目标文件最多保留 5 份 `.bak`） |
 | `%LOCALAPPDATA%\MihomoForge\mihomo-path.txt` | 记忆的内核 exe 路径 |
 | `%LOCALAPPDATA%\MihomoForge\export-path.txt` | 记忆的一键覆盖导出目标路径 |

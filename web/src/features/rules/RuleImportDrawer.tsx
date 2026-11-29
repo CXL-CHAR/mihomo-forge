@@ -148,7 +148,7 @@ export const RuleImportDrawer: React.FC<RuleImportDrawerProps> = ({
       open={open}
       onOpenChange={onOpenChange}
       title="从整份订阅 YAML 导入规则"
-      subtitle="粘贴机场或他人的完整订阅 YAML，自动提取 rules 与 rule-providers（重命名为 imp_*），并将目标智能映射到你的当前分组。"
+      subtitle="粘贴机场或他人的完整订阅 YAML / JSON，自动提取 rules 与 rule-providers（重命名为 imp_*），并将目标智能映射到你的当前分组。"
       width="lg"
       footer={
         <>
@@ -167,7 +167,7 @@ export const RuleImportDrawer: React.FC<RuleImportDrawerProps> = ({
           rows={7}
           value={text}
           onChange={(e) => handleTextChange(e.target.value)}
-          placeholder={"粘贴包含 rules: 与 rule-providers: 的 Clash YAML 文本…"}
+          placeholder={"粘贴包含 rules: 与 rule-providers: 的 Clash YAML / JSON 文本…"}
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-surface-low px-4 py-3 border border-outline-variant/40">

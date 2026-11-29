@@ -1,9 +1,9 @@
 {
   "name": "mihomo-forge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Mihomo Forge — Clash Verge / FlClash 原生配置工作台",
+  "description": "Mihomo Forge — Clash Verge / FlClash 原生多订阅配置工作台（支持 YAML/JSON 订阅、AnyTLS 与专属 DoH 共存）",
   "scripts": {
     "gen": "node src/cli.mjs gen --sample -o out",
     "dev": "vite",

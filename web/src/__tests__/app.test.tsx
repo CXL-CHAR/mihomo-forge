@@ -37,14 +37,14 @@ function setupMockWebView() {
   return { posted, emit };
 }
 
-describe("Mihomo Forge v1.0.0 UI", () => {
+describe("Mihomo Forge v1.1.0 UI", () => {
   it("独立网页模式下支持 M3 莫奈主题切换、订阅/节点/分组/规则配置与产物生成", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     // 1) 版本号与初始界面
     const verEl = document.getElementById("app-version");
-    expect(verEl?.textContent).toBe("v1.0.0");
+    expect(verEl?.textContent).toBe("v1.1.0");
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
 
     // 2) Material 3 莫奈主题切换（深色 + 鼠尾草种子色）

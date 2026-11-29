@@ -39,7 +39,7 @@ const WARNING_COLLAPSE_THRESHOLD = 3;
 function guessFixNav(msg: string): NavSection {
   if (/^rules\b|ruleProviders|rule-provider|规则|重复|遮蔽/i.test(msg)) return "rules";
   if (/^customGroups\b|group|地区|region|自定义组|infoGroup/i.test(msg)) return "groups";
-  if (/provider|机场|carrier|extraHosts|customNodes|节点/i.test(msg)) return "sources";
+  if (/provider|机场|carrier|extraHosts|extraProxyDns|customNodes|节点/i.test(msg)) return "sources";
   return "export";
 }
 

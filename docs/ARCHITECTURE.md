@@ -1,4 +1,4 @@
-# Mihomo Forge 技术架构与项目规范（v1.0.0）
+# Mihomo Forge 技术架构与项目规范（v1.1.0）
 
 > 本文档定义 **Mihomo Forge** 的三层系统架构、核心数据模型、WebView2 通信契约与工程质量门禁。
 
@@ -74,10 +74,10 @@ flowchart TB
 
 | 字段 | 说明 |
 |---|---|
-| `version` | 模型版本号，当前 `1.0.0` |
-| `providers[]` | 代理订阅源：`id`（建议 `01_名称`）、`name`、`url`、`ua`、`interval`、`prefix`、`excludeFilter`、`extraHosts`（多份自定义 `hosts` 订阅合并用域名映射） |
+| `version` | 模型版本号，当前 `1.1.0` |
+| `providers[]` | 代理订阅源：`id`（建议 `01_名称`）、`name`、`url`、`ua`、`interval`、`prefix`、`excludeFilter`、`extraHosts`（多份自定义 `hosts` 订阅合并用域名映射）、`extraProxyDns`（节点专属 DoH/DoT `proxy-server-nameserver-policy` 映射） |
 | `carrierProvider` | 可选主订阅 `id`（启用主订阅覆写模式，自动输出 `forge-override.js`） |
-| `customNodes[]` | 自建节点（8 协议 `ss`/`vmess`/`vless`/`trojan`/`hysteria2`/`tuic`/`socks5`/`http`），支持 `dialer-proxy` 与 `advanced` 扩展字段 |
+| `customNodes[]` | 自建节点（9 协议 `ss`/`vmess`/`vless`/`trojan`/`hysteria2`/`tuic`/`anytls`/`socks5`/`http`），支持 `dialer-proxy` 与 `advanced` 扩展字段 |
 | `regions[]` / `regionOrder[]` / `regionRegex{}` / `infoGroup` | 15 个内置地区按需启用与排序（默认 7 个）、自定义地区匹配正则、机场信息收纳组开关 |
 | `customGroups[]` | 自定义策略组：支持 `select` / `url-test` / `fallback` / `load-balance`、`filter` / `excludeFilter`、`providers`（`use:` 范围）、`proxies`（含防环校验） |
 | `builtinRuleProviders` / `customRuleProviders[]` | 4 个内置规则集（`private` / `reject` / `direct` / `proxy`）开关与自定义 HTTP 规则集 |
@@ -88,8 +88,8 @@ flowchart TB
 
 | 产物文件名 | 生成函数 | 适用场景与核心语义 |
 |---|---|---|
-| `forge-override.js` | `buildOverrideScript` | **主订阅覆写（推荐用于自带 `hosts` 与回环 DNS 的订阅）**：保留原远程订阅 `hosts`/`dns`/`proxies` 与 `fake-ip-filter`，通过 `FORGE_EXTRA_HOSTS` 合入其余订阅映射，并在运行时按回环 `proxy-server-nameserver` 动态拆分 `dns.proxy-server-nameserver-policy` |
-| `forge-config.yaml` | `buildFullConfig` | **单文件完整配置**：支持 `verge`（精简基础段由客户端接管）与 `mihomo`（含 DNS/Sniffer/GeoX/TUN 与 `hosts` 合入） |
+| `forge-override.js` | `buildOverrideScript` | **主订阅覆写（推荐用于自带 `hosts` 与回环 DNS 的订阅）**：保留原远程订阅 `hosts`/`dns`/`proxies` 与 `fake-ip-filter`，通过 `FORGE_EXTRA_HOSTS` 与 `FORGE_EXTRA_PROXY_DNS` 合入其余订阅映射、在运行时按回环 `proxy-server-nameserver` 动态拆分 `dns.proxy-server-nameserver-policy`，并按需补齐 `default-nameserver` 与 `DOMAIN,<doh-host>,DIRECT` 防回环规则 |
+| `forge-config.yaml` | `buildFullConfig` | **单文件完整配置**：支持 `verge`（精简基础段由客户端接管）与 `mihomo`（含 DNS/Sniffer/GeoX/TUN、`hosts` 合入、`proxy-server-nameserver-policy` 与 DoH `DIRECT` 规则） |
 | `forge-merge.yaml` | `buildMerge` | **Clash Verge 扩展配置（Merge 兼容）**：接管 `proxy-providers`、`proxies`（`p_custom`）、`proxy-groups`、`rule-providers` 与 `rules` |
 | `forge-script.js` | `buildScript` | **Clash Verge 扩展脚本（Script 兼容）**：为远端 `proxy-providers` 自动注入机场信息节点与兜底清理 |
 
