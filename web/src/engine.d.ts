@@ -24,6 +24,7 @@ declare module "@engine" {
   export const DEFAULT_FULL_CONFIG_PORT: number;
   export const DEFAULT_DNS_CN: string[];
   export const DEFAULT_DNS_FOREIGN: string[];
+  export const DEFAULT_BOOTSTRAP_DNS: string[];
   export const DEFAULT_FULL_CONFIG: { base: "verge" | "mihomo"; tun: boolean };
 
   export const BUILTIN_RULE_PROVIDER_IDS: string[];
@@ -102,6 +103,9 @@ declare module "@engine" {
   };
   export function splitRuleSegments(line: string): string[];
   export function extractRuleTarget(line: string): string;
+  export function isIpLiteral(val: unknown): boolean;
+  export function isLoopbackDnsServer(entry: unknown): boolean;
+  export function extractDnsServerHost(entry: unknown): string;
 
   export interface ImportedTargetSuggestion {
     target: string;
@@ -233,6 +237,10 @@ declare module "@engine" {
     hasLoopbackProxyDns: boolean;
     hasCustomHosts: boolean;
     protocolCounts: Record<string, number>;
+    proxyDnsPolicy: Record<string, string[]>;
+    proxyDnsCount: number;
+    hasCustomProxyDns: boolean;
+    proxyDnsDirectDomains: string[];
   };
   export function simulateNodeClassification(
     project: unknown,

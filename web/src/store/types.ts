@@ -1,6 +1,7 @@
 import type { SubscriptionUserinfo } from "../bridge/desktop";
 
 export type ExtraHostsMap = Record<string, string | string[]>;
+export type ExtraProxyDnsMap = Record<string, string[]>;
 
 export interface UiProvider {
   id: string;
@@ -11,6 +12,7 @@ export interface UiProvider {
   prefix: string;
   excludeFilter: string;
   extraHosts?: ExtraHostsMap;
+  extraProxyDns?: ExtraProxyDnsMap;
 }
 
 export interface UiCustomNode {
@@ -129,6 +131,10 @@ export interface FetchedSubEntry {
   hasLoopbackProxyDns: boolean;
   hasCustomHosts: boolean;
   protocolCounts: Record<string, number>;
+  proxyDnsPolicy?: ExtraProxyDnsMap;
+  proxyDnsCount?: number;
+  hasCustomProxyDns?: boolean;
+  proxyDnsDirectDomains?: string[];
   userinfo: SubscriptionUserinfo | null;
   error: string;
 }

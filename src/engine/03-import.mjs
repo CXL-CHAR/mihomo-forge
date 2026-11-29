@@ -10,7 +10,7 @@ import {
 import {
   dedupe, hasOwn, splitLines, indentOf, isTopLevelKeyLine, stripInlineComment,
   unquoteYaml, findTopLevelBlock, splitRuleSegments, extractRuleTarget, rewriteTargetIndex,
-  compileFilter
+  compileFilter, yamlScalar
 } from "./02-helpers.mjs";
 
 function parseRulesBlock(lines, start, warnings) {
@@ -60,6 +60,20 @@ function parseRuleProvidersBlock(lines, start, warnings) {
   return { ruleProviders: providers, end: i };
 }
 
+function renderJsonRuleProviderLines(name, obj, indent = "  ") {
+  const lines = [indent + name + ":"];
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    if (val === undefined) continue;
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      lines.push.apply(lines, renderJsonRuleProviderLines(key, val, indent + "  "));
+    } else {
+      lines.push(indent + "  " + key + ": " + yamlScalar(val));
+    }
+  }
+  return lines;
+}
+
 export function parseImportedRules(text) {
   const warnings = [];
   const rules = [];
@@ -68,20 +82,59 @@ export function parseImportedRules(text) {
   const targetCounts = {};
 
   try {
-    const lines = splitLines(text);
-
-    const rulesStart = findTopLevelBlock(lines, "rules");
-    if (rulesStart >= 0) {
-      const block = parseRulesBlock(lines, rulesStart, warnings);
-      for (const rule of block.rules) rules.push(rule);
-    } else {
-      warnings.push("未找到 rules: 块");
+    const trimmed = String(text == null ? "" : text).trim();
+    let jsonDoc = null;
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsedJson = JSON.parse(trimmed);
+        if (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)) {
+          jsonDoc = parsedJson;
+        }
+      } catch {
+        jsonDoc = null;
+      }
     }
 
-    const providersStart = findTopLevelBlock(lines, "rule-providers");
-    if (providersStart >= 0) {
-      const block = parseRuleProvidersBlock(lines, providersStart, warnings);
-      for (const provider of block.ruleProviders) ruleProviders.push(provider);
+    if (jsonDoc) {
+      if (Array.isArray(jsonDoc.rules)) {
+        for (const r of jsonDoc.rules) {
+          if (typeof r === "string") {
+            const cleaned = r.trim();
+            if (cleaned) rules.push(cleaned);
+            else warnings.push("rules 块中存在空条目，已忽略");
+          } else {
+            warnings.push("rules 块中存在无法识别的行，已忽略: " + JSON.stringify(r));
+          }
+        }
+      } else {
+        warnings.push("未找到 rules: 块");
+      }
+
+      const rawRp = jsonDoc["rule-providers"];
+      if (rawRp && typeof rawRp === "object" && !Array.isArray(rawRp)) {
+        for (const name of Object.keys(rawRp)) {
+          const item = rawRp[name];
+          if (item && typeof item === "object" && !Array.isArray(item)) {
+            ruleProviders.push({ name, lines: renderJsonRuleProviderLines(name, item) });
+          }
+        }
+      }
+    } else {
+      const lines = splitLines(text);
+
+      const rulesStart = findTopLevelBlock(lines, "rules");
+      if (rulesStart >= 0) {
+        const block = parseRulesBlock(lines, rulesStart, warnings);
+        for (const rule of block.rules) rules.push(rule);
+      } else {
+        warnings.push("未找到 rules: 块");
+      }
+
+      const providersStart = findTopLevelBlock(lines, "rule-providers");
+      if (providersStart >= 0) {
+        const block = parseRuleProvidersBlock(lines, providersStart, warnings);
+        for (const provider of block.ruleProviders) ruleProviders.push(provider);
+      }
     }
 
     for (const rule of rules) {

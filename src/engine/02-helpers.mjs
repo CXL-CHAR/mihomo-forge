@@ -540,3 +540,43 @@ export function rewriteTargetIndex(segments) {
   if (end >= 1 && segments[end].trim().toLowerCase() === "no-resolve") end--;
   return end >= 2 ? end : -1;
 }
+
+export function isIpLiteral(val) {
+  const s = String(val == null ? "" : val).trim();
+  if (!s) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d+)?$/.test(s)) return true;
+  return s.indexOf(":") >= 0;
+}
+
+export function isLoopbackDnsServer(entry) {
+  if (typeof entry !== "string") return false;
+  let s = entry.trim().toLowerCase().replace(/^[a-z0-9+.-]+:\/\//, "");
+  s = s.split(/[\/?#]/)[0];
+  if (!s) return false;
+  if (s.charAt(0) === "[") {
+    const end = s.indexOf("]");
+    const v6 = end > 0 ? s.slice(1, end) : s.slice(1);
+    return v6 === "::1" || v6 === "0:0:0:0:0:0:0:1" || v6 === "::";
+  }
+  if (s === "::1" || s === "0:0:0:0:0:0:0:1" || s === "::") return true;
+  const host = s.split(":")[0];
+  return host === "localhost" || host === "0.0.0.0" || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+export function extractDnsServerHost(entry) {
+  if (typeof entry !== "string") return "";
+  let s = entry.trim();
+  const hashIdx = s.indexOf("#");
+  if (hashIdx >= 0) s = s.slice(0, hashIdx).trim();
+  if (!s || s.toLowerCase() === "system" || /^dhcp:\/\//i.test(s)) return "";
+  s = s.replace(/^[a-z0-9+.-]+:\/\//i, "");
+  s = s.split(/[\/?]/)[0].trim();
+  const atIdx = s.lastIndexOf("@");
+  if (atIdx >= 0) s = s.slice(atIdx + 1).trim();
+  if (!s || s.charAt(0) === "[") return "";
+  const portMatch = /^([^:]+):(\d+)$/.exec(s);
+  if (portMatch) s = portMatch[1];
+  s = s.replace(/\.+$/, "").toLowerCase();
+  if (!s || s === "localhost" || isIpLiteral(s) || s.indexOf(".") < 0) return "";
+  return s;
+}

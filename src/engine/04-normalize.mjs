@@ -156,6 +156,34 @@ function normalizeExtraHosts(value) {
   return count > 0 ? out : null;
 }
 
+function normalizeExtraProxyDns(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out = {};
+  let count = 0;
+  for (const rawKey of Object.keys(value)) {
+    const k = String(rawKey == null ? "" : rawKey).trim();
+    if (!k) continue;
+    const rawVal = value[rawKey];
+    let list = [];
+    if (typeof rawVal === "string") {
+      const v = rawVal.trim();
+      if (v) list = [v];
+    } else if (Array.isArray(rawVal)) {
+      list = dedupe(
+        rawVal
+          .filter((x) => typeof x === "string")
+          .map((x) => x.trim())
+          .filter((x) => x !== "")
+      );
+    }
+    if (list.length > 0) {
+      out[k] = list;
+      count++;
+    }
+  }
+  return count > 0 ? out : null;
+}
+
 function normalizeProvider(raw, index) {
   const p = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const ua = typeof p.ua === "string" && p.ua.trim() !== "" ? p.ua : DEFAULT_UA;
@@ -171,6 +199,8 @@ function normalizeProvider(raw, index) {
   };
   const extraHosts = normalizeExtraHosts(p.extraHosts);
   if (extraHosts) out.extraHosts = extraHosts;
+  const extraProxyDns = normalizeExtraProxyDns(p.extraProxyDns);
+  if (extraProxyDns) out.extraProxyDns = extraProxyDns;
   return out;
 }
 

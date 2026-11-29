@@ -11,6 +11,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
 
 import {
   VERSION,
@@ -40,6 +41,7 @@ import {
   INFO_FILTER,
   DEFAULT_EXCLUDE_FILTER,
   DEFAULT_DNS_CN,
+  DEFAULT_BOOTSTRAP_DNS,
   TEST_URL,
   CUSTOM_GROUP_TYPES,
   CUSTOM_GROUP_BUILTIN_PROXIES,
@@ -64,6 +66,9 @@ import {
   ruleSourceBaseUrl,
   splitRuleSegments,
   extractRuleTarget,
+  isIpLiteral,
+  isLoopbackDnsServer,
+  extractDnsServerHost,
   defaultProject,
   normalizeProject,
   normalizeCustomGroups,
@@ -3068,4 +3073,265 @@ test("extraHosts 多自定义 hosts 并存：归一化、校验、forge-override
   assert.ok(fullMihomo.includes("\nhosts:\n"));
   assert.ok(fullMihomo.includes("b.sub2.example.com") && fullMihomo.includes("relay2.sub2-cdn.example.org"));
   assert.ok(fullMihomo.includes("c.sub2.example.com") && fullMihomo.includes("10.8.0.2"));
+});
+
+test("JSON 订阅、anytls:// 分享链接、专属 DoH 自动探测与公共 DNS 防误报", () => {
+  // 1) 工具函数行为断言
+  assert.equal(isIpLiteral("223.5.5.5"), true);
+  assert.equal(isIpLiteral("192.168.1.0/24"), true);
+  assert.equal(isIpLiteral("2001:db8::1"), true);
+  assert.equal(isIpLiteral("any.node.example.com"), false);
+  assert.equal(isLoopbackDnsServer("udp://127.0.0.1:7874"), true);
+  assert.equal(isLoopbackDnsServer("udp://[::1]:7874"), true);
+  assert.equal(isLoopbackDnsServer("https://doh.alpha.example.com/dns-query"), false);
+  assert.equal(extractDnsServerHost("https://doh.alpha.example.com/dns-query/tok64#DIRECT"), "doh.alpha.example.com");
+  assert.equal(extractDnsServerHost("tls://dns.example.net:853"), "dns.example.net");
+  assert.equal(extractDnsServerHost("https://223.5.5.5/dns-query"), "");
+  assert.equal(extractDnsServerHost("system"), "");
+  assert.equal(extractDnsServerHost("dhcp://en0"), "");
+
+  // 2) JSON 格式的 Clash 订阅（全 anytls + 单入口 SNI 分流 + 专属 DoH）
+  const jsonSub = JSON.stringify({
+    "allow-lan": false,
+    "mixed-port": 1080,
+    mode: "rule",
+    dns: {
+      enable: true,
+      "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+      nameserver: ["https://doh.alpha.example.com/dns-query/tok64hex"],
+      "proxy-server-nameserver": ["https://doh.alpha.example.com/dns-query/tok64hex"]
+    },
+    proxies: [
+      {
+        name: "🇭🇰 香港 01",
+        type: "anytls",
+        server: "any.node.example.com",
+        port: 18443,
+        password: "pw-1",
+        sni: "www.hk-carrier.example.net",
+        "skip-cert-verify": true,
+        udp: true
+      },
+      {
+        name: "🇯🇵 日本 01",
+        type: "anytls",
+        server: "any.node.example.com",
+        port: 18443,
+        password: "pw-1",
+        sni: "www.jp-carrier.example.net",
+        "skip-cert-verify": true,
+        udp: true
+      }
+    ],
+    "rule-providers": {
+      extra_cn: {
+        type: "http",
+        behavior: "domain",
+        format: "yaml",
+        url: "https://rules.example.com/cn.yaml",
+        interval: 86400
+      }
+    },
+    rules: [
+      "DOMAIN,doh.alpha.example.com,DIRECT",
+      "DOMAIN-SUFFIX,cn,DIRECT",
+      "MATCH,PROXY"
+    ]
+  });
+
+  const inspected = inspectSubscriptionPayload(jsonSub);
+  assert.equal(inspected.nodeCount, 2);
+  assert.deepEqual(inspected.nodes.map((n) => n.name), ["🇭🇰 香港 01", "🇯🇵 日本 01"]);
+  assert.equal(inspected.protocolCounts.anytls, 2);
+  assert.equal(inspected.hasLoopbackProxyDns, false);
+  assert.equal(inspected.hasCustomHosts, false);
+  assert.equal(inspected.hasCustomProxyDns, true);
+  assert.equal(inspected.proxyDnsCount, 1);
+  assert.deepEqual(inspected.proxyDnsPolicy, {
+    "any.node.example.com": ["https://doh.alpha.example.com/dns-query/tok64hex"]
+  });
+  assert.deepEqual(inspected.proxyDnsDirectDomains, ["doh.alpha.example.com"]);
+
+  const yamlNodes = parseClashYamlNodes(jsonSub);
+  assert.equal(yamlNodes.errors.length, 0);
+  assert.equal(yamlNodes.nodes.length, 2);
+  assert.equal(yamlNodes.nodes[0].sni, "www.hk-carrier.example.net");
+  assert.equal(yamlNodes.nodes[0]["skip-cert-verify"], true);
+
+  const importedNodes = parseNodeImportText(jsonSub);
+  assert.equal(importedNodes.nodes.length, 2);
+  assert.deepEqual(extractNodeNamesFromText(jsonSub), ["🇭🇰 香港 01", "🇯🇵 日本 01"]);
+
+  const parsedRules = parseImportedRules(jsonSub);
+  assert.deepEqual(parsedRules.rules, [
+    "DOMAIN,doh.alpha.example.com,DIRECT",
+    "DOMAIN-SUFFIX,cn,DIRECT",
+    "MATCH,PROXY"
+  ]);
+  assert.equal(parsedRules.ruleProviders.length, 1);
+  assert.equal(parsedRules.ruleProviders[0].name, "extra_cn");
+
+  // 3) anytls:// 分享链接解析与校验
+  const linkRes = parseShareLinks(
+    "anytls://my-pass@edge.example.com:18443?sni=edge.example.net&fp=chrome&alpn=h2,http/1.1&insecure=1#AnyHK"
+  );
+  assert.equal(linkRes.errors.length, 0);
+  assert.deepEqual(linkRes.nodes[0], {
+    name: "AnyHK",
+    type: "anytls",
+    server: "edge.example.com",
+    port: 18443,
+    password: "my-pass",
+    udp: true,
+    sni: "edge.example.net",
+    "client-fingerprint": "chrome",
+    alpn: ["h2", "http/1.1"],
+    "skip-cert-verify": true
+  });
+
+  const projWithAnytls = sampleRaw();
+  projWithAnytls.customNodes = [linkRes.nodes[0]];
+  const vAnytls = validateProject(projWithAnytls);
+  assert.deepEqual(vAnytls.errors, []);
+  assert.ok(!vAnytls.warnings.some((w) => w.includes("anytls")), "anytls 不应再触发未知协议 warning");
+
+  // 4) 公共 DNS 不应误触发 hasCustomProxyDns
+  const publicDnsYaml = [
+    "dns:",
+    "  enable: true",
+    "  proxy-server-nameserver:",
+    "    - https://223.5.5.5/dns-query",
+    "    - https://doh.pub/dns-query",
+    "    - https://dns.alidns.com/dns-query",
+    "    - tls://8.8.8.8",
+    "    - 223.5.5.5",
+    "    - system",
+    "proxies:",
+    "  - { name: 'HK', type: ss, server: edge.example.com, port: 443, cipher: aes-128-gcm, password: a }"
+  ].join("\n");
+  const pubInspect = inspectSubscriptionPayload(publicDnsYaml);
+  assert.equal(pubInspect.hasCustomProxyDns, false);
+  assert.equal(pubInspect.proxyDnsCount, 0);
+  assert.deepEqual(pubInspect.proxyDnsPolicy, {});
+  assert.deepEqual(pubInspect.proxyDnsDirectDomains, []);
+});
+
+test("extraProxyDns 校验、主副订阅合并（hosts + 专属 DoH）、forge-override.js 幂等性与 buildFullConfig(mihomo)", () => {
+  // 1) 非法 extraProxyDns 校验拦截
+  const bad1 = sampleRaw();
+  bad1.providers[0].extraProxyDns = "invalid";
+  assert.ok(validateProject(bad1).errors.some((e) => e.includes("extraProxyDns")));
+
+  const bad2 = sampleRaw();
+  bad2.providers[0].extraProxyDns = { " ": ["https://doh.example.com/dns-query"] };
+  assert.ok(validateProject(bad2).errors.some((e) => e.includes("extraProxyDns")));
+
+  const bad3 = sampleRaw();
+  bad3.providers[0].extraProxyDns = { "a.example.com": "" };
+  assert.ok(validateProject(bad3).errors.some((e) => e.includes("extraProxyDns")));
+
+  const bad4 = sampleRaw();
+  bad4.providers[0].extraProxyDns = { "a.example.com": [] };
+  assert.ok(validateProject(bad4).errors.some((e) => e.includes("extraProxyDns")));
+
+  const bad5 = sampleRaw();
+  bad5.providers[0].extraProxyDns = { "a.example.com": 123 };
+  assert.ok(validateProject(bad5).errors.some((e) => e.includes("extraProxyDns")));
+
+  // 2) 主订阅（自定义 hosts + 回环 DNS）+ 副订阅（extraProxyDns 专属 DoH）整合
+  const combined = sampleRaw();
+  combined.providers = [
+    { id: "01_primary", name: "主订阅", url: "https://sub1.example.test/sub", prefix: "[S1] " },
+    {
+      id: "02_doh",
+      name: "DoH 订阅",
+      url: "https://sub2.example.test/sub",
+      prefix: "[S2] ",
+      extraProxyDns: {
+        "any.node.example.com": ["https://doh.alpha.example.com/dns-query/tok64hex"],
+        "node-a.relay.example.com": ["https://should-not-override-carrier.example.com/dns-query"]
+      }
+    }
+  ];
+  combined.carrierProvider = "01_primary";
+
+  const vCombined = validateProject(combined);
+  assert.deepEqual(vCombined.errors, []);
+
+  const overrideJs = buildOverrideScript(combined, { now: FIXED_NOW });
+  assert.ok(overrideJs.includes("FORGE_EXTRA_PROXY_DNS") && overrideJs.includes("forgeMergeExtraProxyDns"));
+
+  const runWithJs = (script, input) => {
+    const sb = { console: { log() {}, warn() {}, error() {} } };
+    vm.runInNewContext(script + "\nvar __out = main(__input, 'DOH_MERGE');", Object.assign(sb, { __input: clone(input) }));
+    return JSON.parse(JSON.stringify(sb.__out));
+  };
+
+  const carrierInput = {
+    hosts: {
+      "node-a.relay.example.com": "edge1.cdn-relay.example.net"
+    },
+    dns: {
+      enable: true,
+      "enhanced-mode": "fake-ip",
+      nameserver: ["https://223.5.5.5/dns-query"],
+      "proxy-server-nameserver": ["udp://127.0.0.1:7874"]
+    },
+    proxies: [
+      { name: "HK 01", type: "ss", server: "node-a.relay.example.com", port: 443 }
+    ],
+    rules: ["MATCH,DIRECT"]
+  };
+
+  const out1 = runWithJs(overrideJs, carrierInput);
+  assert.deepEqual(out1.dns["proxy-server-nameserver"], ["https://223.5.5.5/dns-query"]);
+  assert.deepEqual(out1.dns["proxy-server-nameserver-policy"], {
+    "node-a.relay.example.com": ["udp://127.0.0.1:7874"],
+    "any.node.example.com": ["https://doh.alpha.example.com/dns-query/tok64hex"]
+  }, "主订阅回环策略优先保留，同时合并副订阅专属 DoH 策略");
+  assert.deepEqual(out1.dns["default-nameserver"], DEFAULT_BOOTSTRAP_DNS, "缺失 default-nameserver 时应自动补齐引导 DNS");
+  assert.equal(out1.rules[0], "DOMAIN,doh.alpha.example.com,DIRECT", "规则顶部必须自动补全 DoH 直连防回环");
+
+  // 二次执行幂等性检查
+  const out2 = runWithJs(overrideJs, out1);
+  assert.deepEqual(out2.rules, out1.rules);
+  assert.deepEqual(out2.dns["proxy-server-nameserver-policy"], out1.dns["proxy-server-nameserver-policy"]);
+  assert.deepEqual(out2.dns["default-nameserver"], out1.dns["default-nameserver"]);
+
+  // 3) 专属 DoH 订阅作为主订阅自身时，原订阅自带的 DOMAIN,<doh>,DIRECT 在覆写后应保留
+  const carrierDohOnly = sampleRaw();
+  carrierDohOnly.providers = [
+    { id: "01_doh", name: "DoH 主订阅", url: "https://sub-doh.example.test/sub", prefix: "[DOH] " }
+  ];
+  carrierDohOnly.carrierProvider = "01_doh";
+  const dohCarrierJs = buildOverrideScript(carrierDohOnly, { now: FIXED_NOW });
+  const dohCarrierProfile = {
+    dns: {
+      enable: true,
+      "default-nameserver": ["223.5.5.5"],
+      "proxy-server-nameserver": ["https://doh.alpha.example.com/dns-query/tok64hex"]
+    },
+    proxies: [{ name: "HK 01", type: "anytls", server: "any.node.example.com", port: 18443 }],
+    rules: ["DOMAIN,doh.alpha.example.com,DIRECT", "DOMAIN-SUFFIX,cn,DIRECT", "MATCH,PROXY"]
+  };
+  const dohOut1 = runWithJs(dohCarrierJs, dohCarrierProfile);
+  assert.equal(dohOut1.rules[0], "DOMAIN,doh.alpha.example.com,DIRECT");
+  const dohOut2 = runWithJs(dohCarrierJs, dohOut1);
+  assert.equal(
+    dohOut2.rules.filter((r) => r === "DOMAIN,doh.alpha.example.com,DIRECT").length,
+    1,
+    "二次执行不应重复插入主订阅 DoH 直连规则"
+  );
+
+  // 4) buildFullConfig(mihomo) 渲染与 YAML 解析合法性
+  const fullProj = clone(combined);
+  fullProj.fullConfig = { base: "mihomo", tun: false };
+  const fullYaml = buildFullConfig(fullProj, { now: FIXED_NOW });
+  const parsedYaml = parseYaml(fullYaml);
+  assert.deepEqual(parsedYaml.dns["default-nameserver"], DEFAULT_BOOTSTRAP_DNS);
+  assert.deepEqual(parsedYaml.dns["proxy-server-nameserver-policy"], {
+    "any.node.example.com": ["https://doh.alpha.example.com/dns-query/tok64hex"],
+    "node-a.relay.example.com": ["https://should-not-override-carrier.example.com/dns-query"]
+  });
+  assert.equal(parsedYaml.rules[0], "DOMAIN,doh.alpha.example.com,DIRECT");
 });

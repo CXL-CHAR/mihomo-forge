@@ -42,6 +42,7 @@ import { regexToJs } from "./regexUtils";
 import { formatUserinfoSummary, OUTPUT_FILE_NAMES } from "./formatters";
 import type {
   ExtraHostsMap,
+  ExtraProxyDnsMap,
   FetchedSubEntry,
   FetchSettings,
   GeneratedArtifacts,
@@ -124,6 +125,31 @@ function cloneExtraHosts(raw: unknown): ExtraHostsMap | undefined {
   return count > 0 ? out : undefined;
 }
 
+function cloneExtraProxyDns(raw: unknown): ExtraProxyDnsMap | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: ExtraProxyDnsMap = {};
+  let count = 0;
+  for (const k of Object.keys(raw)) {
+    const key = String(k || "").trim();
+    if (!key) continue;
+    const v = raw[k];
+    const rawList = typeof v === "string" ? [v] : (Array.isArray(v) ? v : []);
+    const seen = new Set<string>();
+    const arr: string[] = [];
+    for (const item of rawList) {
+      const s = String(item == null ? "" : item).trim();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      arr.push(s);
+    }
+    if (arr.length > 0) {
+      out[key] = arr;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
 export function defaultRegionRegex(code: string): string {
   return REGIONS[code]?.regex || "";
 }
@@ -131,6 +157,7 @@ export function defaultRegionRegex(code: string): string {
 function hydrateProvider(raw: unknown): UiProvider {
   const p = isPlainObject(raw) ? raw : {};
   const eh = cloneExtraHosts(p.extraHosts);
+  const epd = cloneExtraProxyDns(p.extraProxyDns);
   const out: UiProvider = {
     id: String(p.id ?? ""),
     name: String(p.name ?? ""),
@@ -141,6 +168,7 @@ function hydrateProvider(raw: unknown): UiProvider {
     excludeFilter: String(p.excludeFilter ?? "")
   };
   if (eh) out.extraHosts = eh;
+  if (epd) out.extraProxyDns = epd;
   return out;
 }
 
@@ -430,6 +458,8 @@ export function serializeDraftSnapshot(ui: UiProjectState): Record<string, unkno
       };
       const eh = cloneExtraHosts(p.extraHosts);
       if (eh) row.extraHosts = eh;
+      const epd = cloneExtraProxyDns(p.extraProxyDns);
+      if (epd) row.extraProxyDns = epd;
       return row;
     }),
     carrierProvider: ui.carrierProvider.trim() || undefined,
@@ -555,6 +585,15 @@ export function assembleProjectFromUi(ui: UiProjectState): {
       if (n.sni) node.sni = n.sni;
       if (n["congestion-controller"]) node["congestion-controller"] = n["congestion-controller"];
       if (n["udp-relay-mode"]) node["udp-relay-mode"] = n["udp-relay-mode"];
+    } else if (t === "anytls") {
+      if (n.password != null) node.password = n.password;
+      if (n.sni) node.sni = n.sni;
+      if (n["client-fingerprint"]) node["client-fingerprint"] = n["client-fingerprint"];
+      const alpn = String(n.alpn || "")
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (alpn.length > 0) node.alpn = alpn;
     } else if (t === "socks5" || t === "http") {
       if (n.tls) node.tls = true;
       if (n.username) node.username = n.username;
@@ -603,6 +642,8 @@ export function assembleProjectFromUi(ui: UiProjectState): {
       };
       const eh = cloneExtraHosts(p.extraHosts);
       if (eh) item.extraHosts = eh;
+      const epd = cloneExtraProxyDns(p.extraProxyDns);
+      if (epd) item.extraProxyDns = epd;
       return item;
     }),
     ...(ui.carrierProvider.trim() ? { carrierProvider: ui.carrierProvider.trim() } : {}),
@@ -777,6 +818,8 @@ interface ForgeContextValue {
   fetchAllProviders: () => void;
   syncProviderExtraHosts: (index: number) => void;
   clearProviderExtraHosts: (index: number) => void;
+  syncProviderExtraProxyDns: (index: number) => void;
+  clearProviderExtraProxyDns: (index: number) => void;
 
   // Custom Nodes helpers
   addCustomNode: () => number;
@@ -1073,7 +1116,15 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     typeof rec.hasCustomHosts === "boolean"
                       ? rec.hasCustomHosts
                       : Number(rec.hostsCount || 0) > 0;
-                  clean[k] = { ...(rec as unknown as FetchedSubEntry), hasCustomHosts };
+                  const hasCustomProxyDns =
+                    typeof rec.hasCustomProxyDns === "boolean"
+                      ? rec.hasCustomProxyDns
+                      : Number(rec.proxyDnsCount || 0) > 0;
+                  clean[k] = {
+                    ...(rec as unknown as FetchedSubEntry),
+                    hasCustomHosts,
+                    hasCustomProxyDns
+                  };
                 }
               }
               setFetchedSubs(clean);
@@ -1194,6 +1245,10 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 hasLoopbackProxyDns: false,
                 hasCustomHosts: false,
                 protocolCounts: {},
+                proxyDnsPolicy: {},
+                proxyDnsCount: 0,
+                hasCustomProxyDns: false,
+                proxyDnsDirectDomains: [],
                 userinfo: msg.userinfo || null,
                 error: errMsg
               }
@@ -1222,6 +1277,10 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           hasLoopbackProxyDns: parsed.hasLoopbackProxyDns,
           hasCustomHosts: parsed.hasCustomHosts,
           protocolCounts: parsed.protocolCounts,
+          proxyDnsPolicy: parsed.proxyDnsPolicy,
+          proxyDnsCount: parsed.proxyDnsCount,
+          hasCustomProxyDns: parsed.hasCustomProxyDns,
+          proxyDnsDirectDomains: parsed.proxyDnsDirectDomains,
           userinfo: msg.userinfo || null,
           error: ""
         };
@@ -1232,17 +1291,31 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         const carrierId = uiRef.current.carrierProvider.trim();
-        if (entry.hasCustomHosts && carrierId && carrierId !== pid) {
+        const hasSpecial = entry.hasCustomHosts || Boolean(entry.hasCustomProxyDns);
+        if (hasSpecial && carrierId && carrierId !== pid) {
+          const tags: string[] = [];
+          const actions: string[] = [];
+          if (entry.hasCustomHosts) {
+            tags.push(`自定义 hosts (${entry.hostsCount} 条)`);
+            actions.push("「同步 hosts」");
+          }
+          if (entry.hasCustomProxyDns) {
+            tags.push(`专属 DNS (${entry.proxyDnsCount ?? 0} 条)`);
+            actions.push("「同步专属 DNS」");
+          }
           pushToast({
             level: "warn",
-            title: `检测到含自定义 hosts 的订阅：${pname}（${entry.nodeCount} 节点）`,
-            detail: `含 ${entry.hostsCount} 条 hosts；请点击该订阅「同步 hosts」即可与主订阅 ${carrierId} 合并生效。`
+            title: `检测到${tags.join("与")}：${pname}（${entry.nodeCount} 节点）`,
+            detail: `请点击该订阅${actions.join("、")}即可与主订阅 ${carrierId} 合并生效。`
           });
-        } else if (entry.hasCustomHosts && !carrierId) {
+        } else if (hasSpecial && !carrierId) {
+          const features: string[] = [];
+          if (entry.hasCustomHosts) features.push(`${entry.hostsCount} 条 hosts`);
+          if (entry.hasCustomProxyDns) features.push(`${entry.proxyDnsCount ?? 0} 条专属 DNS`);
           pushToast({
             level: "ok",
-            title: `已拉取 ${pname}（${entry.nodeCount} 节点 · 含自定义 hosts）`,
-            detail: `含 ${entry.hostsCount} 条 hosts 映射；建议设为「主订阅」以完整保留其 hosts/DNS。`
+            title: `已拉取 ${pname}（${entry.nodeCount} 节点 · 含特殊解析）`,
+            detail: `含 ${features.join("、")}；可设为主订阅保留原 DNS/hosts，或作为副订阅一键同步后与主订阅合并。`
           });
         } else {
           const uiBrief = formatUserinfoSummary(entry.userinfo);
@@ -1526,7 +1599,8 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           id: `${num}_${src.id.replace(/^\d+_/, "") || "copy"}`,
           name: `${src.name || "机场"} 副本`,
           prefix: src.prefix ? `${src.prefix.trimEnd()}2 ` : `[副本${num}] `,
-          extraHosts: src.extraHosts ? { ...src.extraHosts } : undefined
+          extraHosts: src.extraHosts ? { ...src.extraHosts } : undefined,
+          extraProxyDns: cloneExtraProxyDns(src.extraProxyDns)
         };
         const providers = [...prev.providers];
         providers.splice(index + 1, 0, clone);
@@ -1696,6 +1770,46 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         })
       }));
       pushToast({ level: "info", title: "已清空附加 hosts 映射" });
+    },
+    [pushToast, updateUi]
+  );
+
+  const syncProviderExtraProxyDns = useCallback(
+    (index: number) => {
+      const p = uiRef.current.providers[index];
+      if (!p) return;
+      const pid = p.id.trim();
+      const cache = fetchedSubsRef.current[pid];
+      const map = cache && cache.ok ? cloneExtraProxyDns(cache.proxyDnsPolicy) : undefined;
+      if (!map) {
+        pushToast({ level: "warn", title: "该机场暂无可同步的专属 DNS 策略（请先拉取订阅）" });
+        return;
+      }
+      updateUi((prev) => ({
+        ...prev,
+        providers: prev.providers.map((row, i) => (i === index ? { ...row, extraProxyDns: map } : row))
+      }));
+      pushToast({
+        level: "ok",
+        title: `已同步 ${Object.keys(map).length} 条专属 DNS 到「${p.name || pid}」`,
+        detail: "生成配置时将自动合并 proxy-server-nameserver-policy 并补全 DoH 直连规则。"
+      });
+    },
+    [pushToast, updateUi]
+  );
+
+  const clearProviderExtraProxyDns = useCallback(
+    (index: number) => {
+      updateUi((prev) => ({
+        ...prev,
+        providers: prev.providers.map((row, i) => {
+          if (i !== index) return row;
+          const copy = { ...row };
+          delete copy.extraProxyDns;
+          return copy;
+        })
+      }));
+      pushToast({ level: "info", title: "已清空节点专属 DNS 策略" });
     },
     [pushToast, updateUi]
   );
@@ -2069,6 +2183,8 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     fetchAllProviders,
     syncProviderExtraHosts,
     clearProviderExtraHosts,
+    syncProviderExtraProxyDns,
+    clearProviderExtraProxyDns,
     addCustomNode,
     updateCustomNode,
     removeCustomNode,

@@ -5,8 +5,9 @@ import {
   REGIONS, OTHER_GROUP_LABEL, INFO_GROUP_LABEL, INFO_FILTER
 } from "./01-constants.mjs";
 import {
-  dedupe, splitLines, indentOf, isTopLevelKeyLine, stripInlineComment, unquoteYaml,
-  findTopLevelBlock, compileFilter, selectedRegionCodes, effectiveRegex, unionExcludeFilter, customGroupsOf
+  dedupe, hasOwn, splitLines, indentOf, isTopLevelKeyLine, stripInlineComment, unquoteYaml,
+  findTopLevelBlock, compileFilter, selectedRegionCodes, effectiveRegex, unionExcludeFilter, customGroupsOf,
+  isIpLiteral, isLoopbackDnsServer, extractDnsServerHost
 } from "./02-helpers.mjs";
 import { normalizeProject } from "./04-normalize.mjs";
 
@@ -352,6 +353,32 @@ function parseTuicLink(link) {
   return node;
 }
 
+function parseAnytlsLink(link) {
+  const u = parseUrlParts(link);
+  if (!u || !u.server || !Number.isInteger(u.port) || u.port < 1 || u.port > 65535 || !u.userinfo) {
+    throw new Error("AnyTLS 链接缺少 password / server / port");
+  }
+  const p = u.params;
+  const node = {
+    name: u.hash || ("anytls-" + u.server + ":" + u.port),
+    type: "anytls",
+    server: u.server,
+    port: u.port,
+    password: safeDecodeUri(u.userinfo),
+    udp: true
+  };
+  if (p.sni) node.sni = p.sni;
+  if (p.fp) node["client-fingerprint"] = p.fp;
+  if (p.alpn) {
+    const alpn = p.alpn.split(",").map((x) => x.trim()).filter(Boolean);
+    if (alpn.length) node.alpn = alpn;
+  }
+  if (parseBoolParam(p.insecure) || parseBoolParam(p.allowinsecure) || parseBoolParam(p["skip-cert-verify"])) {
+    node["skip-cert-verify"] = true;
+  }
+  return node;
+}
+
 function parseSocksOrHttpLink(link, type) {
   const u = parseUrlParts(link);
   if (!u || !u.server || !Number.isInteger(u.port) || u.port < 1 || u.port > 65535) {
@@ -378,7 +405,7 @@ function parseSocksOrHttpLink(link, type) {
   return node;
 }
 
-const SHARE_SCHEME_RE = /^(vless|vmess|ss|trojan|hy2|hysteria2|tuic|socks5|socks|http|https):\/\//i;
+const SHARE_SCHEME_RE = /^(vless|vmess|ss|trojan|hy2|hysteria2|tuic|anytls|socks5|socks|http|https):\/\//i;
 
 // ------------------------------------------------------------
 // v0.14 Clash YAML 节点片段解析（支持 flow `{ ... }` 与 block 多行节点块）
@@ -518,12 +545,51 @@ function parseYamlBlockNodeLines(blockLines) {
   return root;
 }
 
+function tryParseJsonDocument(text) {
+  const trimmed = String(text == null ? "" : text).trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
+  try {
+    const doc = JSON.parse(trimmed);
+    return doc && typeof doc === "object" ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
 export function parseClashYamlNodes(text) {
   const raw = String(text == null ? "" : text);
   const nodes = [];
   const errors = [];
   const warnings = [];
   if (!raw.trim()) return { nodes, errors, warnings };
+
+  const jsonDoc = tryParseJsonDocument(raw);
+  if (jsonDoc) {
+    let rawItems = [];
+    if (Array.isArray(jsonDoc)) {
+      rawItems = jsonDoc;
+    } else if (Array.isArray(jsonDoc.proxies)) {
+      rawItems = jsonDoc.proxies;
+    } else if (jsonDoc.type && jsonDoc.server) {
+      rawItems = [jsonDoc];
+    }
+    rawItems.forEach((item, idx) => {
+      const tag = "JSON 节点 #" + (idx + 1);
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        errors.push(tag + " 无法解析为节点对象");
+        return;
+      }
+      if (!item.type || !item.server || !item.port) {
+        errors.push(tag + " 缺少必填字段（type / server / port）");
+        return;
+      }
+      const copy = JSON.parse(JSON.stringify(item));
+      if (!copy.name) copy.name = copy.type + "-" + copy.server + ":" + copy.port;
+      copy.port = Number(copy.port);
+      nodes.push(copy);
+    });
+    return { nodes, errors, warnings };
+  }
 
   let lines = splitLines(raw);
   // 若包含顶层 proxies: 块，只截取 proxies: 段
@@ -606,6 +672,15 @@ export function parseClashYamlNodes(text) {
 
 function looksLikeClashYamlNodes(text) {
   const s = String(text == null ? "" : text);
+  const jsonDoc = tryParseJsonDocument(s);
+  if (jsonDoc) {
+    if (Array.isArray(jsonDoc)) {
+      return jsonDoc.some((it) => it && typeof it === "object" && !Array.isArray(it) && it.type && it.server);
+    }
+    if (Array.isArray(jsonDoc.proxies)) return true;
+    if (jsonDoc.type && jsonDoc.server) return true;
+    return false;
+  }
   if (/^\s*proxies:\s*$/m.test(s)) return true;
   if (/^\s*-\s*\{[^}]*\btype\s*:/m.test(s)) return true;
   if (/^\s*(?:-\s*)?name\s*:/m.test(s) && /^\s*type\s*:/m.test(s) && /^\s*server\s*:/m.test(s)) return true;
@@ -664,6 +739,7 @@ export function parseShareLinks(text) {
       else if (scheme === "trojan") node = parseTrojanLink(line);
       else if (scheme === "hy2" || scheme === "hysteria2") node = parseHysteria2Link(line);
       else if (scheme === "tuic") node = parseTuicLink(line);
+      else if (scheme === "anytls") node = parseAnytlsLink(line);
       else if (scheme === "socks5" || scheme === "socks") node = parseSocksOrHttpLink(line, "socks5");
       else node = parseSocksOrHttpLink(line, "http");
       nodes.push(node);
@@ -682,6 +758,13 @@ export function parseShareLinks(text) {
 export function extractNodeNamesFromText(text) {
   const raw = String(text == null ? "" : text);
   if (!raw.trim()) return [];
+  const jsonDoc = tryParseJsonDocument(raw);
+  if (jsonDoc) {
+    const items = Array.isArray(jsonDoc) ? jsonDoc : (Array.isArray(jsonDoc.proxies) ? jsonDoc.proxies : []);
+    return items
+      .map((it) => (it && typeof it === "object" && it.name != null ? String(it.name).trim() : ""))
+      .filter(Boolean);
+  }
   const lines = splitLines(raw);
   // 识别是否为订阅 YAML（含 proxies: 块）：优先提取 proxies: 下的 name 字段
   let inProxies = false;
@@ -719,60 +802,122 @@ function sliceTopLevelSectionLines(lines, key) {
   return out;
 }
 
-function isHostIpValue(val) {
-  const s = String(val == null ? "" : val).trim();
-  if (!s) return true;
-  if (/^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d+)?$/.test(s)) return true;
-  return s.indexOf(":") >= 0;
+const WELL_KNOWN_PUBLIC_DNS_HOSTS = new Set([
+  "doh.pub",
+  "dns.pub",
+  "sm2.doh.pub",
+  "dns.alidns.com",
+  "doh.360.cn",
+  "dns.google",
+  "dns.google.com",
+  "cloudflare-dns.com",
+  "mozilla.cloudflare-dns.com",
+  "dns.quad9.net",
+  "dns9.quad9.net",
+  "dns.adguard.com",
+  "dns.adguard-dns.com",
+  "unfiltered.adguard-dns.com",
+  "doh.opendns.com"
+]);
+
+function extractUrlPath(entry) {
+  const noHash = String(entry == null ? "" : entry).trim().split("#")[0];
+  const noQuery = noHash.split("?")[0];
+  const m = /^[a-z0-9+.-]+:\/\/[^\/]+(\/.*)$/i.exec(noQuery);
+  return m ? m[1] : "";
 }
 
-function isLoopbackProxyDnsValue(entry) {
+function isCustomProxyDnsServer(entry) {
   if (typeof entry !== "string") return false;
-  let s = entry.trim().toLowerCase().replace(/^[a-z0-9+.-]+:\/\//, "");
-  s = s.split(/[\/?#]/)[0];
-  if (!s) return false;
-  if (s.charAt(0) === "[") {
-    const end = s.indexOf("]");
-    const v6 = end > 0 ? s.slice(1, end) : s.slice(1);
-    return v6 === "::1" || v6 === "0:0:0:0:0:0:0:1" || v6 === "::";
+  const s = entry.trim();
+  if (!s || isLoopbackDnsServer(s)) return false;
+  const host = extractDnsServerHost(s);
+  if (!host) return false;
+  if (WELL_KNOWN_PUBLIC_DNS_HOSTS.has(host)) {
+    const p = extractUrlPath(s);
+    return p !== "" && p !== "/" && p !== "/dns-query";
   }
-  if (s === "::1" || s === "0:0:0:0:0:0:0:1" || s === "::") return true;
-  const host = s.split(":")[0];
-  return host === "localhost" || host === "0.0.0.0" || /^127(?:\.\d{1,3}){3}$/.test(host);
+  return true;
 }
 
-// 解析机场订阅原文（Clash/Mihomo YAML、Base64 批量或裸分享链接）：
-// 提取节点名/协议统计、hosts 映射以及是否存在回环 proxy-server-nameserver（识别自带自定义 hosts 的订阅）。
+function normalizeServerDomain(raw) {
+  const s = String(raw == null ? "" : raw).trim().replace(/\.+$/, "").toLowerCase();
+  if (!s || s === "localhost" || isIpLiteral(s) || s.indexOf(".") < 0) return "";
+  return s;
+}
+
+function normalizeDnsServerArray(rawVal) {
+  const arr = Array.isArray(rawVal) ? rawVal : (typeof rawVal === "string" ? [rawVal] : []);
+  const cleaned = [];
+  for (const item of arr) {
+    if (typeof item !== "string") continue;
+    const s = item.trim();
+    if (!s || isLoopbackDnsServer(s)) continue;
+    cleaned.push(s);
+  }
+  return dedupe(cleaned);
+}
+
+// 解析机场订阅原文（Clash/Mihomo YAML、JSON、Base64 批量或裸分享链接）：
+// 提取节点名/协议统计、hosts 映射、回环 proxy-server-nameserver 以及节点专属 DoH/DNS 策略。
 export function inspectSubscriptionPayload(text) {
   const raw = String(text == null ? "" : text);
-  const lines = splitLines(raw);
-  let parsedNodes = [];
-  const hasProxiesSection = findTopLevelBlock(lines, "proxies") >= 0;
-  if (hasProxiesSection || looksLikeClashYamlNodes(raw)) {
-    const yamlRes = parseClashYamlNodes(raw);
-    parsedNodes = (yamlRes.nodes || []).map((n) => ({
-      name: String(n && n.name != null ? n.name : "").trim(),
-      type: String(n && n.type != null ? n.type : "").trim()
-    })).filter((n) => n.name !== "");
-    if (parsedNodes.length === 0 && hasProxiesSection) {
-      parsedNodes = extractNodeNamesFromText(raw).map((name) => ({ name, type: "" }));
+  const jsonDoc = tryParseJsonDocument(raw);
+  let fullNodes = [];
+  let rawHosts = {};
+  let dnsObj = {};
+
+  if (jsonDoc && !Array.isArray(jsonDoc)) {
+    const rawProxies = Array.isArray(jsonDoc.proxies) ? jsonDoc.proxies : [];
+    fullNodes = rawProxies
+      .filter((n) => n && typeof n === "object" && !Array.isArray(n))
+      .map((n) => ({
+        name: String(n.name != null ? n.name : "").trim(),
+        type: String(n.type != null ? n.type : "").trim(),
+        server: String(n.server != null ? n.server : "").trim()
+      }))
+      .filter((n) => n.name !== "");
+    if (jsonDoc.hosts && typeof jsonDoc.hosts === "object" && !Array.isArray(jsonDoc.hosts)) {
+      rawHosts = jsonDoc.hosts;
+    }
+    if (jsonDoc.dns && typeof jsonDoc.dns === "object" && !Array.isArray(jsonDoc.dns)) {
+      dnsObj = jsonDoc.dns;
     }
   } else {
-    const shareRes = parseShareLinks(raw);
-    parsedNodes = (shareRes.nodes || []).map((n) => ({
-      name: String(n && n.name != null ? n.name : "").trim(),
-      type: String(n && n.type != null ? n.type : "").trim()
-    })).filter((n) => n.name !== "");
+    const lines = splitLines(raw);
+    const hasProxiesSection = findTopLevelBlock(lines, "proxies") >= 0;
+    if (hasProxiesSection || looksLikeClashYamlNodes(raw)) {
+      const yamlRes = parseClashYamlNodes(raw);
+      fullNodes = (yamlRes.nodes || []).map((n) => ({
+        name: String(n && n.name != null ? n.name : "").trim(),
+        type: String(n && n.type != null ? n.type : "").trim(),
+        server: String(n && n.server != null ? n.server : "").trim()
+      })).filter((n) => n.name !== "");
+      if (fullNodes.length === 0 && hasProxiesSection) {
+        fullNodes = extractNodeNamesFromText(raw).map((name) => ({ name, type: "", server: "" }));
+      }
+    } else {
+      const shareRes = parseShareLinks(raw);
+      fullNodes = (shareRes.nodes || []).map((n) => ({
+        name: String(n && n.name != null ? n.name : "").trim(),
+        type: String(n && n.type != null ? n.type : "").trim(),
+        server: String(n && n.server != null ? n.server : "").trim()
+      })).filter((n) => n.name !== "");
+    }
+
+    const hostsLines = sliceTopLevelSectionLines(lines, "hosts");
+    rawHosts = hostsLines.length ? parseYamlBlockNodeLines(hostsLines) : {};
+    const dnsLines = sliceTopLevelSectionLines(lines, "dns");
+    dnsObj = dnsLines.length ? parseYamlBlockNodeLines(dnsLines) : {};
   }
 
+  const parsedNodes = fullNodes.map((n) => ({ name: n.name, type: n.type }));
   const protocolCounts = {};
   for (const n of parsedNodes) {
     const t = n.type || "unknown";
     protocolCounts[t] = (protocolCounts[t] || 0) + 1;
   }
 
-  const hostsLines = sliceTopLevelSectionLines(lines, "hosts");
-  const rawHosts = hostsLines.length ? parseYamlBlockNodeLines(hostsLines) : {};
   const hosts = {};
   let hostsCount = 0;
   let domainTargetCount = 0;
@@ -785,27 +930,63 @@ export function inspectSubscriptionPayload(text) {
       if (!sv) continue;
       hosts[key] = sv;
       hostsCount++;
-      if (!isHostIpValue(sv)) domainTargetCount++;
+      if (!isIpLiteral(sv)) domainTargetCount++;
     } else if (Array.isArray(v)) {
       const list = v.map((x) => (x == null ? "" : String(x).trim())).filter((x) => x !== "");
       if (list.length === 1) {
         hosts[key] = list[0];
         hostsCount++;
-        if (!isHostIpValue(list[0])) domainTargetCount++;
+        if (!isIpLiteral(list[0])) domainTargetCount++;
       } else if (list.length > 1) {
         hosts[key] = list;
         hostsCount++;
-        if (list.some((item) => !isHostIpValue(item))) domainTargetCount++;
+        if (list.some((item) => !isIpLiteral(item))) domainTargetCount++;
       }
     }
   }
 
-  const dnsLines = sliceTopLevelSectionLines(lines, "dns");
-  const dnsObj = dnsLines.length ? parseYamlBlockNodeLines(dnsLines) : {};
   const rawPsn = dnsObj && dnsObj["proxy-server-nameserver"];
   const psnList = Array.isArray(rawPsn) ? rawPsn : (typeof rawPsn === "string" ? [rawPsn] : []);
-  const hasLoopbackProxyDns = psnList.some((entry) => isLoopbackProxyDnsValue(entry));
+  const hasLoopbackProxyDns = psnList.some((entry) => isLoopbackDnsServer(entry));
   const hasCustomHosts = hostsCount > 0 && (hasLoopbackProxyDns || domainTargetCount > 0);
+
+  const nodeServerDomains = dedupe(
+    fullNodes.map((n) => normalizeServerDomain(n.server)).filter(Boolean)
+  );
+  const proxyDnsPolicy = {};
+  const rawPolicy = dnsObj && dnsObj["proxy-server-nameserver-policy"];
+  if (rawPolicy && typeof rawPolicy === "object" && !Array.isArray(rawPolicy)) {
+    for (const rawKey of Object.keys(rawPolicy)) {
+      const key = String(rawKey || "").trim();
+      if (!key) continue;
+      const servers = normalizeDnsServerArray(rawPolicy[rawKey]);
+      if (servers.length > 0) proxyDnsPolicy[key] = servers;
+    }
+  }
+
+  const customPsnServers = dedupe(
+    psnList
+      .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
+      .filter((entry) => isCustomProxyDnsServer(entry))
+  );
+  if (customPsnServers.length > 0) {
+    for (const srvHost of nodeServerDomains) {
+      if (!hasOwn(proxyDnsPolicy, srvHost) && !(hasCustomHosts && hasOwn(hosts, srvHost))) {
+        proxyDnsPolicy[srvHost] = customPsnServers.slice();
+      }
+    }
+  }
+
+  const proxyDnsCount = Object.keys(proxyDnsPolicy).length;
+  const hasCustomProxyDns = proxyDnsCount > 0;
+  const directHosts = [];
+  for (const key of Object.keys(proxyDnsPolicy)) {
+    for (const srv of proxyDnsPolicy[key]) {
+      const h = extractDnsServerHost(srv);
+      if (h) directHosts.push(h);
+    }
+  }
+  const proxyDnsDirectDomains = dedupe(directHosts);
 
   return {
     nodes: parsedNodes,
@@ -814,7 +995,11 @@ export function inspectSubscriptionPayload(text) {
     hostsCount,
     hasLoopbackProxyDns,
     hasCustomHosts,
-    protocolCounts
+    protocolCounts,
+    proxyDnsPolicy,
+    proxyDnsCount,
+    hasCustomProxyDns,
+    proxyDnsDirectDomains
   };
 }
 

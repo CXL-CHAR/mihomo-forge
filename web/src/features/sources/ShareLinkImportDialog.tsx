@@ -32,7 +32,7 @@ export const ShareLinkImportDialog: React.FC<ShareLinkImportDialogProps> = ({
         onOpenChange(v);
       }}
       title="批量导入分享链接 / Clash YAML 节点"
-      description="支持 ss:// / vmess:// / vless:// / trojan:// / hysteria2:// / tuic:// / Base64 整段以及 Clash proxies: YAML 块。"
+      description="支持 ss:// / vmess:// / vless:// / trojan:// / hysteria2:// / tuic:// / anytls:// / Base64 整段以及 Clash JSON / YAML proxies: 块。"
       maxWidthClass="max-w-2xl"
       footer={
         <>
@@ -60,7 +60,7 @@ export const ShareLinkImportDialog: React.FC<ShareLinkImportDialogProps> = ({
           rows={6}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={"粘贴节点分享链接（每行一条）、Base64 订阅，或 Clash YAML proxies: 片段…"}
+          placeholder={"粘贴节点分享链接（每行一条）、Base64 订阅，或 Clash JSON / YAML proxies 片段…"}
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3">

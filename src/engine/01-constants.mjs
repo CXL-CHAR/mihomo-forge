@@ -56,6 +56,7 @@ export const FULL_CONFIG_ENHANCED_MODES = ["fake-ip", "redir-host"];
 export const DEFAULT_FULL_CONFIG_PORT = 7890;
 export const DEFAULT_DNS_CN = ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"];
 export const DEFAULT_DNS_FOREIGN = ["tls://8.8.8.8", "tls://1.1.1.1"];
+export const DEFAULT_BOOTSTRAP_DNS = ["223.5.5.5", "119.29.29.29"];
 export const DEFAULT_FULL_CONFIG = { base: "verge", tun: false };
 
 // ------------------------------------------------------------
@@ -438,6 +439,7 @@ export const CUSTOM_PROTOCOL_REQUIRED = {
   trojan: ["password"],
   hysteria2: ["password"],
   tuic: ["uuid", "password"],
+  anytls: ["password"],
   socks5: [],
   http: []
 };

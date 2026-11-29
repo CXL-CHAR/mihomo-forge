@@ -819,4 +819,143 @@ describe("Mihomo Forge v1.0.0 UI", () => {
     expect(rowAt(2)).toHaveTextContent("reject");
     expect(within(rowAt(2)).getByRole("checkbox")).toBeChecked();
   }, 15000);
+
+  it("支持 JSON 格式 anytls + 专属 DoH 订阅拉取预览、一键同步、抽屉手动增删与合并导出 forge-override.js", async () => {
+    const user = userEvent.setup();
+    const { posted, emit } = setupMockWebView();
+
+    render(<App />);
+
+    await emit({
+      type: "workspace-loaded",
+      workspaceJson: "",
+      nodeCacheJson: "",
+      dataDir: "C:\\Users\\Test\\AppData\\Local\\MihomoForge"
+    });
+
+    // 1) 添加主订阅与 DoH 副订阅
+    await user.click(screen.getByRole("button", { name: "添加第一个机场" }));
+    let drawer = screen.getByRole("dialog");
+    let inputs = within(drawer).getAllByRole("textbox");
+    await user.clear(inputs[0]);
+    await user.type(inputs[0], "01_primary");
+    await user.clear(inputs[1]);
+    await user.type(inputs[1], "主订阅 A");
+    await user.type(inputs[2], "https://sub1.example.com/sub");
+    fireEvent.change(inputs[3], { target: { value: "[S1] " } });
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+
+    await user.click(screen.getByRole("button", { name: "添加机场" }));
+    drawer = screen.getByRole("dialog");
+    inputs = within(drawer).getAllByRole("textbox");
+    await user.clear(inputs[0]);
+    await user.type(inputs[0], "02_doh");
+    await user.clear(inputs[1]);
+    await user.type(inputs[1], "DoH 订阅 B");
+    await user.type(inputs[2], "https://sub2.example.com/sub");
+    fireEvent.change(inputs[3], { target: { value: "[S2] " } });
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+
+    await user.click(screen.getAllByRole("button", { name: "设为主订阅" })[0]);
+
+    // 2) 并发拉取并接收主订阅 YAML + JSON 格式 anytls 专属 DoH 订阅
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: "一键拉取全部" }));
+    const fetchReqs = posted.filter((m) => m.type === "sub-fetch");
+    expect(fetchReqs).toHaveLength(2);
+
+    const primaryYaml = [
+      "hosts:",
+      "  edge1.sub1.example.com: relay1.cdn.example.net",
+      "dns:",
+      "  proxy-server-nameserver:",
+      "    - udp://127.0.0.1:7874",
+      "proxies:",
+      "  - { name: '🇭🇰 香港 01', type: ss, server: edge1.sub1.example.com, port: 443, cipher: aes-128-gcm, password: a }"
+    ].join("\n");
+
+    const jsonDohSub = JSON.stringify({
+      dns: {
+        enable: true,
+        "default-nameserver": ["223.5.5.5"],
+        "proxy-server-nameserver": ["https://doh.alpha.example.com/dns-query/tok64hex"]
+      },
+      proxies: [
+        {
+          name: "🇸🇬 新加坡 01",
+          type: "anytls",
+          server: "any.node.example.com",
+          port: 18443,
+          password: "pw-1",
+          sni: "www.sg-carrier.example.net",
+          "skip-cert-verify": true,
+          udp: true
+        },
+        {
+          name: "🇯🇵 日本 01",
+          type: "anytls",
+          server: "any.node.example.com",
+          port: 18443,
+          password: "pw-1",
+          sni: "www.jp-carrier.example.net",
+          "skip-cert-verify": true,
+          udp: true
+        }
+      ]
+    });
+
+    await emit({
+      type: "sub-fetch-result",
+      requestId: String(fetchReqs[0].requestId || "1"),
+      providerId: "01_primary",
+      ok: true,
+      httpStatus: 200,
+      elapsedMs: 30,
+      content: primaryYaml
+    });
+    await emit({
+      type: "sub-fetch-result",
+      requestId: String(fetchReqs[1].requestId || "2"),
+      providerId: "02_doh",
+      ok: true,
+      httpStatus: 200,
+      elapsedMs: 35,
+      content: jsonDohSub
+    });
+
+    expect(screen.getByText("✓ 2 节点")).toBeInTheDocument();
+    expect(screen.getByText("⚡ 专属 DNS · 1 条")).toBeInTheDocument();
+
+    // 3) 一键同步专属 DNS 并测试抽屉内手动添加与单条删除
+    await user.click(screen.getByRole("button", { name: "同步专属 DNS" }));
+    expect(screen.getByText("📌 已同步 1 专属 DNS")).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: "编辑" })[1]);
+    drawer = screen.getByRole("dialog");
+    await user.click(within(drawer).getByRole("button", { name: "手动添加" }));
+    await user.type(within(drawer).getByPlaceholderText("node.example.com"), "edge2.node.example.com");
+    await user.type(
+      within(drawer).getByPlaceholderText("https://doh.example.com/dns-query/token"),
+      "tls://dns2.example.com:853"
+    );
+    await user.click(within(drawer).getByRole("button", { name: "添加" }));
+    expect(within(drawer).getByText("edge2.node.example.com")).toBeInTheDocument();
+    await user.click(within(drawer).getByRole("button", { name: "删除专属 DNS edge2.node.example.com" }));
+    expect(within(drawer).queryByText("edge2.node.example.com")).not.toBeInTheDocument();
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+
+    // 4) 生成配置并覆盖写入 forge-override.js，校验内含专属 DoH 策略与直连规则
+    await user.click(screen.getByRole("button", { name: "生成配置" }));
+    expect(screen.getByRole("button", { name: /下载 forge-override\.js/ })).toBeEnabled();
+
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: /覆盖写入 forge-override\.js/ }));
+    const expMsg = posted.find((m) => m.type === "export-overwrite");
+    expect(expMsg).toBeDefined();
+    const content = String(expMsg?.content || "");
+    expect(content).toContain("FORGE_EXTRA_PROXY_DNS");
+    expect(content).toContain("any.node.example.com");
+    expect(content).toContain("https://doh.alpha.example.com/dns-query/tok64hex");
+    expect(content).toContain("DOMAIN,doh.alpha.example.com,DIRECT");
+  }, 15000);
 });

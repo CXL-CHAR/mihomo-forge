@@ -153,6 +153,30 @@ function validateProvidersSection(raw, p, errors, warnings) {
         }
       }
     }
+
+    if (rawProv && typeof rawProv === "object" && hasOwn(rawProv, "extraProxyDns") && rawProv.extraProxyDns !== undefined && rawProv.extraProxyDns !== null) {
+      const epd = rawProv.extraProxyDns;
+      if (typeof epd !== "object" || Array.isArray(epd)) {
+        errors.push(tag + " extraProxyDns 必须是对象（域名 -> DNS 服务器映射）");
+      } else {
+        for (const k of Object.keys(epd)) {
+          if (String(k == null ? "" : k).trim() === "") {
+            errors.push(tag + " extraProxyDns 包含空域名键");
+            continue;
+          }
+          const v = epd[k];
+          if (typeof v === "string") {
+            if (v.trim() === "") errors.push(tag + " extraProxyDns[" + JSON.stringify(k) + "] 值不能为空字符串");
+          } else if (Array.isArray(v)) {
+            if (v.length === 0 || !v.every((x) => typeof x === "string" && x.trim() !== "")) {
+              errors.push(tag + " extraProxyDns[" + JSON.stringify(k) + "] 数组每一项都必须是非空字符串");
+            }
+          } else {
+            errors.push(tag + " extraProxyDns[" + JSON.stringify(k) + "] 必须是字符串或字符串数组");
+          }
+        }
+      }
+    }
   });
   if (p.providers.length > 8) {
     warnings.push("provider 数量 " + p.providers.length + " > 8，面板可能过长");

@@ -1,5 +1,5 @@
-import React from "react";
-import { Pin, Sparkles, Trash2 } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Pin, Plus, Sparkles, Trash2 } from "lucide-react";
 import { DEFAULT_UA, INFO_FILTER } from "@engine";
 import { useForge } from "../../store/useForgeStore";
 import { Sheet } from "../../components/ui/Sheet";
@@ -19,6 +19,8 @@ export const ProviderDrawer: React.FC<ProviderDrawerProps> = ({ index, onClose }
     updateProvider,
     syncProviderExtraHosts,
     clearProviderExtraHosts,
+    syncProviderExtraProxyDns,
+    clearProviderExtraProxyDns,
     openRegex
   } = useForge();
 
@@ -26,6 +28,44 @@ export const ProviderDrawer: React.FC<ProviderDrawerProps> = ({ index, onClose }
   const pid = p?.id.trim() || "";
   const cache = pid ? fetchedSubs[pid] : undefined;
   const extraHostsEntries = p?.extraHosts ? Object.entries(p.extraHosts) : [];
+  const extraProxyDnsEntries = p?.extraProxyDns ? Object.entries(p.extraProxyDns) : [];
+
+  const [addingDns, setAddingDns] = useState(false);
+  const [newDnsDomain, setNewDnsDomain] = useState("");
+  const [newDnsServers, setNewDnsServers] = useState("");
+
+  useEffect(() => {
+    setAddingDns(false);
+    setNewDnsDomain("");
+    setNewDnsServers("");
+  }, [index, p === null]);
+
+  const parsedNewServers = newDnsServers
+    .split(/[\r\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const handleAddProxyDns = () => {
+    if (index == null || !p) return;
+    const domain = newDnsDomain.trim();
+    if (!domain || parsedNewServers.length === 0) return;
+    const deduped = Array.from(new Set(parsedNewServers));
+    updateProvider(index, {
+      extraProxyDns: { ...(p.extraProxyDns || {}), [domain]: deduped }
+    });
+    setAddingDns(false);
+    setNewDnsDomain("");
+    setNewDnsServers("");
+  };
+
+  const handleRemoveProxyDnsEntry = (domain: string) => {
+    if (index == null || !p || !p.extraProxyDns) return;
+    const next = { ...p.extraProxyDns };
+    delete next[domain];
+    updateProvider(index, {
+      extraProxyDns: Object.keys(next).length > 0 ? next : undefined
+    });
+  };
 
   return (
     <Sheet
@@ -34,7 +74,7 @@ export const ProviderDrawer: React.FC<ProviderDrawerProps> = ({ index, onClose }
         if (!open) onClose();
       }}
       title={`编辑机场 · ${p?.name.trim() || pid || ""}`}
-      subtitle="修改实时保存；若该订阅自带自定义 hosts 映射，可在此同步并管理附加 hosts。"
+      subtitle="修改实时保存；若该订阅自带自定义 hosts 或专属 DoH/DNS，可在此同步或手动管理。"
       width="md"
       footer={
         <Button variant="filled" onClick={onClose}>
@@ -180,6 +220,122 @@ export const ProviderDrawer: React.FC<ProviderDrawerProps> = ({ index, onClose }
                     <span className="text-on-surface-variant truncate">
                       → {Array.isArray(v) ? v.join(", ") : v}
                     </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 节点专属 DNS 策略区（proxy-server-nameserver-policy） */}
+          <div className="rounded-2xl border border-outline-variant/50 bg-surface-low p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-on-surface">节点专属 DNS 策略</span>
+                <Badge variant={extraProxyDnsEntries.length > 0 ? "primary" : "default"}>
+                  {extraProxyDnsEntries.length} 条
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {cache?.ok && (cache.proxyDnsCount ?? 0) > 0 && (
+                  <Button
+                    variant="tonal"
+                    size="sm"
+                    onClick={() => syncProviderExtraProxyDns(index)}
+                  >
+                    <Pin className="h-3.5 w-3.5" />
+                    从拉取结果同步 ({cache.proxyDnsCount})
+                  </Button>
+                )}
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={() => setAddingDns((v) => !v)}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  手动添加
+                </Button>
+                {extraProxyDnsEntries.length > 0 && (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={() => clearProviderExtraProxyDns(index)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    清空
+                  </Button>
+                )}
+              </div>
+            </div>
+            <p className="text-[11.5px] text-on-surface-variant">
+              若某订阅自带专属 DoH/DoT 解析节点入口域名，同步或填加后将在生成配置时写入{" "}
+              <code className="font-mono">proxy-server-nameserver-policy</code> 并自动添加 DoH 直连规则。
+            </p>
+            {addingDns && (
+              <div className="rounded-xl bg-surface-lowest p-3 space-y-2.5 border border-outline-variant/40">
+                <div>
+                  <label className="block text-[11px] font-medium text-on-surface mb-1">
+                    节点入口域名
+                  </label>
+                  <Input
+                    mono
+                    value={newDnsDomain}
+                    onChange={(e) => setNewDnsDomain(e.target.value)}
+                    placeholder="node.example.com"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-on-surface mb-1">
+                    专属 DNS / DoH 地址（可用逗号分隔多个）
+                  </label>
+                  <Input
+                    mono
+                    value={newDnsServers}
+                    onChange={(e) => setNewDnsServers(e.target.value)}
+                    placeholder="https://doh.example.com/dns-query/token"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <Button
+                    variant="text"
+                    size="sm"
+                    onClick={() => {
+                      setAddingDns(false);
+                      setNewDnsDomain("");
+                      setNewDnsServers("");
+                    }}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    variant="filled"
+                    size="sm"
+                    disabled={!newDnsDomain.trim() || parsedNewServers.length === 0}
+                    onClick={handleAddProxyDns}
+                  >
+                    添加
+                  </Button>
+                </div>
+              </div>
+            )}
+            {extraProxyDnsEntries.length > 0 && (
+              <div className="max-h-36 overflow-y-auto rounded-xl bg-surface-lowest p-2.5 font-mono text-[11px] space-y-1.5 border border-outline-variant/35">
+                {extraProxyDnsEntries.slice(0, 50).map(([k, v]) => (
+                  <div key={k} className="flex items-center justify-between gap-2">
+                    <span className="text-on-surface truncate">{k}</span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-on-surface-variant truncate">
+                        → {v.join(", ")}
+                      </span>
+                      <Button
+                        variant="text"
+                        size="icon"
+                        aria-label={`删除专属 DNS ${k}`}
+                        onClick={() => handleRemoveProxyDnsEntry(k)}
+                        className="h-6 w-6 shrink-0"
+                      >
+                        <Trash2 className="h-3 w-3 text-error" />
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>

@@ -31,7 +31,8 @@ export const ProvidersTab: React.FC = () => {
     renumberProviders,
     toggleCarrierProvider,
     fetchProvider,
-    syncProviderExtraHosts
+    syncProviderExtraHosts,
+    syncProviderExtraProxyDns
   } = useForge();
 
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
@@ -40,7 +41,7 @@ export const ProvidersTab: React.FC = () => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-on-surface-variant">
-          id 建议按 <code className="font-mono">01_名字</code> 编号，mihomo 面板按 id 排序；自带自定义 <code className="font-mono">hosts</code> / DNS 的订阅可设为「主订阅」，多份含自定义 hosts 的订阅可一键同步附加 hosts。
+          id 建议按 <code className="font-mono">01_名字</code> 编号，mihomo 面板按 id 排序；自带自定义 <code className="font-mono">hosts</code> 或专属 DoH/DNS 的订阅可设为「主订阅」，多份特殊订阅也可一键同步并在生成时自动合并。
         </div>
         <div className="flex items-center gap-2">
           {ui.providers.length > 1 && (
@@ -89,6 +90,7 @@ export const ProvidersTab: React.FC = () => {
             const cache = pid ? fetchedSubs[pid] : undefined;
             const busy = Boolean(pid && fetchInFlight[pid]);
             const extraHostsCount = p.extraHosts ? Object.keys(p.extraHosts).length : 0;
+            const extraProxyDnsCount = p.extraProxyDns ? Object.keys(p.extraProxyDns).length : 0;
             const userinfoText = cache?.ok ? formatUserinfoSummary(cache.userinfo) : "";
 
             return (
@@ -151,8 +153,8 @@ export const ProvidersTab: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 拉取元信息与自定义 hosts 提示 */}
-                  {(busy || cache || extraHostsCount > 0) && (
+                  {/* 拉取元信息与自定义 hosts / 专属 DNS 提示 */}
+                  {(busy || cache || extraHostsCount > 0 || extraProxyDnsCount > 0) && (
                     <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-surface-lowest/80 px-2.5 py-2 text-[11.5px]">
                       {busy && <Badge variant="primary">⏳ 拉取中…</Badge>}
                       {!busy && cache?.ok && (
@@ -167,6 +169,9 @@ export const ProvidersTab: React.FC = () => {
                           {cache.hasCustomHosts && !isCarrier && (
                             <Badge variant="warning">⚡ 自定义 hosts · {cache.hostsCount} 条</Badge>
                           )}
+                          {cache.hasCustomProxyDns && !isCarrier && (
+                            <Badge variant="warning">⚡ 专属 DNS · {cache.proxyDnsCount ?? 0} 条</Badge>
+                          )}
                         </>
                       )}
                       {!busy && cache && !cache.ok && (
@@ -174,6 +179,9 @@ export const ProvidersTab: React.FC = () => {
                       )}
                       {extraHostsCount > 0 && (
                         <Badge variant="primary">📌 已同步 {extraHostsCount} hosts</Badge>
+                      )}
+                      {extraProxyDnsCount > 0 && (
+                        <Badge variant="primary">📌 已同步 {extraProxyDnsCount} 专属 DNS</Badge>
                       )}
                     </div>
                   )}
@@ -209,6 +217,16 @@ export const ProvidersTab: React.FC = () => {
                       >
                         <Pin className="h-3.5 w-3.5" />
                         {extraHostsCount > 0 ? "刷新 hosts" : "同步 hosts"}
+                      </Button>
+                    )}
+                    {cache?.ok && cache.hasCustomProxyDns && !isCarrier && (
+                      <Button
+                        variant="tonal"
+                        size="sm"
+                        onClick={() => syncProviderExtraProxyDns(i)}
+                      >
+                        <Pin className="h-3.5 w-3.5" />
+                        {extraProxyDnsCount > 0 ? "刷新专属 DNS" : "同步专属 DNS"}
                       </Button>
                     )}
                   </div>

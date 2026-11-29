@@ -12,7 +12,7 @@ interface CustomNodeDrawerProps {
   onClose: () => void;
 }
 
-const PROTOCOLS = ["ss", "vmess", "vless", "trojan", "hysteria2", "tuic", "socks5", "http"];
+const PROTOCOLS = ["ss", "vmess", "vless", "trojan", "hysteria2", "tuic", "anytls", "socks5", "http"];
 
 export const CustomNodeDrawer: React.FC<CustomNodeDrawerProps> = ({ index, onClose }) => {
   const { ui, updateCustomNode, assembled } = useForge();
@@ -193,7 +193,7 @@ export const CustomNodeDrawer: React.FC<CustomNodeDrawerProps> = ({ index, onClo
             </div>
           )}
 
-          {(n.type === "trojan" || n.type === "hysteria2") && (
+          {(n.type === "trojan" || n.type === "hysteria2" || n.type === "anytls") && (
             <div className="grid grid-cols-2 gap-3.5">
               <div>
                 <label className="block text-xs font-medium text-on-surface mb-1">密码</label>

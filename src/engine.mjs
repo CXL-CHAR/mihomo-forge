@@ -28,6 +28,7 @@ export {
   DEFAULT_FULL_CONFIG_PORT,
   DEFAULT_DNS_CN,
   DEFAULT_DNS_FOREIGN,
+  DEFAULT_BOOTSTRAP_DNS,
   DEFAULT_FULL_CONFIG,
   RULE_SOURCE_BASES,
   RULE_SOURCE_IDS,
@@ -63,7 +64,10 @@ export {
   compileFilter,
   parseRuleLine,
   splitRuleSegments,
-  extractRuleTarget
+  extractRuleTarget,
+  isIpLiteral,
+  isLoopbackDnsServer,
+  extractDnsServerHost
 } from "./engine/02-helpers.mjs";
 
 export {
