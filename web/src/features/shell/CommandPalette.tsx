@@ -4,12 +4,16 @@ import {
   GitBranch,
   Globe2,
   Layers,
+  Monitor,
+  MonitorSmartphone,
   Moon,
   RefreshCw,
   Rocket,
+  Router,
   Server,
   SlidersHorizontal,
   Sun,
+  Users,
   Zap
 } from "lucide-react";
 import { useForge } from "../../store/useForgeStore";
@@ -25,6 +29,8 @@ interface CommandPaletteProps {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ onOpenProfiles }) => {
   const {
     hasBridge,
+    appMode,
+    setAppMode,
     commandPaletteOpen,
     setCommandPaletteOpen,
     setActiveNav,
@@ -38,15 +44,38 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ onOpenProfiles }
   const [query, setQuery] = useState("");
 
   const isDark = resolveEffectiveDark(themeMode);
+  const isNikkiMode = appMode === "nikki";
 
   const actions = useMemo(() => {
+    const navActions = isNikkiMode
+      ? [
+          { id: "nav-nikki-members", label: "前往：成员与方案 (Nikki)", icon: Users, run: () => setActiveNav("nikki-members") },
+          { id: "nav-nikki-devices", label: "前往：设备与白名单 (Nikki)", icon: MonitorSmartphone, run: () => setActiveNav("nikki-devices") },
+          { id: "nav-nikki-network", label: "前往：路由与网络 (Nikki)", icon: Router, run: () => setActiveNav("nikki-network") },
+          { id: "nav-nikki-export", label: "前往：生成与部署 (Nikki)", icon: Rocket, run: () => setActiveNav("nikki-export") }
+        ]
+      : [
+          { id: "nav-sources", label: "前往：概览与订阅", icon: Globe2, run: () => setActiveNav("sources") },
+          { id: "nav-nodes", label: "前往：节点探索", icon: Server, run: () => setActiveNav("nodes") },
+          { id: "nav-groups", label: "前往：策略分组", icon: Layers, run: () => setActiveNav("groups") },
+          { id: "nav-rules", label: "前往：分流规则", icon: GitBranch, run: () => setActiveNav("rules") },
+          { id: "nav-export", label: "前往：生成与部署", icon: Rocket, run: () => setActiveNav("export") }
+        ];
+
     const base = [
-      { id: "nav-sources", label: "前往：概览与订阅", icon: Globe2, run: () => setActiveNav("sources") },
-      { id: "nav-nodes", label: "前往：节点探索", icon: Server, run: () => setActiveNav("nodes") },
-      { id: "nav-groups", label: "前往：策略分组", icon: Layers, run: () => setActiveNav("groups") },
-      { id: "nav-rules", label: "前往：分流规则", icon: GitBranch, run: () => setActiveNav("rules") },
-      { id: "nav-export", label: "前往：生成与部署", icon: Rocket, run: () => setActiveNav("export") },
-      { id: "act-gen", label: "立即生成配置并预览产物", icon: Zap, run: () => generate({ navigateToExport: true }) },
+      ...navActions,
+      {
+        id: "act-switch-mode",
+        label: isNikkiMode ? "切换工作台：返回客户端模式" : "切换工作台：进入 Nikki 路由模式",
+        icon: isNikkiMode ? Monitor : Router,
+        run: () => setAppMode(isNikkiMode ? "standard" : "nikki")
+      },
+      {
+        id: "act-gen",
+        label: isNikkiMode ? "立即生成 Nikki 路由配置与部署脚本" : "立即生成配置并预览产物",
+        icon: Zap,
+        run: () => generate({ navigateToExport: true })
+      },
       { id: "act-prof", label: "打开工程方案管理 / 导入导出 JSON", icon: SlidersHorizontal, run: onOpenProfiles },
       {
         id: "act-theme",
@@ -56,7 +85,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ onOpenProfiles }
       }
     ];
     if (hasBridge) {
-      base.splice(5, 0, {
+      base.splice(navActions.length + 1, 0, {
         id: "act-fetch",
         label: "一键并发拉取全部订阅",
         icon: RefreshCw,
@@ -75,9 +104,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ onOpenProfiles }
     generate,
     hasBridge,
     isDark,
+    isNikkiMode,
     onOpenProfiles,
     openDesktopDataDir,
     setActiveNav,
+    setAppMode,
     setTheme,
     themeSeed
   ]);
@@ -106,9 +137,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ onOpenProfiles }
           onChange={(e) => setQuery(e.target.value)}
           placeholder="输入关键词筛选视图或命令…"
         />
-        <div className="max-h-72 space-y-1 overflow-y-auto">
+        <div className="max-h-72 space-y-0.5 overflow-y-auto">
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-xs text-on-surface-variant">
+            <div className="py-8 text-center text-xs text-[var(--mf-ink-muted)]">
               没有匹配的命令
             </div>
           ) : (
@@ -124,10 +155,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ onOpenProfiles }
                     item.run();
                   }}
                   className={cn(
-                    "flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-[13px] text-on-surface hover:bg-primary-container/60 cursor-pointer transition-colors"
+                    "group flex w-full items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] text-on-surface hover:bg-[var(--mf-nav-active-bg)] cursor-pointer transition-colors"
                   )}
                 >
-                  <Icon className="h-4 w-4 text-primary shrink-0" />
+                  <Icon className="h-4 w-4 shrink-0 text-on-surface-variant group-hover:text-on-surface transition-colors" />
                   <span>{item.label}</span>
                 </button>
               );

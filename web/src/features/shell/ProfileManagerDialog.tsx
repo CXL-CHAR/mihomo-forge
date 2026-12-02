@@ -72,9 +72,9 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
       description="所有方案保存在本地工作区（桌面端持久化在 %LOCALAPPDATA%\\MihomoForge\\workspace.json）。"
       maxWidthClass="max-w-2xl"
     >
-      <div className="space-y-5">
-        {/* 新建方案 */}
-        <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-surface-low p-3.5 border border-outline-variant/40">
+      <div className="space-y-4">
+        {/* Create profile */}
+        <div className="glass-surface-subtle flex flex-wrap items-center gap-2 rounded-[12px] p-3">
           <Input
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
@@ -105,15 +105,15 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
           </Button>
         </div>
 
-        {/* 方案列表 */}
-        <div className="space-y-2">
+        {/* Profiles list — clean hairline rows, no box-in-box */}
+        <div className="divide-y divide-[var(--mf-divider)]">
           {profileStore.items.map((item) => {
             const isActive = item.id === profileStore.activeId;
             const isEditing = editingId === item.id;
             return (
               <div
                 key={item.id}
-                className="flex items-center justify-between gap-3 rounded-2xl border border-outline-variant/45 bg-surface-low/60 px-4 py-2.5"
+                className="flex items-center justify-between gap-3 py-2.5 px-1.5 rounded-[10px] hover:bg-[var(--mf-nav-hover-bg)] transition-colors"
               >
                 <div className="min-w-0 flex-1">
                   {isEditing ? (
@@ -143,13 +143,13 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
                     </div>
                   ) : (
                     <div className="flex items-center gap-2">
-                      <span className="font-medium text-sm text-on-surface truncate">
+                      <span className="font-medium text-[13.5px] text-on-surface truncate">
                         {item.name}
                       </span>
                       {isActive && <Badge variant="primary">当前激活</Badge>}
                     </div>
                   )}
-                  <div className="mt-0.5 text-[11px] text-on-surface-variant font-mono">
+                  <div className="mt-0.5 text-[11px] text-[var(--mf-ink-muted)] font-mono">
                     {item.updatedAt ? `更新于 ${new Date(item.updatedAt).toLocaleString("zh-CN")}` : item.id}
                   </div>
                 </div>
@@ -183,8 +183,8 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
           })}
         </div>
 
-        {/* 工程 JSON 导入导出与出厂重置 */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-outline-variant/40 pt-4">
+        {/* JSON backup & reset */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--mf-divider)] pt-3.5">
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outlined" size="sm" onClick={handleExportJson}>
               <Download className="h-3.5 w-3.5" />

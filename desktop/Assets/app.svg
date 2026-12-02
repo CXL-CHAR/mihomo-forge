@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <!-- Deep obsidian graphite vertical gradient -->
+    <linearGradient id="bgGrad" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#202736" />
+      <stop offset="48%" stop-color="#191f2d" />
+      <stop offset="100%" stop-color="#141824" />
+    </linearGradient>
+
+    <!-- Subtle top liquid-glass ambient sheen -->
+    <radialGradient id="glassAmbient" cx="128" cy="48" r="156" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.13" />
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Upper liquid-glass sheen (smooth fade, no hard edge) -->
+    <linearGradient id="glassSweep" x1="128" y1="12" x2="128" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.10" />
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.035" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Frosted glass top specular rim -->
+    <linearGradient id="rimGrad" x1="128" y1="12" x2="128" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.30" />
+      <stop offset="35%" stop-color="#ffffff" stop-opacity="0.11" />
+      <stop offset="75%" stop-color="#ffffff" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.12" />
+    </linearGradient>
+
+    <!-- Left M plane: crisp pure frosted white -->
+    <linearGradient id="planeLeft" x1="56" y1="76" x2="124" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98" />
+      <stop offset="100%" stop-color="#dce3ef" stop-opacity="0.90" />
+    </linearGradient>
+
+    <!-- Right M plane: slightly translucent smoked liquid glass contrast -->
+    <linearGradient id="planeRight" x1="200" y1="76" x2="132" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f4f7fc" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#cfd8e8" stop-opacity="0.72" />
+    </linearGradient>
+
+    <!-- Central Forge Prism diamond -->
+    <linearGradient id="prismGrad" x1="128" y1="64" x2="128" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="1" />
+      <stop offset="100%" stop-color="#dde5f2" stop-opacity="0.86" />
+    </linearGradient>
+
+    <!-- Apple continuous squircle clip -->
+    <clipPath id="squircleClip">
+      <path d="M 128,12 C 196,12 214,15 227.5,28.5 C 241,42 244,60 244,128 C 244,196 241,214 227.5,227.5 C 214,241 196,244 128,244 C 60,244 42,241 28.5,227.5 C 15,214 12,196 12,128 C 12,60 15,42 28.5,28.5 C 42,15 60,12 128,12 Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Squircle body -->
+  <g clip-path="url(#squircleClip)">
+    <rect x="12" y="12" width="232" height="232" fill="url(#bgGrad)" />
+    <rect x="12" y="12" width="232" height="232" fill="url(#glassAmbient)" />
+    <rect x="12" y="12" width="232" height="136" fill="url(#glassSweep)" />
+
+    <!-- Razor-thin inner frosted glass specular rim -->
+    <path
+      d="M 128,12 C 196,12 214,15 227.5,28.5 C 241,42 244,60 244,128 C 244,196 241,214 227.5,227.5 C 214,241 196,244 128,244 C 60,244 42,241 28.5,227.5 C 15,214 12,196 12,128 C 12,60 15,42 28.5,28.5 C 42,15 60,12 128,12 Z"
+      stroke="url(#rimGrad)"
+      stroke-width="3"
+      fill="none"
+    />
+  </g>
+
+  <!-- Subtle outer hairline for light-background separation -->
+  <path
+    d="M 128,12 C 196,12 214,15 227.5,28.5 C 241,42 244,60 244,128 C 244,196 241,214 227.5,227.5 C 214,241 196,244 128,244 C 60,244 42,241 28.5,227.5 C 15,214 12,196 12,128 C 12,60 15,42 28.5,28.5 C 42,15 60,12 128,12 Z"
+    stroke="#0a0d14"
+    stroke-opacity="0.55"
+    stroke-width="1.2"
+    fill="none"
+  />
+
+  <!-- Minimalist M / Forge Prism Emblem -->
+  <!-- Left crisp angled plane -->
+  <path
+    d="M 56,184 L 56,82 Q 56,76 62,76 L 82,76 Q 86,76 88.5,80 L 123,134 L 123,172 Q 123,174 121,172 L 84,116 L 84,184 Q 84,188 80,188 L 60,188 Q 56,188 56,184 Z"
+    fill="url(#planeLeft)"
+  />
+
+  <!-- Right crisp angled plane -->
+  <path
+    d="M 200,184 L 200,82 Q 200,76 194,76 L 174,76 Q 170,76 167.5,80 L 133,134 L 133,172 Q 133,174 135,172 L 172,116 L 172,184 Q 172,188 176,188 L 196,188 Q 200,188 200,184 Z"
+    fill="url(#planeRight)"
+  />
+
+  <!-- Central Forge Prism Diamond -->
+  <path
+    d="M 128,64 L 146,90 L 128,116 L 110,90 Z"
+    fill="url(#prismGrad)"
+  />
+  <!-- Subtle prism facet highlight on left half of diamond -->
+  <path
+    d="M 128,64 L 128,116 L 110,90 Z"
+    fill="#ffffff"
+    fill-opacity="0.35"
+  />
+</svg>

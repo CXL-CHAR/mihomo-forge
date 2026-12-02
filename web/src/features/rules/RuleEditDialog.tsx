@@ -301,7 +301,7 @@ export const RuleEditDialog: React.FC<RuleEditDialogProps> = ({
             )}
 
             {anchorHint && (
-              <div className="truncate rounded-xl bg-surface-low px-3 py-1.5 font-mono text-[11px] text-on-surface-variant">
+              <div className="glass-surface-subtle truncate rounded-[12px] px-3 py-2 font-mono text-[11px] text-on-surface-variant">
                 {anchorHint}
               </div>
             )}
@@ -309,14 +309,14 @@ export const RuleEditDialog: React.FC<RuleEditDialogProps> = ({
         )}
 
         {allowNoResolve && (
-          <label className="flex items-center justify-between rounded-2xl bg-surface-low px-4 py-2.5 text-xs cursor-pointer">
+          <label className="glass-surface-subtle flex items-center justify-between rounded-[12px] px-3.5 py-2.5 text-xs text-on-surface cursor-pointer hover:bg-[var(--mf-nav-hover-bg)] transition-colors">
             <span>附加 no-resolve（跳过远端 DNS 解析）</span>
             <Switch checked={noResolve} onCheckedChange={setNoResolve} />
           </label>
         )}
 
-        <div className="rounded-xl bg-surface-low px-3.5 py-2 font-mono text-xs text-on-surface-variant">
-          预览：{previewLine}
+        <div className="glass-surface-subtle rounded-[12px] px-3.5 py-2.5 font-mono text-xs text-on-surface-variant">
+          预览：<span className="text-on-surface font-medium">{previewLine}</span>
         </div>
       </div>
     </Dialog>

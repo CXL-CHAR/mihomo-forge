@@ -12,14 +12,14 @@ export type BadgeVariant =
   | "outline";
 
 const VARIANT_MAP: Record<BadgeVariant, string> = {
-  default: "bg-surface-high text-on-surface-variant",
-  primary: "bg-primary-container text-on-primary-container",
-  secondary: "bg-secondary-container text-on-secondary-container",
-  tertiary: "bg-tertiary-container text-on-tertiary-container",
-  success: "bg-success-container text-on-success-container",
-  warning: "bg-warning-container text-on-warning-container",
-  error: "bg-error-container text-on-error-container",
-  outline: "border border-outline-variant text-on-surface-variant bg-transparent"
+  default: "bg-[var(--mf-pill-subtle)] text-on-surface-variant border border-transparent",
+  primary: "bg-[var(--mf-nav-active-bg)] text-on-surface border border-[var(--mf-divider)] font-semibold",
+  secondary: "bg-[var(--mf-pill-subtle)] text-on-surface-variant border border-transparent",
+  tertiary: "bg-[var(--mf-pill-subtle)] text-on-surface-variant border border-transparent",
+  success: "bg-success-container text-on-success-container border border-success/20",
+  warning: "bg-warning-container text-on-warning-container border border-warning/20",
+  error: "bg-error-container text-on-error-container border border-error/20",
+  outline: "bg-transparent text-on-surface-variant border border-[var(--mf-divider)]"
 };
 
 export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
@@ -29,7 +29,7 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 export const Badge: React.FC<BadgeProps> = ({ className, variant = "default", ...props }) => (
   <span
     className={cn(
-      "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap",
+      "inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap",
       VARIANT_MAP[variant],
       className
     )}

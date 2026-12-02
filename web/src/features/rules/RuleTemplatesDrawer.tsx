@@ -135,9 +135,11 @@ export const RuleTemplatesDrawer: React.FC<RuleTemplatesDrawerProps> = ({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-on-surface">规则预览</span>
-            <Badge variant="primary">{previewLines.length} 条</Badge>
+            <Badge variant="default" className="font-mono tabular-nums">
+              {previewLines.length} 条
+            </Badge>
           </div>
-          <ul className="rounded-2xl bg-surface-low p-3 space-y-1 font-mono text-xs border border-outline-variant/40">
+          <ul className="glass-surface-subtle rounded-[12px] p-3 space-y-1 font-mono text-xs">
             {previewLines.map((line, i) => (
               <li key={i} className="text-on-surface">
                 {line}

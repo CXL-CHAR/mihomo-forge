@@ -72,7 +72,7 @@ export const RuleAdvancedDialog: React.FC<RuleAdvancedDialogProps> = ({ open, on
           className="h-[340px]"
         />
         {error && (
-          <div className="rounded-xl bg-error-container px-3 py-2 text-xs text-on-error-container">
+          <div className="rounded-[12px] border border-error/25 bg-error-container px-3.5 py-2 text-xs text-on-error-container">
             {error}
           </div>
         )}

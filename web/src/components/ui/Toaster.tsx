@@ -7,19 +7,19 @@ import { cn } from "./utils";
 
 const LEVEL_STYLES = {
   ok: {
-    box: "bg-success-container text-on-success-container border-success/25",
+    iconColor: "text-success",
     icon: CheckCircle2
   },
   info: {
-    box: "bg-secondary-container text-on-secondary-container border-outline-variant/50",
+    iconColor: "text-on-surface",
     icon: Info
   },
   warn: {
-    box: "bg-warning-container text-on-warning-container border-warning/30",
+    iconColor: "text-warning",
     icon: AlertTriangle
   },
   error: {
-    box: "bg-error-container text-on-error-container border-error/30",
+    iconColor: "text-error",
     icon: AlertCircle
   }
 } as const;
@@ -30,7 +30,7 @@ export const Toaster: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed bottom-4 right-4 z-[60] flex max-w-sm flex-col gap-2"
+      className="pointer-events-none fixed bottom-5 right-5 z-[60] flex max-w-sm flex-col gap-2"
     >
       <AnimatePresence initial={false}>
         {toasts.map((t) => {
@@ -40,20 +40,17 @@ export const Toaster: React.FC = () => {
             <motion.div
               key={t.id}
               layout
-              initial={{ opacity: 0, y: 18, scale: 0.96 }}
+              initial={{ opacity: 0, y: 14, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.95 }}
+              exit={{ opacity: 0, y: 8, scale: 0.96 }}
               transition={SPRING_CARD}
-              className={cn(
-                "pointer-events-auto flex items-start gap-2.5 rounded-2xl border px-4 py-3 shadow-lg backdrop-blur-md",
-                style.box
-              )}
+              className="glass-drawer-shell pointer-events-auto flex items-start gap-2.5 rounded-[14px] px-3.5 py-2.5 text-on-surface"
             >
-              <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+              <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", style.iconColor)} />
               <div className="min-w-0 flex-1">
                 <div className="text-[13px] font-medium leading-snug">{t.title}</div>
                 {t.detail && (
-                  <div className="mt-0.5 text-[11.5px] opacity-85 leading-relaxed break-words">
+                  <div className="mt-0.5 text-[11.5px] text-on-surface-variant leading-relaxed break-words">
                     {t.detail}
                   </div>
                 )}
@@ -65,7 +62,7 @@ export const Toaster: React.FC = () => {
                     t.onAction?.();
                     dismissToast(t.id);
                   }}
-                  className="shrink-0 rounded-full bg-black/10 px-2.5 py-1 text-xs font-semibold hover:bg-black/15 cursor-pointer dark:bg-white/15"
+                  className="shrink-0 rounded-full bg-[var(--mf-pill-subtle)] px-2.5 py-1 text-xs font-medium text-on-surface hover:bg-[var(--mf-nav-active-bg)] cursor-pointer transition-colors"
                 >
                   {t.actionLabel}
                 </button>
@@ -74,7 +71,7 @@ export const Toaster: React.FC = () => {
                 type="button"
                 aria-label="关闭通知"
                 onClick={() => dismissToast(t.id)}
-                className="shrink-0 rounded-full p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                className="shrink-0 rounded-md p-0.5 text-on-surface-variant hover:bg-[var(--mf-nav-hover-bg)] hover:text-on-surface cursor-pointer transition-colors"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

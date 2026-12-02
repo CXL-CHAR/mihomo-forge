@@ -170,7 +170,7 @@ export const RuleImportDrawer: React.FC<RuleImportDrawerProps> = ({
           placeholder={"粘贴包含 rules: 与 rule-providers: 的 Clash YAML / JSON 文本…"}
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-surface-low px-4 py-3 border border-outline-variant/40">
+        <div className="glass-surface-subtle flex flex-wrap items-center justify-between gap-3 rounded-[12px] px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={previewMapped.rules.length > 0 ? "success" : parsed.rules.length > 0 ? "warning" : "default"}>
               可导入 {previewMapped.rules.length} 条
@@ -180,7 +180,9 @@ export const RuleImportDrawer: React.FC<RuleImportDrawerProps> = ({
                 原 {parsed.rules.length} 条 / 跳过 {droppedCount} 条
               </Badge>
             )}
-            <Badge variant="primary">rule-providers {parsed.ruleProviders.length} 个</Badge>
+            <Badge variant="default" className="font-mono">
+              rule-providers {parsed.ruleProviders.length} 个
+            </Badge>
           </div>
           <div className="flex items-center gap-4 text-xs">
             <div className="w-44">
@@ -202,7 +204,7 @@ export const RuleImportDrawer: React.FC<RuleImportDrawerProps> = ({
         </div>
 
         {previewMapped.missingRuleProviders.length > 0 && (
-          <div className="space-y-2.5 rounded-2xl bg-warning-container/60 px-4 py-3 text-xs text-on-warning-container border border-outline-variant/40">
+          <div className="space-y-2.5 rounded-[12px] bg-warning-container/60 px-3.5 py-2.5 text-xs text-on-warning-container border border-warning/25">
             <div>
               有 {previewMapped.missingRuleProviders.length} 个 <code>RULE-SET</code> 引用的规则集在当前工程中尚未定义
               {!keepMissingRuleSets ? "（对应规则将被跳过）" : "（已勾选保留，请在导入后补充规则集）"}：
@@ -232,7 +234,7 @@ export const RuleImportDrawer: React.FC<RuleImportDrawerProps> = ({
         )}
 
         {looksLikeSubconverterRulesets && onSwitchToBatchProviders && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-warning-container/60 px-4 py-2.5 text-xs text-on-warning-container border border-outline-variant/40">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-warning-container/60 px-3.5 py-2.5 text-xs text-on-warning-container border border-warning/25">
             <span>
               检测到 Subconverter <code>ruleset=</code> 格式规则集（非完整订阅 <code>rules:</code> 列表）。
             </span>
@@ -269,7 +271,7 @@ export const RuleImportDrawer: React.FC<RuleImportDrawerProps> = ({
                 </Button>
               )}
             </div>
-            <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+            <div className="max-h-60 overflow-y-auto rounded-[12px] border border-[var(--mf-divider)] divide-y divide-[var(--mf-divider)]">
               {sortedTargets.map((orig) => {
                 const isManual = Boolean(mapping[orig] && legalTargets.includes(mapping[orig]));
                 const suggestion = autoSuggestions[orig];
@@ -277,13 +279,13 @@ export const RuleImportDrawer: React.FC<RuleImportDrawerProps> = ({
                 return (
                   <div
                     key={orig}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-low px-3 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-[var(--mf-nav-hover-bg)] transition-colors"
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       <span className="truncate font-mono text-on-surface" title={orig}>
                         {orig}
                       </span>
-                      <span className="shrink-0 text-[11px] text-on-surface-variant">
+                      <span className="shrink-0 text-[11px] font-mono text-[var(--mf-ink-muted)] tabular-nums">
                         {ruleCount} 条
                       </span>
                       <Badge variant={isManual ? "primary" : suggestionBadgeVariant(suggestion)}>

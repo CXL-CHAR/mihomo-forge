@@ -4,7 +4,7 @@ import { VERSION } from "../src/engine/01-constants.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-const distPath = path.join(ROOT, "dist", "mihomo-forge.html");
+const distPath = path.join(ROOT, "dist", "index.html");
 
 const errors = [];
 const check = (cond, msg) => {
@@ -27,10 +27,10 @@ if (fs.existsSync(distPath)) {
 
   if (errors.length === 0) {
     console.log("");
-    console.log("Mihomo Forge 单文件构建验收通过");
+    console.log("Mihomo Forge 桌面版内嵌前端资源验收通过");
     console.log("------------------------------------------------------------");
     console.log(`  版本   v${pkg.version} (引擎 VERSION=${VERSION})`);
-    console.log(`  产物   dist/mihomo-forge.html  ${(bytes / 1024).toFixed(1)} KB (${bytes} B)`);
+    console.log(`  产物   dist/index.html  ${(bytes / 1024).toFixed(1)} KB (${bytes} B)`);
     console.log("------------------------------------------------------------");
     console.log("");
   }

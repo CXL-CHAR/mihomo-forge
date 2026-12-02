@@ -9,7 +9,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { VERSION, normalizeProject, validateProject, buildArtifacts, buildFullConfig, buildOverrideScript } from "./engine.mjs";
+import {
+  VERSION, DEFAULT_NIKKI_PROFILE_FILE,
+  normalizeProject, validateProject, buildArtifacts, buildFullConfig, buildOverrideScript,
+  buildNikkiConfig, buildNikkiMixin, buildNikkiDeployScript
+} from "./engine.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -19,24 +23,29 @@ const MERGE_NAME = "forge-merge.yaml";
 const SCRIPT_NAME = "forge-script.js";
 const CONFIG_NAME = "forge-config.yaml";
 const OVERRIDE_NAME = "forge-override.js";
+const NIKKI_MIXIN_NAME = "nikki-mixin.yaml";
+const NIKKI_DEPLOY_NAME = "nikki-deploy.sh";
 
 const USAGE = `Mihomo Forge v${VERSION} - CLI (zero-dependency)
 
 用法:
-  node src/cli.mjs gen <project.json> [-o outDir] [--full [--base verge|mihomo] [--tun]] [--override]
-  node src/cli.mjs gen --sample [-o outDir] [--full ...] [--override]
+  node src/cli.mjs gen <project.json> [-o outDir] [--full [--base verge|mihomo] [--tun]] [--override] [--nikki [--carrier-file <yaml>]]
+  node src/cli.mjs gen --sample [-o outDir] [--full ...] [--override] [--nikki]
      写入 forge-merge.yaml / forge-script.js；加 --full 额外写 forge-config.yaml；
-     设了 carrierProvider 或加 --override 时写 forge-override.js
+     设了 carrierProvider 或加 --override 时写 forge-override.js；
+     启用 nikki 或加 --nikki 时写 forge-nikki.yaml（或 nikki-mixin.yaml）与 nikki-deploy.sh
   node src/cli.mjs check <project.json>             只校验，不写文件
   node src/cli.mjs check --sample                   校验示例工程
 
 选项:
-  -o, --out <dir>   输出目录（缺省 ./out）
-  --full            额外生成单文件完整配置 forge-config.yaml
-  --base <name>     --full 的基础段：verge（缺省，交给 Verge）/ mihomo（完整）
-  --tun             --full + base=mihomo 时输出 TUN 配置
-  --override        额外生成主订阅覆写脚本 forge-override.js（设了 carrierProvider 时默认写入）
-  -h, --help        显示帮助
+  -o, --out <dir>          输出目录（缺省 ./out）
+  --full                   额外生成单文件完整配置 forge-config.yaml
+  --base <name>            --full 的基础段：verge（缺省，交给 Verge）/ mihomo（完整）
+  --tun                    --full + base=mihomo 时输出 TUN 配置
+  --override               额外生成主订阅覆写脚本 forge-override.js（设了 carrierProvider 时默认写入）
+  --nikki                  额外生成 Nikki 路由器多人配置（forge-nikki.yaml / nikki-mixin.yaml）与 nikki-deploy.sh
+  --carrier-file <path>    standalone 模式下读取本地主载体 YAML 进行合体渲染（自动改写回环 DNS 端口）
+  -h, --help               显示帮助
 `;
 
 function stdout(line) {
@@ -53,7 +62,19 @@ function die(lines) {
 }
 
 function parseArgs(argv) {
-  const args = { command: null, project: null, outDir: DEFAULT_OUT_DIR, sample: false, help: false, full: false, base: null, tun: false, override: false };
+  const args = {
+    command: null,
+    project: null,
+    outDir: DEFAULT_OUT_DIR,
+    sample: false,
+    help: false,
+    full: false,
+    base: null,
+    tun: false,
+    override: false,
+    nikki: false,
+    carrierFile: null
+  };
   const positional = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -65,6 +86,15 @@ function parseArgs(argv) {
       args.full = true;
     } else if (arg === "--override") {
       args.override = true;
+    } else if (arg === "--nikki") {
+      args.nikki = true;
+    } else if (arg === "--carrier-file") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("-")) die(`缺少 --carrier-file 后面的 YAML 文件路径。\n\n${USAGE}`);
+      args.carrierFile = value;
+      i += 1;
+    } else if (arg.startsWith("--carrier-file=") && arg.length > "--carrier-file=".length) {
+      args.carrierFile = arg.slice("--carrier-file=".length);
     } else if (arg === "--base") {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("-")) die(`缺少 --base 后面的预设（verge / mihomo）。\n\n${USAGE}`);
@@ -160,6 +190,15 @@ function countRegions(project) {
   return Array.isArray(project.regions) ? project.regions.length : 0;
 }
 
+function readCarrierFile(file) {
+  const abs = path.resolve(process.cwd(), file);
+  try {
+    return { text: fs.readFileSync(abs, "utf8"), file: abs };
+  } catch (error) {
+    die([`无法读取主载体 YAML 文件: ${abs}`, String(error && error.message ? error.message : error)]);
+  }
+}
+
 function cmdGen(args) {
   const { project, file, errors, warnings } = loadProject(args);
   printDiagnostics(errors, warnings);
@@ -168,7 +207,15 @@ function cmdGen(args) {
     process.exit(1);
   }
 
-  const artifacts = buildArtifacts(project);
+  let carrierYaml = "";
+  let carrierFilePath = null;
+  if (args.carrierFile) {
+    const loaded = readCarrierFile(args.carrierFile);
+    carrierYaml = loaded.text;
+    carrierFilePath = loaded.file;
+  }
+
+  const artifacts = buildArtifacts(project, carrierYaml ? { carrierYaml } : undefined);
   const outDir = path.resolve(process.cwd(), args.outDir || DEFAULT_OUT_DIR);
   fs.mkdirSync(outDir, { recursive: true });
   const mergePath = path.join(outDir, MERGE_NAME);
@@ -196,6 +243,29 @@ function cmdGen(args) {
     fs.writeFileSync(overridePath, override, "utf8");
   }
 
+  const writeNikki = args.nikki || Boolean(args.carrierFile) || Boolean(project.nikki && project.nikki.enabled);
+  let nikkiText = "";
+  let nikkiPath = null;
+  let nikkiDeployText = "";
+  let nikkiDeployPath = null;
+  if (writeNikki) {
+    const profileMode = project.nikki && project.nikki.profileMode === "mixin" ? "mixin" : "standalone";
+    if (profileMode === "mixin" && carrierYaml) {
+      stdout("[forge] warning: --carrier-file 仅用于 standalone 合体模式，当前 profileMode=mixin 已忽略");
+    }
+    const nikkiFileName = profileMode === "mixin"
+      ? NIKKI_MIXIN_NAME
+      : (path.basename(String((project.nikki && project.nikki.profileFileName) || DEFAULT_NIKKI_PROFILE_FILE).trim()) || DEFAULT_NIKKI_PROFILE_FILE);
+    nikkiText = artifacts.nikki || (profileMode === "mixin"
+      ? buildNikkiMixin(project)
+      : buildNikkiConfig(project, carrierYaml ? { carrierYaml } : {}));
+    nikkiDeployText = artifacts.nikkiDeploy || buildNikkiDeployScript(project);
+    nikkiPath = path.join(outDir, nikkiFileName);
+    nikkiDeployPath = path.join(outDir, NIKKI_DEPLOY_NAME);
+    fs.writeFileSync(nikkiPath, nikkiText, "utf8");
+    fs.writeFileSync(nikkiDeployPath, nikkiDeployText, "utf8");
+  }
+
   const meta = artifacts.meta || {};
   const groups = Array.isArray(meta.groups) ? meta.groups : [];
   const rules = args.full
@@ -210,6 +280,7 @@ function cmdGen(args) {
   stdout(`[forge] project: ${displayPath(file)}`);
   stdout(`[forge] providers: ${providers}${customNodes > 0 ? ` + p_custom (${customNodes} node${customNodes > 1 ? "s" : ""})` : ""}`);
   if (project.carrierProvider) stdout(`[forge] carrier: ${project.carrierProvider}`);
+  if (carrierFilePath) stdout(`[forge] carrier-file: ${displayPath(carrierFilePath)}`);
   stdout(`[forge] regions: ${countRegions(project)}`);
   stdout(`[forge] groups: ${groups.length}`);
   stdout(`[forge] rules: ${rules}`);
@@ -221,6 +292,10 @@ function cmdGen(args) {
   if (writeOverride && overridePath) {
     stdout(`[forge] override: ${Buffer.byteLength(override, "utf8")} bytes -> ${displayPath(overridePath)}`);
   }
+  if (writeNikki && nikkiPath && nikkiDeployPath) {
+    stdout(`[forge] nikki: ${Buffer.byteLength(nikkiText, "utf8")} bytes -> ${displayPath(nikkiPath)}`);
+    stdout(`[forge] nikki-deploy: ${Buffer.byteLength(nikkiDeployText, "utf8")} bytes -> ${displayPath(nikkiDeployPath)}`);
+  }
   stdout(`[forge] done.`);
 }
 
@@ -231,13 +306,20 @@ function cmdCheck(args) {
   const ruleSource = project.ruleSource || {};
   const sourceText = ruleSource.base === "custom" ? "custom(" + (ruleSource.custom || "") + ")" : (ruleSource.base || "fastly");
   const customRuleProviders = Array.isArray(project.customRuleProviders) ? project.customRuleProviders.length : 0;
+  let nikkiSummary = "";
+  if (project.nikki && project.nikki.enabled) {
+    const enabledMembers = (project.nikki.members || []).filter((m) => m && m.enabled);
+    const enabledDevices = enabledMembers.reduce((sum, m) => sum + (Array.isArray(m.devices) ? m.devices.length : 0), 0);
+    nikkiSummary = `, nikki: ${project.nikki.profileMode}/${project.nikki.proxyMode} (${enabledMembers.length} members, ${enabledDevices} devices)`;
+  }
   stdout(`[forge] Mihomo Forge v${VERSION} - check`);
   stdout(`[forge] project: ${displayPath(file)}`);
   stdout(
     `[forge] providers: ${countProviders(project)}, customNodes: ${countCustomNodes(project)}, regions: ${countRegions(project)}, ` +
       `rules: ${items.length} (default ${items.length - nonDefault} / custom+imported ${nonDefault}), ` +
       `customRuleProviders: ${customRuleProviders}, ruleSource: ${sourceText}` +
-      (project.carrierProvider ? `, carrier: ${project.carrierProvider}` : "")
+      (project.carrierProvider ? `, carrier: ${project.carrierProvider}` : "") +
+      nikkiSummary
   );
   printDiagnostics(errors, warnings);
   stdout(`[forge] ${errors.length} error(s), ${warnings.length} warning(s)`);
@@ -255,8 +337,8 @@ function main(argv) {
     return;
   }
   if (!args.command) die([USAGE.trimEnd(), "", "[forge] 缺少子命令。"].join("\n"));
-  if (args.command !== "gen" && (args.full || args.base !== null || args.tun || args.override)) {
-    die(["--full / --base / --tun / --override 只用于 gen 子命令。", "", USAGE.trimEnd()].join("\n"));
+  if (args.command !== "gen" && (args.full || args.base !== null || args.tun || args.override || args.nikki || args.carrierFile !== null)) {
+    die(["--full / --base / --tun / --override / --nikki / --carrier-file 只用于 gen 子命令。", "", USAGE.trimEnd()].join("\n"));
   }
   if (!args.full && (args.base !== null || args.tun)) {
     die(["--base / --tun 只能与 --full 一起使用。", "", USAGE.trimEnd()].join("\n"));

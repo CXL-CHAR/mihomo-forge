@@ -4,7 +4,7 @@
 import {
   REGION_ORDER, REGIONS, OTHER_GROUP_LABEL, ENTRY_GROUP_LABEL, INFO_GROUP_LABEL,
   DEFAULT_EXCLUDE_FILTER, INFO_FILTER, DEFAULT_INTERVAL,
-  RULE_SOURCE_BASES, RULE_SOURCE_IDS, DEFAULT_RULE_SOURCE,
+  RULE_SOURCE_BASES, RULE_SOURCE_IDS, DEFAULT_RULE_SOURCE, DEFAULT_GHPROXY_PREFIX,
   RULE_PROVIDER_EXT, BASE_RULES, MATCH_RULE, RULE_SOURCES,
   RESERVED_YAML_WORDS
 } from "./01-constants.mjs";
@@ -57,10 +57,10 @@ export function parseImportedRuleProviderBlocks(value) {
   let current = null;
   for (const line of lines) {
     if (!line.trim() || line.trim().startsWith("#")) continue;
-    const m = /^ {2}([A-Za-z0-9_]+):[ \t]*$/.exec(line);
+    const m = /^ {2}([A-Za-z0-9_.-]+):[ \t]*(?:#.*)?$/.exec(line);
     if (m) {
       if (current) blocks.push(current);
-      current = { name: m[1], behavior: "", format: "", url: "", interval: "", lines: [line] };
+      current = { name: m[1], behavior: "", format: "", url: "", interval: "", lines: [line], text: "" };
       continue;
     }
     if (current && /^ {4}/.test(line)) {
@@ -68,7 +68,7 @@ export function parseImportedRuleProviderBlocks(value) {
       const kv = /^ {4}([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
       if (kv) {
         const k = kv[1];
-        const v = kv[2].trim().replace(/^["']|["']$/g, "");
+        const v = unquoteYaml(stripInlineComment(kv[2]));
         if (k === "behavior") current.behavior = v;
         else if (k === "format") current.format = v;
         else if (k === "url") current.url = v;
@@ -82,6 +82,7 @@ export function parseImportedRuleProviderBlocks(value) {
   for (const b of blocks) {
     if (seen.has(b.name)) continue;
     seen.add(b.name);
+    b.text = b.lines.join("\n");
     out.push(b);
   }
   return out;
@@ -92,6 +93,262 @@ export function removeImportedRuleProvider(fragment, namesToRemove) {
   const drop = new Set(Array.isArray(namesToRemove) ? namesToRemove : [namesToRemove]);
   const kept = parseImportedRuleProviderBlocks(fragment).filter((b) => !drop.has(b.name));
   return kept.map((b) => b.lines.join("\n")).join("\n");
+}
+
+function replaceOrInsertBlockField(lines, key, renderedValue, insertAfterKeys) {
+  const fieldRe = new RegExp("^ {4}" + key + "\\s*:");
+  for (let i = 1; i < lines.length; i++) {
+    if (fieldRe.test(lines[i])) {
+      if (renderedValue === null) {
+        lines.splice(i, 1);
+      } else {
+        lines[i] = "    " + key + ": " + renderedValue;
+      }
+      return;
+    }
+  }
+  if (renderedValue === null) return;
+  let insertAt = lines.length;
+  if (Array.isArray(insertAfterKeys)) {
+    for (const anchor of insertAfterKeys) {
+      const anchorRe = new RegExp("^ {4}" + anchor + "\\s*:");
+      for (let i = 1; i < lines.length; i++) {
+        if (anchorRe.test(lines[i])) {
+          insertAt = i + 1;
+          break;
+        }
+      }
+      if (insertAt !== lines.length) break;
+    }
+  }
+  lines.splice(insertAt, 0, "    " + key + ": " + renderedValue);
+}
+
+// 修改 rules.ruleProviders 片段中指定名称的规则集块（支持改名、改 URL/behavior/format/interval，其余块原样保留）。
+export function updateImportedRuleProvider(fragment, targetName, patch) {
+  const raw = typeof fragment === "string" ? fragment : "";
+  const target = String(targetName == null ? "" : targetName).trim();
+  if (!raw.trim() || !target || !patch || typeof patch !== "object") return raw;
+  const blocks = parseImportedRuleProviderBlocks(raw);
+  const idx = blocks.findIndex((b) => b.name === target);
+  if (idx < 0) return raw;
+
+  const block = blocks[idx];
+  const lines = block.lines.slice();
+  let effectiveName = block.name;
+  let effectiveFormat = block.format;
+  let nameOrFormatChanged = false;
+
+  if (patch.name !== undefined) {
+    const nextName = String(patch.name == null ? "" : patch.name).trim();
+    if (
+      nextName &&
+      nextName !== block.name &&
+      /^[A-Za-z0-9_.-]+$/.test(nextName) &&
+      !blocks.some((b, i) => i !== idx && b.name === nextName)
+    ) {
+      lines[0] = "  " + nextName + ":";
+      effectiveName = nextName;
+      nameOrFormatChanged = true;
+    }
+  }
+
+  if (patch.behavior !== undefined) {
+    const nextBehavior = String(patch.behavior == null ? "" : patch.behavior).trim();
+    if (nextBehavior) {
+      replaceOrInsertBlockField(lines, "behavior", nextBehavior, ["type"]);
+    }
+  }
+
+  if (patch.format !== undefined) {
+    const nextFormat = String(patch.format == null ? "" : patch.format).trim();
+    if (nextFormat === "") {
+      replaceOrInsertBlockField(lines, "format", null);
+    } else {
+      replaceOrInsertBlockField(lines, "format", nextFormat, ["behavior", "type"]);
+    }
+    if (nextFormat !== effectiveFormat) {
+      effectiveFormat = nextFormat;
+      nameOrFormatChanged = true;
+    }
+  }
+
+  if (patch.url !== undefined) {
+    const nextUrl = String(patch.url == null ? "" : patch.url).trim();
+    if (nextUrl) {
+      replaceOrInsertBlockField(lines, "url", q(nextUrl), ["format", "behavior", "type"]);
+    }
+  }
+
+  if (patch.interval !== undefined) {
+    if (patch.interval === null || String(patch.interval).trim() === "") {
+      replaceOrInsertBlockField(lines, "interval", null);
+    } else {
+      const rawInt = String(patch.interval).trim();
+      if (/^\d+$/.test(rawInt)) {
+        const n = Number(rawInt);
+        if (Number.isFinite(n) && n > 0) {
+          replaceOrInsertBlockField(lines, "interval", String(Math.trunc(n)));
+        }
+      }
+    }
+  }
+
+  if (nameOrFormatChanged) {
+    const autoPrefix = "./ruleset/" + block.name + ".";
+    for (let i = 1; i < lines.length; i++) {
+      const pm = /^ {4}path:\s*(.*)$/.exec(lines[i]);
+      if (pm) {
+        const curPath = unquoteYaml(stripInlineComment(pm[1]));
+        if (curPath.startsWith(autoPrefix)) {
+          lines[i] = "    path: " + q(ruleProviderPath(effectiveName, effectiveFormat || "yaml"));
+        }
+        break;
+      }
+    }
+  }
+
+  blocks[idx] = Object.assign({}, block, { lines });
+  return blocks.map((b) => b.lines.join("\n")).join("\n");
+}
+
+const KNOWN_GHPROXY_HOST_RE = /^https?:\/\/(?:gh-proxy\.com|ghfast\.top|mirror\.ghproxy\.com|ghproxy\.net|ghproxy\.com|ghp\.ci)\/((?:raw\.githubusercontent\.com|github\.com|(?:fastly|cdn|gcore|testingcf)\.jsdelivr\.net)\/.+)$/i;
+const GENERIC_PROXY_WRAP_RE = /^https?:\/\/[^/\s]+(?:\/[^?\s#]*?)?\/(https?:\/\/(?:raw\.githubusercontent\.com|github\.com|(?:fastly|cdn|gcore|testingcf)\.jsdelivr\.net)\/.+)$/i;
+
+function parseGithubMirrorTarget(url) {
+  let unwrapped = url;
+  for (let depth = 0; depth < 3; depth++) {
+    const mGeneric = GENERIC_PROXY_WRAP_RE.exec(unwrapped);
+    if (mGeneric) {
+      unwrapped = mGeneric[1];
+      continue;
+    }
+    const mKnownNoScheme = KNOWN_GHPROXY_HOST_RE.exec(unwrapped);
+    if (mKnownNoScheme) {
+      unwrapped = "https://" + mKnownNoScheme[1];
+      continue;
+    }
+    break;
+  }
+
+  let base = unwrapped;
+  let suffix = "";
+  const qIdx = unwrapped.search(/[?#]/);
+  if (qIdx >= 0) {
+    base = unwrapped.slice(0, qIdx);
+    suffix = unwrapped.slice(qIdx);
+  }
+
+  let m = /^https?:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/refs\/(?:heads|tags)\/([^/]+)\/(.+)$/i.exec(base);
+  if (m) return { owner: m[1], repo: m[2], ref: m[3], filePath: m[4], suffix };
+
+  m = /^https?:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/i.exec(base);
+  if (m) return { owner: m[1], repo: m[2], ref: m[3], filePath: m[4], suffix };
+
+  m = /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/raw\/refs\/(?:heads|tags)\/([^/]+)\/(.+)$/i.exec(base);
+  if (m) return { owner: m[1], repo: m[2], ref: m[3], filePath: m[4], suffix };
+
+  m = /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/raw\/([^/]+)\/(.+)$/i.exec(base);
+  if (m) return { owner: m[1], repo: m[2], ref: m[3], filePath: m[4], suffix };
+
+  m = /^https?:\/\/(?:fastly|cdn|gcore|testingcf)\.jsdelivr\.net\/gh\/([^/]+)\/([^/@]+)(?:@([^/]+))?\/(.+)$/i.exec(base);
+  if (m) return { owner: m[1], repo: m[2], ref: m[3] || "", filePath: m[4], suffix };
+
+  return null;
+}
+
+// 一键将规则集 URL 切换到指定镜像（fastly / jsdelivr / github / ghproxy / custom）。
+// 非 GitHub / 非 jsDelivr URL 原样返回 { url, changed: false, supported: false }。
+export function rewriteRuleProviderMirrorUrl(url, mirrorId, customPrefix = "") {
+  const original = String(url == null ? "" : url).trim();
+  if (!original) return { url: original, changed: false, supported: false };
+  const parsed = parseGithubMirrorTarget(original);
+  if (!parsed) return { url: original, changed: false, supported: false };
+
+  const { owner, repo, ref, filePath, suffix } = parsed;
+  const rawRef = ref || "HEAD";
+  const jsdRef = ref ? "@" + ref : "";
+  const rawGithubUrl = "https://raw.githubusercontent.com/" + owner + "/" + repo + "/" + rawRef + "/" + filePath + suffix;
+  const id = String(mirrorId == null ? "" : mirrorId).trim().toLowerCase();
+
+  let nextUrl = original;
+  if (id === "fastly") {
+    nextUrl = "https://fastly.jsdelivr.net/gh/" + owner + "/" + repo + jsdRef + "/" + filePath + suffix;
+  } else if (id === "jsdelivr") {
+    nextUrl = "https://cdn.jsdelivr.net/gh/" + owner + "/" + repo + jsdRef + "/" + filePath + suffix;
+  } else if (id === "github") {
+    nextUrl = rawGithubUrl;
+  } else if (id === "ghproxy") {
+    let prefix = String(customPrefix == null ? "" : customPrefix).trim();
+    if (!prefix) prefix = DEFAULT_GHPROXY_PREFIX;
+    if (!/^https?:\/\/\S+$/i.test(prefix)) {
+      return { url: original, changed: false, supported: true };
+    }
+    if (!prefix.endsWith("/")) prefix += "/";
+    nextUrl = prefix + rawGithubUrl;
+  } else if (id === "custom") {
+    const rawPrefix = String(customPrefix == null ? "" : customPrefix).trim();
+    if (!rawPrefix || !/^https?:\/\/\S+$/i.test(rawPrefix)) {
+      return { url: original, changed: false, supported: true };
+    }
+    if (rawPrefix.includes("{url}")) {
+      nextUrl = rawPrefix.replace(/\{url\}/g, rawGithubUrl);
+    } else if (rawPrefix.includes("{owner}") || rawPrefix.includes("{repo}") || rawPrefix.includes("{path}")) {
+      nextUrl = rawPrefix
+        .replace(/\{owner\}/g, owner)
+        .replace(/\{repo\}/g, repo)
+        .replace(/\{ref\}/g, rawRef)
+        .replace(/\{path\}/g, filePath) + suffix;
+    } else {
+      const prefix = rawPrefix.endsWith("/") ? rawPrefix : rawPrefix + "/";
+      const lowerPrefix = prefix.toLowerCase();
+      const repoAtRef = (owner + "/" + repo + (ref ? "@" + ref : "") + "/").toLowerCase();
+      const repoSlashRef = (owner + "/" + repo + "/" + rawRef + "/").toLowerCase();
+      if (lowerPrefix.endsWith("/gh/")) {
+        nextUrl = prefix + owner + "/" + repo + jsdRef + "/" + filePath + suffix;
+      } else if (lowerPrefix.endsWith("raw.githubusercontent.com/")) {
+        nextUrl = prefix + owner + "/" + repo + "/" + rawRef + "/" + filePath + suffix;
+      } else if (lowerPrefix.endsWith("/" + repoAtRef) || lowerPrefix.endsWith("/" + repoSlashRef)) {
+        nextUrl = prefix + filePath + suffix;
+      } else {
+        nextUrl = prefix + rawGithubUrl;
+      }
+    }
+  } else {
+    return { url: original, changed: false, supported: true };
+  }
+
+  return { url: nextUrl, changed: nextUrl !== original, supported: true };
+}
+
+// 批量切换导入规则集 YAML 片段中所有支持镜像的规则集 URL。
+export function rewriteImportedRuleProvidersMirror(fragment, mirrorId, customPrefix = "") {
+  const raw = typeof fragment === "string" ? fragment : "";
+  if (!raw.trim()) return { text: raw, changedCount: 0, matchedCount: 0 };
+  const blocks = parseImportedRuleProviderBlocks(raw);
+  if (blocks.length === 0) return { text: raw, changedCount: 0, matchedCount: 0 };
+
+  let changedCount = 0;
+  let matchedCount = 0;
+  const nextBlocks = blocks.map((block) => {
+    if (!block.url) return block;
+    const res = rewriteRuleProviderMirrorUrl(block.url, mirrorId, customPrefix);
+    if (res.supported) matchedCount++;
+    if (!res.changed) return block;
+    changedCount++;
+    const lines = block.lines.slice();
+    replaceOrInsertBlockField(lines, "url", q(res.url), ["format", "behavior", "type"]);
+    return Object.assign({}, block, { lines });
+  });
+
+  if (changedCount === 0) {
+    return { text: raw, changedCount: 0, matchedCount };
+  }
+  return {
+    text: nextBlocks.map((b) => b.lines.join("\n")).join("\n"),
+    changedCount,
+    matchedCount
+  };
 }
 
 export function ruleItem(raw, source, modified, disabled) {
@@ -400,34 +657,78 @@ export function stripInlineComment(line) {
   return line;
 }
 
+const YAML_DOUBLE_QUOTED_ESCAPES = {
+  "0": "\0",
+  "a": "\u0007",
+  "b": "\b",
+  "t": "\t",
+  "\t": "\t",
+  "n": "\n",
+  "v": "\v",
+  "f": "\f",
+  "r": "\r",
+  "e": "\u001b",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  "N": "\u0085",
+  "_": "\u00a0",
+  "L": "\u2028",
+  "P": "\u2029"
+};
+
 function unescapeDoubleQuoted(inner) {
   let out = "";
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
     if (ch === "\\" && i + 1 < inner.length) {
       const next = inner[i + 1];
-      if (next === "n") {
-        out += "\n";
-        i++;
-        continue;
-      }
-      if (next === "t") {
-        out += "\t";
-        i++;
-        continue;
-      }
-      if (next === "r") {
-        out += "\r";
-        i++;
-        continue;
-      }
-      if (next === '"') {
-        out += '"';
-        i++;
-        continue;
-      }
-      if (next === "\\") {
-        out += "\\";
+      if (next === "U") {
+        const hex = inner.slice(i + 2, i + 10);
+        if (/^[0-9A-Fa-f]{8}$/.test(hex)) {
+          const cp = parseInt(hex, 16);
+          if (cp >= 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+            out += String.fromCodePoint(cp);
+            i += 9;
+            continue;
+          }
+        }
+      } else if (next === "u") {
+        const hex = inner.slice(i + 2, i + 6);
+        if (/^[0-9A-Fa-f]{4}$/.test(hex)) {
+          const code = parseInt(hex, 16);
+          if (
+            code >= 0xd800 &&
+            code <= 0xdbff &&
+            i + 11 < inner.length &&
+            inner[i + 6] === "\\" &&
+            inner[i + 7] === "u"
+          ) {
+            const lowHex = inner.slice(i + 8, i + 12);
+            if (/^[0-9A-Fa-f]{4}$/.test(lowHex)) {
+              const low = parseInt(lowHex, 16);
+              if (low >= 0xdc00 && low <= 0xdfff) {
+                const cp = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                out += String.fromCodePoint(cp);
+                i += 11;
+                continue;
+              }
+            }
+          }
+          out += String.fromCharCode(code);
+          i += 5;
+          continue;
+        }
+      } else if (next === "x") {
+        const hex = inner.slice(i + 2, i + 4);
+        if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 3;
+          continue;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(YAML_DOUBLE_QUOTED_ESCAPES, next)) {
+        out += YAML_DOUBLE_QUOTED_ESCAPES[next];
         i++;
         continue;
       }
@@ -438,6 +739,22 @@ function unescapeDoubleQuoted(inner) {
     out += ch;
   }
   return out;
+}
+
+const LEGACY_UNICODE_ESCAPE_RE = /(?:\\)?U(00(?:0[0-9A-Fa-f]{5}|10[0-9A-Fa-f]{4}))/g;
+
+// 解码残留的 YAML \UXXXXXXXX 或历史缓存损坏的 U0001F1EDU0001F1F0 序列为真实 Unicode 字符。
+export function decodeLegacyUnicodeEscapes(text) {
+  if (text == null) return "";
+  const s = String(text);
+  if (!s || s.indexOf("U") < 0) return s;
+  return s.replace(LEGACY_UNICODE_ESCAPE_RE, (full, hex) => {
+    const cp = parseInt(hex, 16);
+    if (cp < 0x00a0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      return full;
+    }
+    return String.fromCodePoint(cp);
+  });
 }
 
 export function unquoteYaml(value) {

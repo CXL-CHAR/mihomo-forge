@@ -16,11 +16,11 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
 
     <!-- 产品版本：窗口标题、%LOCALAPPDATA%\MihomoForge\app-<version> 目录名都取这里 -->
-    <Version>1.1.0</Version>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.0.0</FileVersion>
-    <InformationalVersion>1.1.0</InformationalVersion>
-    <!-- 不要自动追加 +<git commit>，版本号保持 1.1.0 -->
+    <Version>1.3.1</Version>
+    <AssemblyVersion>1.3.1.0</AssemblyVersion>
+    <FileVersion>1.3.1.0</FileVersion>
+    <InformationalVersion>1.3.1</InformationalVersion>
+    <!-- 不要自动追加 +<git commit>，版本号保持 1.3.1 -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Mihomo Forge</Product>
 
@@ -40,16 +40,17 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- 内嵌单文件 HTML；发布前需先运行 npm run build 生成 ..\dist\mihomo-forge.html -->
-    <EmbeddedResource Include="..\dist\mihomo-forge.html" Link="Assets\index.html" LogicalName="MihomoForge.Desktop.Assets.index.html" />
+    <!-- Desktop WebView2 内嵌前端资源；发布前需先运行 npm run build 生成 ..\dist\index.html -->
+    <EmbeddedResource Include="..\dist\index.html" Link="Assets\index.html" LogicalName="MihomoForge.Desktop.Assets.index.html" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
   </ItemGroup>
 
   <Target Name="EnsureWebBundleExists" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\dist\mihomo-forge.html')" Text="缺少 ..\dist\mihomo-forge.html：请先在仓库根目录运行 npm run build 生成 HTML。" />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\dist\index.html')" Text="缺少 ..\dist\index.html：请先在仓库根目录运行 npm run build 生成 Desktop WebView2 内嵌前端资源。" />
   </Target>
 
   <!--

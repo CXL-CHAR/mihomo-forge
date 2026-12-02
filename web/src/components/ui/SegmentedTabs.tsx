@@ -1,6 +1,6 @@
 import React from "react";
-import { motion } from "motion/react";
-import { SPRING_NAV } from "../../theme/motion";
+import { motion, useReducedMotion } from "motion/react";
+import { SPRING_PILL } from "../../theme/motion";
 import { cn } from "./utils";
 
 export interface SegmentedTabItem<T extends string> {
@@ -24,11 +24,13 @@ export function SegmentedTabs<T extends string>({
   items,
   className
 }: SegmentedTabsProps<T>) {
+  const prefersReduced = useReducedMotion();
+
   return (
     <div
       role="tablist"
       className={cn(
-        "inline-flex items-center gap-1 rounded-full bg-surface-container p-1 border border-outline-variant/40",
+        "inline-flex items-center gap-0.5 rounded-[11px] bg-[var(--mf-pill-subtle)] p-[3px]",
         className
       )}
     >
@@ -42,15 +44,17 @@ export function SegmentedTabs<T extends string>({
             aria-selected={active}
             onClick={() => onChange(item.value)}
             className={cn(
-              "relative inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium cursor-pointer select-none transition-colors",
-              active ? "text-on-primary-container" : "text-on-surface-variant hover:text-on-surface"
+              "relative inline-flex h-7 items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-medium cursor-pointer select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mf-focus-ring)]",
+              active
+                ? "text-on-surface font-semibold"
+                : "text-on-surface-variant hover:text-on-surface"
             )}
           >
             {active && (
               <motion.span
                 layoutId={layoutId}
-                transition={SPRING_NAV}
-                className="absolute inset-0 rounded-full bg-primary-container shadow-xs"
+                transition={prefersReduced ? { duration: 0.01 } : SPRING_PILL}
+                className="glass-white-chip absolute inset-0 rounded-[8px]"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5">
@@ -58,10 +62,8 @@ export function SegmentedTabs<T extends string>({
               {item.badge != null && (
                 <span
                   className={cn(
-                    "inline-flex items-center justify-center rounded-full px-1.5 py-0.2 text-[11px]",
-                    active
-                      ? "bg-primary/15 text-on-primary-container"
-                      : "bg-surface-highest text-on-surface-variant"
+                    "font-mono text-[11px] tabular-nums",
+                    active ? "text-on-surface-variant" : "text-[var(--mf-ink-muted)]"
                   )}
                 >
                   {item.badge}

@@ -2,7 +2,7 @@ import React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { motion } from "motion/react";
 import { X } from "lucide-react";
-import { SPRING_DRAWER } from "../../theme/motion";
+import { DRAWER_VARIANTS, SPRING_DRAWER } from "../../theme/motion";
 import { cn } from "./utils";
 
 export interface SheetProps {
@@ -33,21 +33,24 @@ export const Sheet: React.FC<SheetProps> = ({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]" />
+        <DialogPrimitive.Overlay
+          className="fixed inset-0 z-40 backdrop-blur-[4px]"
+          style={{ backgroundColor: "var(--mf-glass-backdrop)" }}
+        />
         <DialogPrimitive.Content asChild>
           <motion.aside
-            initial={{ x: "100%", opacity: 0.7 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: "100%", opacity: 0.6 }}
+            initial={DRAWER_VARIANTS.initial}
+            animate={DRAWER_VARIANTS.animate}
+            exit={DRAWER_VARIANTS.exit}
             transition={SPRING_DRAWER}
             className={cn(
-              "fixed inset-y-3 right-3 z-50 flex w-[calc(100vw-1.5rem)] flex-col rounded-3xl border border-outline-variant/60 bg-surface-lowest text-on-surface shadow-2xl focus:outline-none",
+              "glass-drawer-shell fixed inset-y-3 right-3 z-50 flex w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-[18px] text-on-surface focus:outline-none",
               WIDTH_MAP[width]
             )}
           >
-            <div className="flex items-start justify-between gap-4 border-b border-outline-variant/40 px-6 py-4">
+            <div className="flex items-start justify-between gap-4 border-b border-[var(--mf-divider)] px-5 py-4">
               <div className="min-w-0">
-                <DialogPrimitive.Title className="text-base font-semibold text-on-surface">
+                <DialogPrimitive.Title className="text-[15px] font-semibold tracking-tight text-on-surface">
                   {title}
                 </DialogPrimitive.Title>
                 {subtitle && (
@@ -60,15 +63,15 @@ export const Sheet: React.FC<SheetProps> = ({
                 <button
                   type="button"
                   aria-label="关闭抽屉"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-high cursor-pointer"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-on-surface-variant hover:bg-[var(--mf-nav-hover-bg)] hover:text-on-surface transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mf-focus-ring)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </DialogPrimitive.Close>
             </div>
-            <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
+            <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
             {footer && (
-              <div className="flex items-center justify-end gap-2.5 border-t border-outline-variant/40 bg-surface-low/60 px-6 py-3.5 rounded-b-3xl">
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--mf-divider)] px-5 py-3">
                 {footer}
               </div>
             )}

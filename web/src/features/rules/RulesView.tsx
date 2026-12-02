@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -12,6 +13,7 @@ import {
   FileInput,
   FlaskConical,
   GripVertical,
+  Layers,
   LayoutTemplate,
   ListPlus,
   Lock,
@@ -20,19 +22,25 @@ import {
   RotateCcw,
   Search,
   Sparkles,
-  Trash2
+  Trash2,
+  Zap
 } from "lucide-react";
-import { defaultRuleItems } from "@engine";
+import {
+  BUILTIN_RULE_PROVIDER_IDS,
+  defaultRuleItems,
+  parseImportedRuleProviderBlocks
+} from "@engine";
 import { useForge } from "../../store/useForgeStore";
 import { collectRuleTargets } from "../../store/formatters";
 import type { UiRuleItem } from "../../store/types";
-import { Card } from "../../components/ui/Card";
+import { BentoCard, KpiGlassCard } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
 import { Input } from "../../components/ui/Input";
 import { Switch } from "../../components/ui/Switch";
 import { Select } from "../../components/ui/Select";
 import { cn } from "../../components/ui/utils";
+import { BENTO_CONTAINER, BENTO_ITEM } from "../../theme/motion";
 import {
   allRuleProviderNames,
   analyzeRuleItems,
@@ -65,10 +73,13 @@ function buildPageTokens(current: number, total: number): Array<number | "left-g
 }
 
 export const RulesView: React.FC = () => {
-  const { ui, updateUi, pushToast } = useForge();
+  const { ui, updateUi, pushToast, reducedMotion: storeReducedMotion } = useForge();
+  const osReducedMotion = useReducedMotion();
+  const prefersReduced = Boolean(storeReducedMotion || osReducedMotion);
   const [search, setSearch] = useState("");
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [typeFilter, setTypeFilter] = useState<string>("ALL");
   const [targetFilter, setTargetFilter] = useState<string>("ALL");
   const [pageSize, setPageSize] = useState<number>(50);
   const [page, setPage] = useState<number>(1);
@@ -97,9 +108,52 @@ export const RulesView: React.FC = () => {
 
   const legalTargets = useMemo(() => collectRuleTargets(ui), [ui]);
   const providerNames = useMemo(() => allRuleProviderNames(ui), [ui]);
+  const importedProviderBlocks = useMemo(
+    () => parseImportedRuleProviderBlocks(ui.ruleProviders),
+    [ui.ruleProviders]
+  );
+  const builtinActiveCount = useMemo(
+    () => BUILTIN_RULE_PROVIDER_IDS.filter((id) => ui.builtinRuleProviders[id] !== false).length,
+    [ui.builtinRuleProviders]
+  );
+  const ruleSourceBase = ui.ruleSource?.base || "fastly";
+  const directGithubCount = useMemo(() => {
+    const isDirectGithub = (url?: string) =>
+      /^https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\//i.test((url || "").trim());
+    let count = 0;
+    if (ruleSourceBase === "github" && builtinActiveCount > 0) {
+      count += builtinActiveCount;
+    }
+    for (const rp of ui.customRuleProviders) {
+      if (isDirectGithub(rp.url)) count++;
+    }
+    for (const b of importedProviderBlocks) {
+      if (isDirectGithub(b.url)) count++;
+    }
+    return count;
+  }, [builtinActiveCount, importedProviderBlocks, ruleSourceBase, ui.customRuleProviders]);
+
+  const builtinSourceMeta = useMemo(() => {
+    if (ruleSourceBase === "jsdelivr") {
+      return { label: "jsDelivr CDN", tip: `内置 ${builtinActiveCount} 项走 jsDelivr 主站镜像` };
+    }
+    if (ruleSourceBase === "github") {
+      return { label: "GitHub 直连", tip: `内置 ${builtinActiveCount} 项直连 GitHub，点击一键切换镜像` };
+    }
+    if (ruleSourceBase === "custom") {
+      return { label: "自定义镜像", tip: `内置 ${builtinActiveCount} 项走自定义镜像源` };
+    }
+    return { label: "Fastly CDN", tip: `内置 ${builtinActiveCount} 项走 MetaCubeX Fastly 镜像` };
+  }, [builtinActiveCount, ruleSourceBase]);
+
   const analyzed = useMemo(
     () => analyzeRuleItems(ui.ruleItems, legalTargets, providerNames),
     [legalTargets, providerNames, ui.ruleItems]
+  );
+
+  const enabledCount = useMemo(
+    () => ui.ruleItems.filter((it) => !it.disabled).length,
+    [ui.ruleItems]
   );
 
   const issueCount = useMemo(
@@ -139,6 +193,21 @@ export const RulesView: React.FC = () => {
     return out;
   }, [analyzed]);
 
+  const ruleTypeOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const r of analyzed) {
+      if (r.type && !seen.has(r.type)) {
+        seen.add(r.type);
+        out.push(r.type);
+      }
+    }
+    return out;
+  }, [analyzed]);
+
+  const activeTypeFilter =
+    typeFilter !== "ALL" && ruleTypeOptions.includes(typeFilter) ? typeFilter : "ALL";
+
   const activeTargetFilter =
     targetFilter !== "ALL" && targetOptions.includes(targetFilter) ? targetFilter : "ALL";
 
@@ -154,12 +223,13 @@ export const RulesView: React.FC = () => {
     return analyzed.filter((r) => {
       if (onlyIssues && !r.error && !r.conflict) return false;
       if (sourceFilter !== "all" && r.item.source !== sourceFilter) return false;
+      if (activeTypeFilter !== "ALL" && r.type !== activeTypeFilter) return false;
       if (activeTargetFilter !== "ALL" && r.target !== activeTargetFilter) return false;
       if (lineMatch) return r.index + 1 === Number(lineMatch[1]);
       if (q && !r.item.raw.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [activeTargetFilter, analyzed, onlyIssues, search, sourceFilter]);
+  }, [activeTargetFilter, activeTypeFilter, analyzed, onlyIssues, search, sourceFilter]);
 
   const totalPages = Math.max(1, Math.ceil(visibleRows.length / pageSize));
   const safePage = Math.min(Math.max(1, page), totalPages);
@@ -379,6 +449,7 @@ export const RulesView: React.FC = () => {
     setSearch("");
     setOnlyIssues(false);
     setSourceFilter("all");
+    setTypeFilter("ALL");
     setTargetFilter("ALL");
     setPage(1);
   };
@@ -464,14 +535,16 @@ export const RulesView: React.FC = () => {
           setDragFromUid(null);
         }}
         className={cn(
-          "flex min-h-[44px] items-center justify-between gap-2.5 rounded-xl px-3 py-1.5 border transition-colors",
-          isTesterHit || isHighlighted
-            ? "bg-primary-container/60 border-primary ring-1 ring-primary/40"
-            : r.error
-              ? "bg-error-container/35 border-error/40"
-              : checked
-                ? "bg-secondary-container/40 border-secondary/40"
-                : "bg-surface-low/65 border-transparent hover:bg-surface-container/75",
+          "flex min-h-[38px] items-center justify-between gap-2.5 px-3.5 py-1.5 transition-colors duration-150",
+          isTesterHit
+            ? "bg-success-container/45 border-l-2 border-l-success"
+            : isHighlighted
+              ? "bg-[var(--mf-nav-active-bg)]"
+              : r.error
+                ? "bg-error-container/30"
+                : checked
+                  ? "bg-[var(--mf-nav-hover-bg)]"
+                  : "hover:bg-[var(--mf-nav-hover-bg)]",
           r.item.disabled && "opacity-50"
         )}
       >
@@ -492,24 +565,18 @@ export const RulesView: React.FC = () => {
                 }
                 className="h-3.5 w-3.5 rounded accent-primary cursor-pointer shrink-0"
               />
-              <GripVertical className="h-3.5 w-3.5 text-on-surface-variant/55 cursor-grab shrink-0" />
+              <GripVertical className="h-3.5 w-3.5 text-[var(--mf-ink-muted)]/70 cursor-grab shrink-0" />
             </>
           ) : (
-            <Lock className="h-3.5 w-3.5 text-primary shrink-0 ml-0.5" />
+            <Lock className="h-3.5 w-3.5 text-[var(--mf-ink-muted)] shrink-0 ml-0.5" />
           )}
 
-          <span className="w-7 text-[11px] font-mono text-on-surface-variant text-right shrink-0">
+          <span className="w-7 text-[11px] font-mono text-[var(--mf-ink-muted)] tabular-nums text-right shrink-0">
             {r.index + 1}
           </span>
 
           <Badge
-            variant={
-              r.item.source === "imported"
-                ? "tertiary"
-                : r.item.source === "custom"
-                  ? "primary"
-                  : "default"
-            }
+            variant={r.item.source === "custom" ? "primary" : "outline"}
             className="shrink-0"
           >
             {r.item.source === "imported"
@@ -521,17 +588,32 @@ export const RulesView: React.FC = () => {
                   : "默认"}
           </Badge>
 
-          <span className="font-mono text-xs font-semibold text-on-surface shrink-0">
+          <Badge
+            variant="default"
+            className="font-mono text-on-surface bg-[var(--mf-pill-subtle)] shrink-0"
+          >
             {r.type || "RAW"}
-          </span>
+          </Badge>
           {r.content && (
             <span className="truncate font-mono text-xs text-on-surface-variant">
               {r.content}
             </span>
           )}
-          {r.noResolve && <Badge variant="outline">no-resolve</Badge>}
+          {r.noResolve && (
+            <Badge variant="outline" className="font-mono shrink-0">
+              no-resolve
+            </Badge>
+          )}
           {r.target && (
-            <Badge variant="secondary" className="shrink-0">
+            <Badge
+              variant="default"
+              className={cn(
+                "shrink-0",
+                r.error.startsWith("目标分组不存在")
+                  ? "text-error bg-error-container/60 border border-error/20"
+                  : "text-on-surface-variant"
+              )}
+            >
               → {r.target}
             </Badge>
           )}
@@ -604,24 +686,26 @@ export const RulesView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 pb-16">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold text-on-surface flex items-center gap-2">
-            分流规则工作台
-            <Badge variant="primary">{ui.ruleItems.length} 条</Badge>
-            {issueCount > 0 && <Badge variant="warning">{issueCount} 异常</Badge>}
-          </h1>
-          <p className="mt-0.5 text-xs text-on-surface-variant">
-            自上而下按顺序匹配；支持分页浏览、按来源/目标筛选、页码与 #行号快速跳转、拖拽调序、Clash 订阅规则导入及本地测试定位。
-          </p>
+    <div className={cn("space-y-3", selectedRows.length > 0 ? "pb-16" : "pb-2")}>
+      <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
+        <div className="min-w-0 flex items-center gap-2">
+          <h2 className="text-[16px] font-semibold tracking-tight text-on-surface flex items-center gap-2 whitespace-nowrap">
+            <span>分流规则工作台</span>
+            <Badge variant="default" className="font-mono tabular-nums">
+              {ui.ruleItems.length} 条
+            </Badge>
+            {issueCount > 0 && (
+              <Badge variant="warning" className="tabular-nums">
+                {issueCount} 异常
+              </Badge>
+            )}
+          </h2>
+          <span className="hidden xl:inline text-xs text-[var(--mf-ink-muted)] truncate">
+            · 自上而下按顺序匹配，支持分页跳转、拖拽调序与本地测试
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="tonal" size="sm" onClick={() => setProvidersOpen(true)}>
-            <Database className="h-3.5 w-3.5" />
-            规则集 ({providerNames.length})
-          </Button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button
             variant="outlined"
             size="sm"
@@ -633,17 +717,21 @@ export const RulesView: React.FC = () => {
             <ListPlus className="h-3.5 w-3.5" />
             批量导入规则集
           </Button>
-          <Button variant="outlined" size="sm" onClick={() => setTemplatesOpen(true)}>
-            <LayoutTemplate className="h-3.5 w-3.5" />
-            分流模板
-          </Button>
-          <Button variant="outlined" size="sm" onClick={() => setImportOpen(true)}>
-            <FileInput className="h-3.5 w-3.5" />
-            导入订阅规则
-          </Button>
           <Button variant="outlined" size="sm" onClick={() => setAdvancedOpen(true)}>
             <Code2 className="h-3.5 w-3.5" />
             高级纯文本
+          </Button>
+          <Button
+            variant="text"
+            size="sm"
+            onClick={() => {
+              setRuleItems(defaultRuleItems().map((x) => ({ ...x })));
+              setPage(1);
+              pushToast({ level: "info", title: "已恢复默认 7 条基础规则" });
+            }}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            恢复默认
           </Button>
           <Button
             variant="filled"
@@ -662,11 +750,83 @@ export const RulesView: React.FC = () => {
         </div>
       </div>
 
-      {/* 过滤与工具条 */}
-      <Card tone="low" className="p-3.5 space-y-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* 顶部紧凑 KPI Bento 摘要行 */}
+      <motion.div
+        variants={BENTO_CONTAINER}
+        initial={prefersReduced ? false : "hidden"}
+        animate="show"
+        className="grid grid-cols-1 md:grid-cols-3 gap-3.5"
+      >
+        <motion.div variants={BENTO_ITEM}>
+          <KpiGlassCard
+            title="规则总数"
+            value={ui.ruleItems.length}
+            pill={issueCount > 0 ? `${issueCount} 异常` : `${enabledCount} 启用`}
+            pillTone={issueCount > 0 ? "warning" : "success"}
+            tipTone={issueCount > 0 ? "danger" : "primary"}
+            tip={
+              issueCount > 0
+                ? `重复 ${duplicateCount} · 遮蔽 ${shadowedCount} · 点击仅看异常`
+                : `默认 ${sourceCounts.default} · 自定义 ${sourceCounts.custom} · 导入 ${sourceCounts.imported}`
+            }
+            icon={<Layers className="h-4 w-4" />}
+            onClick={() => {
+              if (issueCount > 0) {
+                setOnlyIssues((v) => !v);
+                setPage(1);
+              } else {
+                clearFilters();
+              }
+            }}
+          />
+        </motion.div>
+
+        <motion.div variants={BENTO_ITEM}>
+          <KpiGlassCard
+            title="活跃规则集"
+            value={providerNames.length}
+            pill={`内置 ${builtinActiveCount}/${BUILTIN_RULE_PROVIDER_IDS.length} · 自定义 ${ui.customRuleProviders.length}`}
+            pillTone={providerNames.length > 0 ? "primary" : "neutral"}
+            tipTone="primary"
+            tip={
+              importedProviderBlocks.length > 0
+                ? `含 ${importedProviderBlocks.length} 个订阅导入规则集 · 点击管理`
+                : "点击管理内置 .mrs 与自定义规则集"
+            }
+            icon={<Database className="h-4 w-4" />}
+            onClick={() => setProvidersOpen(true)}
+          />
+        </motion.div>
+
+        <motion.div variants={BENTO_ITEM}>
+          <KpiGlassCard
+            title="规则源 CDN 加速"
+            value={
+              directGithubCount === 0
+                ? builtinSourceMeta.label
+                : ruleSourceBase === "github"
+                  ? "GitHub 直连"
+                  : "混合源站"
+            }
+            pill={directGithubCount === 0 ? "全速加速" : `${directGithubCount} 直连 GitHub`}
+            pillTone={directGithubCount === 0 ? "success" : "warning"}
+            tipTone={directGithubCount === 0 ? "primary" : "danger"}
+            tip={
+              directGithubCount === 0
+                ? builtinSourceMeta.tip
+                : "部分规则集直连 GitHub，点击核查或一键更换镜像"
+            }
+            icon={<Zap className="h-4 w-4" />}
+            onClick={() => setProvidersOpen(true)}
+          />
+        </motion.div>
+      </motion.div>
+
+      {/* 单层轻液态玻璃筛选工具栏 */}
+      <div className="glass-card rounded-[18px] px-3.5 py-2.5 space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="relative flex-1 min-w-52">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--mf-ink-muted)]" />
             <Input
               value={search}
               onChange={(e) => {
@@ -674,9 +834,30 @@ export const RulesView: React.FC = () => {
                 setPage(1);
               }}
               placeholder="搜索规则类型 / 域名 / 目标组 / #行号…"
-              className="pl-9"
+              className="h-8 pl-8.5 text-xs"
             />
           </div>
+
+          <Button variant="tonal" size="sm" onClick={() => setProvidersOpen(true)}>
+            <Database className="h-3.5 w-3.5" />
+            规则集 ({providerNames.length})
+          </Button>
+          <Button variant="outlined" size="sm" onClick={() => setTemplatesOpen(true)}>
+            <LayoutTemplate className="h-3.5 w-3.5" />
+            分流模板
+          </Button>
+          <Button variant="outlined" size="sm" onClick={() => setImportOpen(true)}>
+            <FileInput className="h-3.5 w-3.5" />
+            导入订阅规则
+          </Button>
+          <Button
+            variant={showTester ? "filled" : "tonal"}
+            size="sm"
+            onClick={() => setShowTester((v) => !v)}
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            规则测试器
+          </Button>
 
           <Button
             variant={onlyIssues ? "filled" : "outlined"}
@@ -712,33 +893,11 @@ export const RulesView: React.FC = () => {
               清理无效 ({invalidCount})
             </Button>
           )}
-
-          <Button
-            variant={showTester ? "tonal" : "outlined"}
-            size="sm"
-            onClick={() => setShowTester((v) => !v)}
-          >
-            <FlaskConical className="h-3.5 w-3.5" />
-            规则测试器
-          </Button>
-
-          <Button
-            variant="text"
-            size="sm"
-            onClick={() => {
-              setRuleItems(defaultRuleItems().map((x) => ({ ...x })));
-              setPage(1);
-              pushToast({ level: "info", title: "已恢复默认 7 条基础规则" });
-            }}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            恢复默认
-          </Button>
         </div>
 
-        {/* 来源与目标快捷筛选 */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
-          <div className="flex flex-wrap items-center gap-1.5">
+        {/* 来源、类型与目标快捷筛选 */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex flex-wrap items-center gap-0.5 rounded-[10px] bg-[var(--mf-pill-subtle)] p-[3px]">
             {(
               [
                 ["all", "全部", sourceCounts.all],
@@ -755,10 +914,10 @@ export const RulesView: React.FC = () => {
                   setPage(1);
                 }}
                 className={cn(
-                  "rounded-full px-2.5 py-1 text-xs cursor-pointer transition-colors",
+                  "rounded-[7px] px-2.5 py-1 text-xs cursor-pointer transition-colors",
                   sourceFilter === key
-                    ? "bg-primary text-on-primary font-medium"
-                    : "bg-surface-container text-on-surface-variant hover:text-on-surface"
+                    ? "glass-white-chip text-on-surface font-semibold"
+                    : "text-on-surface-variant hover:text-on-surface"
                 )}
               >
                 {label} ({count})
@@ -766,50 +925,82 @@ export const RulesView: React.FC = () => {
             ))}
           </div>
 
-          <div className="w-44">
-            <Select
-              aria-label="按目标筛选规则"
-              value={activeTargetFilter}
-              onValueChange={(v) => {
-                setTargetFilter(v);
-                setPage(1);
-              }}
-              options={[
-                { value: "ALL", label: "全部目标" },
-                ...targetOptions.map((t) => ({ value: t, label: t }))
-              ]}
-              className="h-8 text-xs"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="w-36">
+              <Select
+                aria-label="按类型筛选规则"
+                value={activeTypeFilter}
+                onValueChange={(v) => {
+                  setTypeFilter(v);
+                  setPage(1);
+                }}
+                options={[
+                  { value: "ALL", label: "全部类型" },
+                  ...ruleTypeOptions.map((t) => ({ value: t, label: t }))
+                ]}
+                className="h-8 min-h-8 text-xs"
+              />
+            </div>
+            <div className="w-44">
+              <Select
+                aria-label="按目标筛选规则"
+                value={activeTargetFilter}
+                onValueChange={(v) => {
+                  setTargetFilter(v);
+                  setPage(1);
+                }}
+                options={[
+                  { value: "ALL", label: "全部目标" },
+                  ...targetOptions.map((t) => ({ value: t, label: t }))
+                ]}
+                className="h-8 min-h-8 text-xs"
+              />
+            </div>
           </div>
         </div>
+      </div>
 
-        {showTester && (
-          <div className="flex flex-wrap items-center gap-2.5 rounded-xl bg-surface-lowest px-3.5 py-2.5 border border-outline-variant/45">
+      {/* 规则测试器 Bento 卡片 */}
+      {showTester && (
+        <BentoCard className="overflow-hidden" innerClassName="p-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-on-surface shrink-0">
+              <FlaskConical className="h-3.5 w-3.5 text-on-surface-variant" />
+              <span>本地匹配测试</span>
+            </div>
             <Input
               mono
               value={testerQuery}
               onChange={(e) => setTesterQuery(e.target.value)}
               placeholder="输入测试域名或 IPv4（如 api.openai.com 或 192.168.1.5）…"
-              className="flex-1 min-w-56"
+              className="h-8 flex-1 min-w-56 text-xs"
             />
-            {testerQuery.trim() && testerResult.row && (
-              <div className="flex items-center gap-2 text-xs">
+          </div>
+          {testerQuery.trim() && testerResult.row && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-success/25 bg-success-container/45 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="live-dot h-2 w-2 rounded-full bg-success shrink-0" />
                 <Badge variant="success">
                   第 {testerResult.row.index + 1} 行命中 → {testerResult.row.target}
                 </Badge>
-                <span className="text-on-surface-variant">{testerResult.reason}</span>
-                <Button variant="tonal" size="sm" onClick={locateTesterHit}>
-                  定位此行
-                </Button>
+                <span className="text-on-surface font-medium">{testerResult.reason}</span>
               </div>
-            )}
-          </div>
-        )}
-      </Card>
+              <Button variant="tonal" size="sm" onClick={locateTesterHit}>
+                定位此行
+              </Button>
+            </div>
+          )}
+          {testerQuery.trim() && !testerResult.row && (
+            <div className="rounded-[10px] border border-warning/25 bg-warning-container/45 px-3 py-2 text-xs text-on-warning-container">
+              未命中任何规则（请检查是否缺少 MATCH 兜底或规则格式）
+            </div>
+          )}
+        </BentoCard>
+      )}
 
-      {/* 分页有序规则列表 */}
-      <Card tone="lowest" className="overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant/40 bg-surface-low px-4 py-2 text-xs text-on-surface-variant">
+      {/* 分页有序规则流水线单层玻璃卡片 */}
+      <BentoCard className="overflow-hidden" innerClassName="overflow-hidden flex flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--mf-divider)] bg-[var(--mf-pill-subtle)]/50 px-4 py-2 text-xs text-on-surface-variant">
           <div className="flex items-center gap-3">
             <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input
@@ -829,17 +1020,17 @@ export const RulesView: React.FC = () => {
               {visibleRows.length !== ui.ruleItems.length && `（总计 ${ui.ruleItems.length} 条）`}
             </span>
           </div>
-          <span className="font-mono text-[11px]">
+          <span className="font-mono text-[11px] tabular-nums">
             第 {safePage} / {totalPages} 页
           </span>
         </div>
 
-        <div ref={listParentRef} className="max-h-[540px] overflow-y-auto px-2 py-2 space-y-1">
+        <div ref={listParentRef} className="max-h-[480px] overflow-y-auto divide-y divide-[var(--mf-divider)]">
           {pageRows.length === 0 ? (
             <div className="py-12 text-center space-y-2.5">
               <div className="text-sm font-medium text-on-surface">当前筛选条件下无匹配规则</div>
               <p className="text-xs text-on-surface-variant">
-                试试清空搜索关键词或重置来源 / 目标 / 异常筛选。
+                试试清空搜索关键词或重置来源 / 类型 / 目标 / 异常筛选。
               </p>
               <Button variant="tonal" size="sm" onClick={clearFilters}>
                 清空筛选
@@ -855,7 +1046,7 @@ export const RulesView: React.FC = () => {
         </div>
 
         {/* 底部分页栏 */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-outline-variant/40 bg-surface-low/80 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--mf-divider)] bg-[var(--mf-pill-subtle)]/50 px-4 py-2">
           <div className="w-32">
             <Select
               aria-label="每页显示条数"
@@ -869,7 +1060,7 @@ export const RulesView: React.FC = () => {
                 value: String(sz),
                 label: `${sz} 条/页`
               }))}
-              className="h-8 text-xs"
+              className="h-8 min-h-8 text-xs"
             />
           </div>
 
@@ -906,8 +1097,8 @@ export const RulesView: React.FC = () => {
                   className={cn(
                     "min-w-8 h-8 rounded-full px-2 text-xs font-mono cursor-pointer transition-colors",
                     tok === safePage
-                      ? "bg-primary text-on-primary font-semibold"
-                      : "text-on-surface-variant hover:bg-surface-high hover:text-on-surface"
+                      ? "btn-liquid-primary font-semibold"
+                      : "text-on-surface-variant hover:bg-[var(--mf-nav-hover-bg)] hover:text-on-surface"
                   )}
                 >
                   {tok}
@@ -955,11 +1146,11 @@ export const RulesView: React.FC = () => {
             </Button>
           </form>
         </div>
-      </Card>
+      </BentoCard>
 
       {/* 浮动批量操作底栏 */}
       {selectedRows.length > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-wrap max-w-[95vw] items-center gap-2.5 rounded-3xl sm:rounded-full border border-outline-variant/60 bg-surface-lowest/95 px-5 py-2.5 shadow-2xl backdrop-blur-md">
+        <div className="glass-drawer-shell fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-wrap max-w-[95vw] items-center gap-2.5 rounded-[24px] sm:rounded-full px-5 py-2.5 shadow-2xl">
           <span className="text-xs font-semibold text-on-surface">
             已选中 {selectedRows.length} 条
           </span>

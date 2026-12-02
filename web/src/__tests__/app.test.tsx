@@ -37,24 +37,23 @@ function setupMockWebView() {
   return { posted, emit };
 }
 
-describe("Mihomo Forge v1.1.0 UI", () => {
+describe("Mihomo Forge v1.3.1 UI", () => {
   it("独立网页模式下支持 M3 莫奈主题切换、订阅/节点/分组/规则配置与产物生成", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     // 1) 版本号与初始界面
     const verEl = document.getElementById("app-version");
-    expect(verEl?.textContent).toBe("v1.1.0");
+    expect(verEl?.textContent).toBe("v1.3.1");
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
 
-    // 2) Material 3 莫奈主题切换（深色 + 鼠尾草种子色）
-    await user.click(screen.getByRole("button", { name: "外观与莫奈主题色" }));
+    // 2) 极简黑白灰外观切换（浅色 -> 深色）
+    const lightPrimary = document.documentElement.style.getPropertyValue("--md-sys-color-primary");
+    await user.click(screen.getByRole("button", { name: "外观设置" }));
     await user.click(screen.getByRole("button", { name: "深色" }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-    const lightPrimary = document.documentElement.style.getPropertyValue("--md-sys-color-primary");
-    await user.click(screen.getByRole("button", { name: "主题色 莫奈鼠尾草" }));
-    const sagePrimary = document.documentElement.style.getPropertyValue("--md-sys-color-primary");
-    expect(sagePrimary).not.toBe(lightPrimary);
+    const darkPrimary = document.documentElement.style.getPropertyValue("--md-sys-color-primary");
+    expect(darkPrimary).not.toBe(lightPrimary);
 
     // 3) 添加订阅并配置信息 + 主订阅
     await user.click(screen.getByRole("button", { name: "添加第一个机场" }));
@@ -957,5 +956,859 @@ describe("Mihomo Forge v1.1.0 UI", () => {
     expect(content).toContain("any.node.example.com");
     expect(content).toContain("https://doh.alpha.example.com/dns-query/tok64hex");
     expect(content).toContain("DOMAIN,doh.alpha.example.com,DIRECT");
+  }, 15000);
+
+  it("双模式工作台与多方案隔离编译：标准模式 5 项导航、切换 Nikki 4 步专属路由台、一键导入第二本地方案为室友成员并生成零冲突产物", async () => {
+    const user = userEvent.setup();
+    const { posted, emit } = setupMockWebView();
+
+    render(<App />);
+
+    await emit({
+      type: "workspace-loaded",
+      workspaceJson: "",
+      nodeCacheJson: "",
+      dataDir: "C:\\Users\\Test\\AppData\\Local\\MihomoForge"
+    });
+
+    // 1) 标准客户端模式：确认左侧主导航精确为 5 项
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    expect(within(nav).getAllByRole("button")).toHaveLength(5);
+
+    // 在默认方案添加主订阅 01_main 并设为主订阅
+    await user.click(screen.getByRole("button", { name: "添加第一个机场" }));
+    let drawer = screen.getByRole("dialog");
+    let inputs = within(drawer).getAllByRole("textbox");
+    await user.clear(inputs[0]);
+    await user.type(inputs[0], "01_main");
+    await user.clear(inputs[1]);
+    await user.type(inputs[1], "主载体机场");
+    await user.type(inputs[2], "https://carrier.example.com/sub");
+    fireEvent.change(inputs[3], { target: { value: "[C1] " } });
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+    await user.click(screen.getByRole("button", { name: "设为主订阅" }));
+
+    // 2) 新建第二个本地保存方案「室友B方案」（故意使用同名 01_main 订阅与自定义 AI 分组测试零冲突命名空间）
+    await user.click(screen.getByRole("button", { name: /方案 \/ 导入导出/ }));
+    const profDialog = screen.getByRole("dialog", { name: "工程方案与 JSON 备份" });
+    await user.type(
+      within(profDialog).getByPlaceholderText(/新方案名称/),
+      "室友B方案"
+    );
+    await user.click(within(profDialog).getByRole("button", { name: "新建空白" }));
+    await user.click(within(profDialog).getByRole("button", { name: "关闭" }));
+
+    await user.click(screen.getByRole("button", { name: "添加第一个机场" }));
+    drawer = screen.getByRole("dialog");
+    inputs = within(drawer).getAllByRole("textbox");
+    await user.clear(inputs[0]);
+    await user.type(inputs[0], "01_main");
+    await user.clear(inputs[1]);
+    await user.type(inputs[1], "室友B机场");
+    await user.type(inputs[2], "https://roommate-b.example.com/sub");
+    fireEvent.change(inputs[3], { target: { value: "[RB] " } });
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+
+    await user.click(within(nav).getByRole("button", { name: /策略分组/ }));
+    await user.click(screen.getByRole("tab", { name: /自定义分组/ }));
+    await user.click(screen.getByRole("button", { name: "新建 AI 示例分组" }));
+    drawer = screen.getByRole("dialog");
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+
+    // 切回「默认方案」并模拟桌面端拉取主载体 YAML（含回环 DNS 7874）
+    await user.click(screen.getByRole("combobox", { name: "当前工程方案" }));
+    await user.click(screen.getByRole("option", { name: "默认方案" }));
+    await user.click(within(nav).getByRole("button", { name: /概览与订阅/ }));
+
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: "一键拉取全部" }));
+    const fetchReqs = posted.filter((m) => m.type === "sub-fetch");
+    const carrierReq = fetchReqs.find((m) => m.providerId === "01_main") || fetchReqs[0];
+    const syntheticCarrierYaml = [
+      "hosts:",
+      "  node1.carrier.example.com: edge1.cdn.example.net",
+      "dns:",
+      "  proxy-server-nameserver:",
+      "    - udp://127.0.0.1:7874",
+      "proxies:",
+      "  - { name: '🇭🇰 香港 01', type: ss, server: node1.carrier.example.com, port: 443, cipher: aes-128-gcm, password: secret }"
+    ].join("\n");
+    await emit({
+      type: "sub-fetch-result",
+      requestId: String(carrierReq?.requestId || "1"),
+      providerId: "01_main",
+      ok: true,
+      httpStatus: 200,
+      elapsedMs: 22,
+      content: syntheticCarrierYaml
+    });
+
+    // 3) 切换进入 Nikki 专属路由控制台：侧边栏切换为 4 步路由工作流
+    const modeGroup = screen.getByRole("group", { name: "工作台模式" });
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+
+    const nikkiNavButtons = within(nav).getAllByRole("button");
+    expect(nikkiNavButtons).toHaveLength(4);
+    expect(nikkiNavButtons[0]).toHaveTextContent("成员与方案");
+    expect(nikkiNavButtons[1]).toHaveTextContent("设备与白名单");
+    expect(nikkiNavButtons[2]).toHaveTextContent("路由与网络");
+    expect(nikkiNavButtons[3]).toHaveTextContent("生成与部署");
+
+    // 4) 一键从本地方案导入「室友B方案」为新成员
+    await user.click(screen.getByRole("button", { name: "从本地方案导入成员" }));
+    const importDialog = screen.getByRole("dialog", { name: "从本地保存方案导入成员" });
+    await user.click(within(importDialog).getByRole("button", { name: "导入方案 室友B方案" }));
+
+    expect(screen.getByText(/本地方案：室友B方案/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "同步最新" })).toBeInTheDocument();
+
+    // 5) 前往「设备与白名单」页登记主用户设备，并修改室友设备 IP
+    await user.click(within(nav).getByRole("button", { name: /设备与白名单/ }));
+    const addNameInput = screen.getByRole("textbox", { name: "新增设备名称" });
+    const addIpInput = screen.getByRole("textbox", { name: "新增设备 IP" });
+    const addMacInput = screen.getByRole("textbox", { name: "新增设备 MAC" });
+    await user.type(addNameInput, "Owner-Phone");
+    await user.clear(addIpInput);
+    await user.type(addIpInput, "192.168.10.100");
+    await user.type(addMacInput, "aa:bb:cc:dd:ee:01");
+    await user.click(screen.getByRole("switch", { name: "新增设备静态 DHCP" }));
+    await user.click(screen.getByRole("button", { name: "添加设备" }));
+
+    const roommateIpInput = screen.getByRole("textbox", { name: "编辑设备 IP 室友B方案-1" });
+    await user.clear(roommateIpInput);
+    await user.type(roommateIpInput, "192.168.10.210");
+    expect(within(nav).getByRole("button", { name: /设备与白名单/ })).toHaveTextContent("2");
+
+    // 6) 前往「路由与网络」页确认已复用拉取缓存，且主载体原文未写入 workspace JSON
+    await user.click(within(nav).getByRole("button", { name: /路由与网络/ }));
+    expect(screen.getByText("已复用拉取缓存")).toBeInTheDocument();
+    const lastWorkspaceSave = [...posted].reverse().find((m) => m.type === "workspace-save");
+    expect(String(lastWorkspaceSave?.json || "")).not.toContain("edge1.cdn.example.net");
+
+    // 7) 生成 Nikki 产物，确认导出页仅展示「Nikki 配置」与「部署脚本」2 个标签并支持内核验签
+    await user.click(screen.getByRole("button", { name: "生成 Nikki 产物" }));
+    const exportTabs = screen.getAllByRole("tab");
+    expect(exportTabs).toHaveLength(2);
+    expect(screen.getByRole("tab", { name: /Nikki 配置/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: /下载 forge-nikki\.yaml/ })).toBeEnabled();
+
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: "运行校验" }));
+    const verifyMsg = posted.find((m) => m.type === "mihomo-test");
+    expect(verifyMsg).toBeDefined();
+    const nikkiYaml = String(verifyMsg?.yaml || "");
+    expect(nikkiYaml).toContain("SUB-RULE,(SRC-IP-CIDR,192.168.10.100/32),user_me");
+    expect(nikkiYaml).toContain("SUB-RULE,(SRC-IP-CIDR,192.168.10.210/32),user_roommate_a");
+    expect(nikkiYaml).toContain("u_roommate_a__01_main");
+    expect(nikkiYaml).toContain("[室友B方案]");
+    expect(nikkiYaml).toContain("MATCH,DIRECT");
+    expect(nikkiYaml).toContain("127.0.0.1:1053");
+    expect(nikkiYaml).not.toContain("127.0.0.1:7874");
+    expect(nikkiYaml).not.toContain("include-all: true");
+    expect(nikkiYaml).not.toContain("include-all-providers: true");
+
+    // 切换至「部署脚本」标签并覆盖导出校验脚本
+    await user.click(screen.getByRole("tab", { name: /部署脚本/ }));
+    expect(screen.getByRole("button", { name: /下载 nikki-deploy\.sh/ })).toBeEnabled();
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: /覆盖写入 nikki-deploy\.sh/ }));
+    const deployExp = posted.find((m) => m.type === "export-overwrite");
+    expect(deployExp?.fileName).toBe("nikki-deploy.sh");
+    const deployScript = String(deployExp?.content || "");
+    expect(deployScript).toContain("#!/bin/sh");
+    expect(deployScript).toContain("192.168.10.100");
+    expect(deployScript).toContain("192.168.10.210");
+    expect(deployScript).toContain("lan_access_control");
+
+    // 8) 切回客户端模式：恢复 5 项标准导航，标准导出页仅显示 4 个客户端标签；再切回 Nikki 模式数据完整保留
+    await user.click(within(modeGroup).getByRole("button", { name: "客户端" }));
+    expect(within(nav).getAllByRole("button")).toHaveLength(5);
+    await user.click(within(nav).getByRole("button", { name: /生成与部署/ }));
+    expect(screen.getAllByRole("tab")).toHaveLength(4);
+    expect(screen.queryByRole("tab", { name: /Nikki 配置/ })).not.toBeInTheDocument();
+
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+    expect(screen.getByText(/本地方案：室友B方案/)).toBeInTheDocument();
+  }, 25000);
+
+  it("支持 Nikki Mixin 模式动态文件名 nikki-mixin.yaml、本地导入主载体 YAML 缓存及导出页错误跳转路由网络页", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 1) 在客户端模式添加 1 个主订阅
+    await user.click(screen.getByRole("button", { name: "添加第一个机场" }));
+    let drawer = screen.getByRole("dialog");
+    const inputs = within(drawer).getAllByRole("textbox");
+    await user.clear(inputs[0]);
+    await user.type(inputs[0], "01_main");
+    await user.clear(inputs[1]);
+    await user.type(inputs[1], "主机场");
+    await user.type(inputs[2], "https://main.example.com/sub");
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+    await user.click(screen.getByRole("button", { name: "设为主订阅" }));
+
+    // 2) 进入 Nikki 路由控制台，前往「路由与网络」测试本地导入主载体 YAML 与清除
+    const modeGroup = screen.getByRole("group", { name: "工作台模式" });
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    await user.click(within(nav).getByRole("button", { name: /路由与网络/ }));
+
+    const fileInput = screen.getByLabelText("选择主载体 YAML 文件") as HTMLInputElement;
+    const carrierFile = new File(
+      [
+        "hosts:\n  node.main.example.com: relay.example.net\nproxies:\n  - { name: 'HK 01', type: ss, server: node.main.example.com, port: 443, cipher: aes-128-gcm, password: x }\n"
+      ],
+      "local-carrier.yaml",
+      { type: "text/yaml" }
+    );
+    await user.upload(fileInput, carrierFile);
+    expect(screen.getByText("已载入本地 YAML")).toBeInTheDocument();
+    expect(screen.getByText("local-carrier.yaml")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "清除缓存" }));
+    expect(screen.queryByText("已载入本地 YAML")).not.toBeInTheDocument();
+
+    // 3) 填一个非法 DNS 端口，到 Nikki「生成与部署」点击错误项验证可自动跳回「路由与网络」页
+    const portInput = screen.getByLabelText("Nikki DNS 监听端口");
+    await user.clear(portInput);
+    await user.type(portInput, "99999");
+    await user.click(within(nav).getByRole("button", { name: /生成与部署/ }));
+    const errBtn = screen.getByRole("button", { name: /nikki\.dnsListenPort/ });
+    await user.click(errBtn);
+    expect(screen.getByText("路由器与 Nikki 核心参数")).toBeInTheDocument();
+
+    // 修正端口并切至 Mixin 模式，前往「成员与方案」为主用户添加 1 台设备后生成
+    const fixedPortInput = screen.getByLabelText("Nikki DNS 监听端口");
+    await user.clear(fixedPortInput);
+    await user.type(fixedPortInput, "1053");
+
+    await user.click(screen.getByRole("combobox", { name: "输出形态" }));
+    await user.click(screen.getByRole("option", { name: /主载体远程混入/ }));
+
+    await user.click(within(nav).getByRole("button", { name: /成员与方案/ }));
+    await user.click(screen.getByRole("button", { name: "编辑" }));
+    drawer = screen.getByRole("dialog");
+    await user.click(within(drawer).getByRole("button", { name: "添加首台设备" }));
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+
+    await user.click(screen.getByRole("button", { name: "生成 Nikki 产物" }));
+
+    expect(screen.getByRole("tab", { name: /Nikki 配置/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: /下载 nikki-mixin\.yaml/ })).toBeEnabled();
+  }, 20000);
+
+  it("桌面端路由器直连闭环：TOFU 指纹确认与体检、在线设备勾选导入、拉取路由器配置解析还原、5 阶段安全推送（预检中止 + 成功回验 + 回滚）", async () => {
+    const user = userEvent.setup();
+    const { posted, emit } = setupMockWebView();
+
+    render(<App />);
+
+    await emit({
+      type: "workspace-loaded",
+      workspaceJson: "",
+      nodeCacheJson: "",
+      dataDir: "C:\\Users\\Test\\AppData\\Local\\MihomoForge"
+    });
+    expect(posted.some((m) => m.type === "router-config-init")).toBe(true);
+
+    await emit({
+      type: "router-config-loaded",
+      config: {
+        host: "192.168.10.1",
+        port: 22,
+        username: "root",
+        authMode: "password",
+        keyPath: "",
+        rememberSecret: true,
+        hasSavedSecret: false,
+        trustedFingerprint: ""
+      }
+    });
+
+    // 1) 切至 Nikki 模式，点击侧栏「未连接路由器」打开连接弹窗，输入密码测试并触发 TOFU 指纹确认
+    const modeGroup = screen.getByRole("group", { name: "工作台模式" });
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+    await user.click(screen.getByRole("button", { name: "未连接路由器" }));
+
+    const connDialog = screen.getByRole("dialog");
+    await user.type(within(connDialog).getByLabelText("SSH 密码"), "demo-router-pass");
+
+    posted.length = 0;
+    await user.click(within(connDialog).getByRole("button", { name: "测试连接与体检" }));
+    const testReq1 = posted.find((m) => m.type === "router-test");
+    expect(testReq1).toBeDefined();
+    expect((testReq1?.config as Record<string, unknown>)?.password).toBe("demo-router-pass");
+
+    // 确认敏感密码绝不会写入 workspace-save 或 localStorage
+    const allSavedJson = posted
+      .filter((m) => m.type === "workspace-save")
+      .map((m) => String(m.json || ""))
+      .join("\n");
+    expect(allSavedJson).not.toContain("demo-router-pass");
+    expect(localStorage.getItem("mihomo-forge:v1:draft") || "").not.toContain("demo-router-pass");
+
+    // 桌面端返回首次 TOFU 指纹确认 -> 点击「信任该指纹并继续」-> 重发携带 trustFingerprint -> 收到健康体检
+    await emit({
+      type: "router-fingerprint-prompt",
+      requestId: String(testReq1?.requestId || ""),
+      host: "192.168.10.1",
+      port: 22,
+      fingerprint: "SHA256:SyntheticTestFingerprint001",
+      previousFingerprint: "",
+      keyType: "ssh-ed25519",
+      action: "router-test"
+    });
+    expect(screen.getByText("SHA256:SyntheticTestFingerprint001")).toBeInTheDocument();
+
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: "信任该指纹并继续" }));
+    const testReq2 = posted.find((m) => m.type === "router-test");
+    expect(testReq2?.trustFingerprint).toBe("SHA256:SyntheticTestFingerprint001");
+
+    await emit({
+      type: "router-test-result",
+      requestId: String(testReq2?.requestId || ""),
+      ok: true,
+      health: {
+        host: "192.168.10.1",
+        firmware: "ImmortalWrt 24.10",
+        kernel: "6.6.73",
+        mihomoVersion: "Mihomo Meta v1.19.34",
+        nikkiStatus: "running",
+        activeProfile: "file:forge-nikki.yaml",
+        overlayAvail: "48.2M",
+        overlayUsePct: "22%",
+        memAvailMb: 214,
+        flowOffloading: false,
+        flowOffloadingHw: false,
+        fingerprint: "SHA256:SyntheticTestFingerprint001"
+      }
+    });
+    expect(screen.getByText("ImmortalWrt 24.10")).toBeInTheDocument();
+    expect(screen.getByText("Mihomo Meta v1.19.34")).toBeInTheDocument();
+    expect(screen.getByText("214 MB")).toBeInTheDocument();
+    await user.click(within(connDialog).getByRole("button", { name: "关闭" }));
+
+    // 侧栏状态胶囊更新为已连接
+    expect(screen.getByRole("button", { name: /已连接 · 192\.168\.10\.1/ })).toBeInTheDocument();
+
+    // 2) 拉取路由器当前配置（含内联主载体 proxies + hosts + SUB-RULE + 副订阅）并更新到工作台
+    await user.click(screen.getByRole("button", { name: "从路由器拉取当前配置" }));
+    const pullDialog = screen.getByRole("dialog", { name: "从路由器拉取当前 Nikki 配置" });
+    posted.length = 0;
+    await user.click(within(pullDialog).getByRole("button", { name: "拉取路由器当前配置" }));
+    const pullReq = posted.find((m) => m.type === "router-pull-config");
+    expect(pullReq).toBeDefined();
+
+    const syntheticRouterYaml = [
+      "# mihomo-forge-nikki-meta: " +
+        JSON.stringify({
+          v: 1,
+          profileMode: "standalone",
+          proxyMode: "tproxy",
+          dnsListenPort: 1053,
+          fallbackAction: "DIRECT",
+          members: [
+            {
+              id: "me",
+              name: "我",
+              role: "owner",
+              enabled: true,
+              groupPreset: "owner-full",
+              rulePreset: "owner-full",
+              includeDirectToggle: true
+            }
+          ]
+        }),
+      "ipv6: false",
+      "geodata-loader: memconservative",
+      "hosts:",
+      "  node1.pulled.example.com: edge1.pulled.example.net",
+      "dns:",
+      "  enable: true",
+      '  listen: "[::]:1053"',
+      "  use-hosts: true",
+      "proxies:",
+      "  - { name: '[C1] 🇭🇰 香港 01', type: ss, server: node1.pulled.example.com, port: 443, cipher: aes-128-gcm, password: sec }",
+      "proxy-providers:",
+      "  02_addon:",
+      "    type: http",
+      '    url: "https://addon.example.com/sub"',
+      "    interval: 3600",
+      "    path: ./providers/02_addon.yaml",
+      "proxy-groups:",
+      "  - name: 🚀 节点选择",
+      "    type: select",
+      "    include-all-proxies: true",
+      "    use:",
+      "      - 02_addon",
+      "    proxies:",
+      "      - DIRECT",
+      "rules:",
+      "  - SUB-RULE,(SRC-IP-CIDR,192.168.10.100/32),user_me",
+      "  - MATCH,DIRECT",
+      "sub-rules:",
+      "  user_me:",
+      "    - DOMAIN-SUFFIX,openai.com,🚀 节点选择",
+      "    - MATCH,🚀 节点选择"
+    ].join("\n");
+
+    await emit({
+      type: "router-pull-result",
+      requestId: String(pullReq?.requestId || ""),
+      ok: true,
+      data: {
+        profileFileName: "forge-nikki.yaml",
+        profileSource: "file",
+        profileYaml: syntheticRouterYaml,
+        mixinYaml: "",
+        uciState: {
+          enabled: true,
+          profile: "file:forge-nikki.yaml",
+          tcpMode: "tproxy",
+          udpMode: "tproxy",
+          ipv4Proxy: true,
+          ipv6Proxy: false,
+          ipv4DnsHijack: true,
+          ipv6DnsHijack: false,
+          routerProxy: false,
+          dnsListen: "[::]:1053",
+          mixinFileContent: false,
+          geodataLoader: "memconservative",
+          flowOffloading: false,
+          flowOffloadingHw: false,
+          lanWhitelistIps: ["192.168.10.100"],
+          lanWhitelistMacs: []
+        },
+        dhcpHosts: [{ name: "Pulled-Phone", ip: "192.168.10.100", mac: "aa:bb:cc:dd:ee:10" }]
+      }
+    });
+
+    expect(within(pullDialog).getByText("无损元数据")).toBeInTheDocument();
+    expect(within(pullDialog).getByText(/已自动提取内联主载体 YAML/)).toBeInTheDocument();
+    await user.click(within(pullDialog).getByRole("button", { name: "更新到当前 Nikki 工作台" }));
+
+    // 确认拉取到的设备与主载体缓存已进入工作台
+    expect(screen.getByText("192.168.10.100")).toBeInTheDocument();
+
+    // 3) 前往「设备与白名单」打开在线设备选择器，同步并勾选新在线设备导入
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    await user.click(within(nav).getByRole("button", { name: /设备与白名单/ }));
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: "从路由器同步在线设备" }));
+    const devSheet = screen.getByRole("dialog", { name: "从路由器同步在线设备" });
+    const devReq = posted.find((m) => m.type === "router-fetch-devices");
+    expect(devReq).toBeDefined();
+
+    await emit({
+      type: "router-devices-result",
+      requestId: String(devReq?.requestId || ""),
+      ok: true,
+      devices: [
+        {
+          name: "Pulled-Phone",
+          ip: "192.168.10.100",
+          mac: "aa:bb:cc:dd:ee:10",
+          online: true,
+          neighState: "REACHABLE",
+          isStaticDhcp: true,
+          inNikkiWhitelist: true
+        },
+        {
+          name: "Desktop-PC",
+          ip: "192.168.10.108",
+          mac: "aa:bb:cc:dd:ee:18",
+          online: true,
+          neighState: "REACHABLE",
+          isStaticDhcp: false,
+          inNikkiWhitelist: false
+        }
+      ]
+    });
+
+    expect(within(devSheet).getByText("工作台已归属：我")).toBeInTheDocument();
+    await user.click(within(devSheet).getByRole("button", { name: /Desktop-PC/ }));
+    await user.click(within(devSheet).getByRole("button", { name: /导入已选 \(1\)/ }));
+    expect(within(nav).getByRole("button", { name: /设备与白名单/ })).toHaveTextContent("2");
+
+    // 4) 前往「生成与部署」打开一键推送弹窗：先验证远端预检失败拦截，再验证完整成功回验与一键回滚
+    await user.click(within(nav).getByRole("button", { name: /生成与部署/ }));
+    await user.click(screen.getByRole("button", { name: "一键推送并应用到路由器" }));
+    const pushDialog = screen.getByRole("dialog", { name: "一键推送并安全应用到路由器" });
+
+    // 4a) 模拟远端 mihomo -t 预检失败中止
+    posted.length = 0;
+    await user.click(within(pushDialog).getByRole("button", { name: "开始安全推送" }));
+    const pushReq1 = posted.find((m) => m.type === "router-push-deploy");
+    expect(pushReq1).toBeDefined();
+    expect(String((pushReq1?.payload as Record<string, unknown>)?.yamlContent || "")).toContain(
+      "edge1.pulled.example.net"
+    );
+
+    await emit({
+      type: "router-push-progress",
+      requestId: String(pushReq1?.requestId || ""),
+      stage: "backup",
+      status: "done",
+      message: "已备份到 /tmp/mihomo-forge-backup/20261201-161500-fail"
+    });
+    await emit({
+      type: "router-push-progress",
+      requestId: String(pushReq1?.requestId || ""),
+      stage: "precheck",
+      status: "error",
+      message: "mihomo -t exited with code 1"
+    });
+    await emit({
+      type: "router-push-result",
+      requestId: String(pushReq1?.requestId || ""),
+      ok: false,
+      abortedAtPrecheck: true,
+      backupId: "20261201-161500-fail",
+      error: "configuration file test failed",
+      log: "level=fatal msg=\"proxy group invalid\""
+    });
+    expect(
+      within(pushDialog).getByText("远端 mihomo -t 预检未通过 — 线上配置未被修改")
+    ).toBeInTheDocument();
+
+    // 4b) 第二次推送走完 5 阶段并展示实机回验，再点击「回滚到推送前」
+    posted.length = 0;
+    await user.click(within(pushDialog).getByRole("button", { name: "开始安全推送" }));
+    const pushReq2 = posted.find((m) => m.type === "router-push-deploy");
+    expect(pushReq2).toBeDefined();
+
+    for (const stg of ["backup", "upload", "precheck", "apply", "verify"] as const) {
+      await emit({
+        type: "router-push-progress",
+        requestId: String(pushReq2?.requestId || ""),
+        stage: stg,
+        status: "done",
+        message: `${stg} ok`
+      });
+    }
+    await emit({
+      type: "router-push-result",
+      requestId: String(pushReq2?.requestId || ""),
+      ok: true,
+      backupId: "20261201-161600-ok01",
+      verification: {
+        nikkiStatus: "running",
+        nftSummary: "ip saddr { 192.168.10.100, 192.168.10.108 } tproxy to :7892",
+        overlayAvail: "48.1M",
+        memAvailMb: 208,
+        appLogTail: "[info] nikki started successfully"
+      }
+    });
+
+    expect(within(pushDialog).getByText("推送并应用成功 · 实机回验报告")).toBeInTheDocument();
+    expect(within(pushDialog).getByText(/tproxy to :7892/)).toBeInTheDocument();
+
+    posted.length = 0;
+    await user.click(within(pushDialog).getByRole("button", { name: "回滚到推送前" }));
+    const rbReq = posted.find((m) => m.type === "router-rollback");
+    expect(rbReq?.backupId).toBe("20261201-161600-ok01");
+
+    await emit({
+      type: "router-rollback-result",
+      requestId: String(rbReq?.requestId || ""),
+      ok: true,
+      nikkiStatus: "running",
+      log: "restored from /tmp/mihomo-forge-backup/20261201-161600-ok01"
+    });
+    expect(within(pushDialog).getByText(/回滚成功/)).toBeInTheDocument();
+  }, 25000);
+
+  it("纯离线网页模式下优雅降级提示需使用桌面版直连，但手动生成与下载 Nikki 产物完全正常", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 添加 1 个基础订阅
+    await user.click(screen.getByRole("button", { name: "添加第一个机场" }));
+    const drawer = screen.getByRole("dialog");
+    const inputs = within(drawer).getAllByRole("textbox");
+    await user.clear(inputs[0]);
+    await user.type(inputs[0], "01_web");
+    await user.clear(inputs[1]);
+    await user.type(inputs[1], "离线机场");
+    await user.type(inputs[2], "https://web.example.com/sub");
+    await user.click(within(drawer).getByRole("button", { name: "完成" }));
+
+    // 进入 Nikki 模式验证离线提示与侧栏离线胶囊
+    const modeGroup = screen.getByRole("group", { name: "工作台模式" });
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+    expect(screen.getByRole("button", { name: "离线模式 · 仅手动导出" })).toBeInTheDocument();
+    expect(screen.getByText(/当前为离线网页版：直连路由器拉取/)).toBeInTheDocument();
+
+    // 在「设备与白名单」手动添加设备后，在「生成与部署」验证推送弹窗给出离线降级提示且手动下载仍可用
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    await user.click(within(nav).getByRole("button", { name: /设备与白名单/ }));
+    await user.click(screen.getByRole("button", { name: "添加设备" }));
+
+    await user.click(screen.getByRole("button", { name: "生成 Nikki 产物" }));
+    expect(screen.getByRole("button", { name: /下载 forge-nikki\.yaml/ })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "一键推送并应用到路由器" }));
+    const pushDialog = screen.getByRole("dialog", { name: "一键推送并安全应用到路由器" });
+    expect(within(pushDialog).getByText("离线网页版不支持一键 SSH 推送")).toBeInTheDocument();
+    expect(within(pushDialog).getByRole("button", { name: "开始安全推送" })).toBeDisabled();
+  }, 15000);
+
+  it("支持编辑自定义与导入规则集、重命名自动同步 RULE-SET 引用，并一键更换镜像源（保留非 GitHub 链接）", async () => {
+    const user = userEvent.setup();
+    const { posted } = setupMockWebView();
+
+    const importedYaml = [
+      "  imp_media:",
+      "    type: http",
+      "    behavior: domain",
+      "    format: yaml",
+      '    url: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Netflix/Netflix.yaml"',
+      "    path: ./ruleset/imp_media.yaml",
+      "    interval: 86400"
+    ].join("\n");
+
+    localStorage.setItem(
+      "mihomo-forge:v1:draft",
+      JSON.stringify({
+        providers: [
+          {
+            id: "01_demo",
+            name: "测试机场",
+            url: "https://example.com/sub",
+            ua: "",
+            interval: "3600",
+            prefix: "[测试] ",
+            excludeFilter: ""
+          }
+        ],
+        ruleSource: { base: "github", custom: "" },
+        builtinRuleProviders: {
+          private: true,
+          reject: true,
+          direct: true,
+          proxy: true
+        },
+        customRuleProviders: [
+          {
+            name: "my_ai",
+            behavior: "domain",
+            format: "mrs",
+            url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/openai.mrs",
+            interval: "86400"
+          },
+          {
+            name: "third_party",
+            behavior: "classical",
+            format: "text",
+            url: "https://rules.mycdn.example.com/custom.list",
+            interval: "43200"
+          }
+        ],
+        rules: {
+          items: [
+            { raw: "RULE-SET,my_ai,🚀 节点选择", source: "custom" },
+            { raw: "RULE-SET,imp_media,🚀 节点选择", source: "imported" },
+            { raw: "RULE-SET,third_party,DIRECT,no-resolve", source: "custom" },
+            { raw: "MATCH,🚀 节点选择", source: "default" }
+          ],
+          ruleProviders: importedYaml
+        }
+      })
+    );
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: /分流规则/ }));
+    expect(screen.getByText("6 直连 GitHub")).toBeInTheDocument();
+
+    // 1) 打开「规则集」管理抽屉
+    await user.click(screen.getByRole("button", { name: /规则集 \(\d+\)/ }));
+    const rpDrawer = await screen.findByRole("dialog", { name: /规则集 \(rule-providers\) 管理/ });
+    expect(within(rpDrawer).getByText("当前源：GitHub Raw 直连")).toBeInTheDocument();
+
+    // 2) 编辑自定义规则集：重命名 my_ai -> ai_services 并更新 URL
+    await user.click(within(rpDrawer).getByRole("button", { name: "编辑规则集 my_ai" }));
+    const nameInput = within(rpDrawer).getByRole("textbox", { name: "编辑规则集名称" });
+    const urlInput = within(rpDrawer).getByRole("textbox", { name: "编辑规则集链接" });
+    await user.clear(nameInput);
+    await user.type(nameInput, "ai_services");
+    fireEvent.change(urlInput, {
+      target: {
+        value: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.mrs"
+      }
+    });
+    await user.click(within(rpDrawer).getByRole("button", { name: "保存规则集 my_ai" }));
+    expect(within(rpDrawer).getByText("ai_services")).toBeInTheDocument();
+    expect(within(rpDrawer).queryByText("my_ai")).not.toBeInTheDocument();
+    expect(
+      within(rpDrawer).getByText(
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.mrs"
+      )
+    ).toBeInTheDocument();
+
+    // 3) 编辑导入规则集 imp_media 的 URL
+    expect(
+      within(rpDrawer).getByText(
+        "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Netflix/Netflix.yaml"
+      )
+    ).toBeInTheDocument();
+    await user.click(within(rpDrawer).getByRole("button", { name: "编辑导入规则集 imp_media" }));
+    const impUrlInput = within(rpDrawer).getByRole("textbox", { name: "编辑导入规则集链接" });
+    fireEvent.change(impUrlInput, {
+      target: {
+        value: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Disney/Disney.yaml"
+      }
+    });
+    await user.click(within(rpDrawer).getByRole("button", { name: "保存导入规则集 imp_media" }));
+    expect(
+      within(rpDrawer).getByText(
+        "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Disney/Disney.yaml"
+      )
+    ).toBeInTheDocument();
+
+    // 4) 一键更换镜像源到 Fastly jsDelivr（同时同步内置 4 个 + 改写自定义/导入，非 GitHub 保持不变）
+    expect(within(rpDrawer).getByText(/跳过 1 个非 GitHub 链接/)).toBeInTheDocument();
+    await user.click(within(rpDrawer).getByRole("button", { name: "一键更换镜像源" }));
+
+    expect(within(rpDrawer).getByText("当前源：Fastly jsDelivr")).toBeInTheDocument();
+    expect(
+      within(rpDrawer).getByText(
+        "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.mrs"
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(rpDrawer).getByText(
+        "https://fastly.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Disney/Disney.yaml"
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(rpDrawer).getByText("https://rules.mycdn.example.com/custom.list")
+    ).toBeInTheDocument();
+
+    // 5) 关闭抽屉：确认 RULE-SET 已自动由 my_ai 更新为 ai_services，且 KPI 更新为 Fastly CDN
+    await user.click(within(rpDrawer).getByRole("button", { name: "完成" }));
+    expect(screen.getByText("ai_services").closest("[data-rule-index]")).toHaveTextContent(
+      "🚀 节点选择"
+    );
+    expect(screen.queryByText("my_ai")).not.toBeInTheDocument();
+    expect(screen.getByText("Fastly CDN")).toBeInTheDocument();
+    expect(screen.getByText("全速加速")).toBeInTheDocument();
+
+    // 6) 生成完整配置并验证所有改写后的镜像 URL 与保留的非 GitHub URL
+    await user.click(screen.getByRole("button", { name: "生成配置" }));
+    expect(await screen.findByRole("button", { name: /下载 forge-config\.yaml/ })).toBeEnabled();
+    expect(screen.queryByText(/项配置错误/)).not.toBeInTheDocument();
+
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: /覆盖写入 forge-config\.yaml/ }));
+    const expMsg = posted.find((m) => m.type === "export-overwrite");
+    expect(expMsg).toBeDefined();
+    const yamlOut = String(expMsg?.content || "");
+    expect(yamlOut).toContain(
+      "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs"
+    );
+    expect(yamlOut).toContain(
+      "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.mrs"
+    );
+    expect(yamlOut).toContain(
+      "https://fastly.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Disney/Disney.yaml"
+    );
+    expect(yamlOut).toContain("https://rules.mycdn.example.com/custom.list");
+    expect(yamlOut).toContain("RULE-SET,ai_services,🚀 节点选择");
+  }, 15000);
+
+  it("节点探索解码 YAML \\UXXXXXXXX 与旧缓存 U0001F... 国旗转义，并在卡片网格渲染内联 SVG 彩旗", async () => {
+    const user = userEvent.setup();
+    const { posted, emit } = setupMockWebView();
+
+    localStorage.setItem(
+      "mihomo-forge:v1:draft",
+      JSON.stringify({
+        providers: [
+          {
+            id: "01_live",
+            name: "实时机场",
+            url: "https://live.example.com/sub",
+            ua: "",
+            interval: "3600",
+            prefix: "[L1] ",
+            excludeFilter: ""
+          },
+          {
+            id: "02_cached",
+            name: "缓存机场",
+            url: "https://cached.example.com/sub",
+            ua: "",
+            interval: "3600",
+            prefix: "[C2] ",
+            excludeFilter: ""
+          }
+        ]
+      })
+    );
+
+    render(<App />);
+
+    // 1) 注入含旧缓存损坏转义（U0001F1F2U0001F1F4）的 nodeCacheJson
+    await emit({
+      type: "workspace-loaded",
+      workspaceJson: "",
+      nodeCacheJson: JSON.stringify({
+        v: 1,
+        subs: {
+          "02_cached": {
+            ok: true,
+            fetchedAt: "2026-12-01T00:00:00Z",
+            httpStatus: 200,
+            elapsedMs: 18,
+            nodeCount: 1,
+            nodes: [{ name: "U0001F1F2U0001F1F4 澳门旧缓存 01", type: "vless" }],
+            hosts: {},
+            hostsCount: 0,
+            hasLoopbackProxyDns: false,
+            hasCustomHosts: false,
+            protocolCounts: { vless: 1 },
+            userinfo: null,
+            error: ""
+          }
+        }
+      }),
+      dataDir: "C:\\Users\\Test\\AppData\\Local\\MihomoForge"
+    });
+
+    // 2) 拉取包含双引号 YAML \UXXXXXXXX 区域指示符转义的实时订阅
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: "一键拉取全部" }));
+    const liveReq = posted.find((m) => m.type === "sub-fetch" && m.providerId === "01_live");
+    expect(liveReq).toBeDefined();
+
+    const escapedYaml = [
+      "proxies:",
+      '  - { name: "\\U0001F1ED\\U0001F1F0 香港 01", type: ss, server: hk.example.com, port: 443, cipher: aes-128-gcm, password: a }',
+      '  - { name: "\\U0001F1F8\\U0001F1EC 新加坡 01", type: trojan, server: sg.example.com, port: 443, password: b }'
+    ].join("\n");
+
+    await emit({
+      type: "sub-fetch-result",
+      requestId: String(liveReq?.requestId || "1"),
+      providerId: "01_live",
+      ok: true,
+      httpStatus: 200,
+      elapsedMs: 30,
+      content: escapedYaml
+    });
+
+    // 3) 切到「节点探索」验证解码后的完整节点名、无 U0001F 乱码且渲染了 HK/SG/MO 内联 SVG 国旗
+    await user.click(screen.getByRole("button", { name: /节点探索/ }));
+    expect(await screen.findByText("[L1] 🇭🇰 香港 01")).toBeInTheDocument();
+    expect(screen.getByText("[L1] 🇸🇬 新加坡 01")).toBeInTheDocument();
+    expect(screen.getByText("[C2] 🇲🇴 澳门旧缓存 01")).toBeInTheDocument();
+    expect(screen.queryByText(/U0001F/)).not.toBeInTheDocument();
+
+    for (const code of ["HK", "SG", "MO"]) {
+      const flagEl = document.querySelector(`span[title="${code}"] svg`);
+      expect(flagEl).not.toBeNull();
+    }
   }, 15000);
 });

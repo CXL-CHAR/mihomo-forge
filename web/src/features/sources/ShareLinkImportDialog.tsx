@@ -36,7 +36,7 @@ export const ShareLinkImportDialog: React.FC<ShareLinkImportDialogProps> = ({
       maxWidthClass="max-w-2xl"
       footer={
         <>
-          <Button variant="outlined" onClick={() => onOpenChange(false)}>
+          <Button variant="outlined" onClick={() => onOpenChange(false)} className="rounded-[9px]">
             取消
           </Button>
           <Button
@@ -48,23 +48,24 @@ export const ShareLinkImportDialog: React.FC<ShareLinkImportDialogProps> = ({
               onOpenChange(false);
               onImported?.();
             }}
+            className="rounded-[9px]"
           >
             导入 {parsed.nodes.length} 个节点
           </Button>
         </>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-3.5">
         <Textarea
           mono
           rows={6}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={"粘贴节点分享链接（每行一条）、Base64 订阅，或 Clash JSON / YAML proxies 片段…"}
+          placeholder="粘贴节点分享链接（每行一条）、Base64 订阅，或 Clash JSON / YAML proxies 片段…"
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <div className="glass-surface-subtle rounded-[12px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Badge variant={parsed.nodes.length > 0 ? "success" : "default"}>
               已识别 {parsed.nodes.length} 个节点
             </Badge>
@@ -75,18 +76,23 @@ export const ShareLinkImportDialog: React.FC<ShareLinkImportDialogProps> = ({
               <Badge variant="warning">{parsed.warnings.length} 条警告</Badge>
             )}
           </div>
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
+          <label className="flex items-center gap-2 text-xs text-on-surface cursor-pointer">
             <span>覆盖现有自建节点</span>
             <Switch checked={replace} onCheckedChange={setReplace} />
           </label>
         </div>
 
         {parsed.nodes.length > 0 && (
-          <div className="max-h-40 overflow-y-auto rounded-2xl bg-surface-low p-3 space-y-1 border border-outline-variant/40">
+          <div className="glass-surface-subtle max-h-44 overflow-y-auto rounded-[12px] divide-y divide-[var(--mf-divider)]">
             {parsed.nodes.slice(0, 30).map((n, i) => (
-              <div key={i} className="flex items-center justify-between text-xs font-mono">
-                <span className="truncate">{String(n.name || "")}</span>
-                <Badge variant="outline">{String(n.type || "")}</Badge>
+              <div
+                key={i}
+                className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-mono"
+              >
+                <span className="truncate text-on-surface">{String(n.name || "")}</span>
+                <Badge variant="outline" className="uppercase shrink-0">
+                  {String(n.type || "")}
+                </Badge>
               </div>
             ))}
           </div>

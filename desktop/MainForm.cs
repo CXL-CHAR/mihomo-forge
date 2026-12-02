@@ -29,6 +29,7 @@ internal sealed class MainForm : Form
     private readonly SemaphoreSlim _verifyLock = new(1, 1);
     private readonly SemaphoreSlim _exportLock = new(1, 1);
     private readonly SemaphoreSlim _workspaceLock = new(1, 1);
+    private readonly SemaphoreSlim _routerLock = new(1, 1);
     private readonly SemaphoreSlim _fetchConcurrency = new(3, 3);
 
     private bool _finished;
@@ -172,6 +173,64 @@ internal sealed class MainForm : Form
             ? (prop.GetString() ?? string.Empty)
             : string.Empty;
 
+    private static bool ReadJsonBool(JsonElement root, string propName, bool fallback = false)
+        => root.TryGetProperty(propName, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? prop.GetBoolean()
+            : fallback;
+
+    private static bool? ReadJsonNullableBool(JsonElement root, string propName)
+        => root.TryGetProperty(propName, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? prop.GetBoolean()
+            : null;
+
+    private static int ReadJsonInt(JsonElement root, string propName, int fallback = 0)
+    {
+        if (!root.TryGetProperty(propName, out var prop)) return fallback;
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var num)) return num;
+        if (prop.ValueKind == JsonValueKind.String && int.TryParse(prop.GetString(), out var parsed)) return parsed;
+        return fallback;
+    }
+
+    private static RouterConfigStore.RouterConfigInput? ReadRouterConfigInput(JsonElement root)
+    {
+        if (!root.TryGetProperty("config", out var cfg) || cfg.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        return new RouterConfigStore.RouterConfigInput
+        {
+            Host = ReadJsonString(cfg, "host"),
+            Port = ReadJsonInt(cfg, "port", 22),
+            Username = ReadJsonString(cfg, "username"),
+            AuthMode = ReadJsonString(cfg, "authMode"),
+            Password = ReadJsonString(cfg, "password"),
+            KeyPath = ReadJsonString(cfg, "keyPath"),
+            KeyPassphrase = ReadJsonString(cfg, "keyPassphrase"),
+            RememberSecret = ReadJsonNullableBool(cfg, "rememberSecret")
+        };
+    }
+
+    private static RouterSshService.RouterPushPayload ReadRouterPushPayload(JsonElement root)
+    {
+        if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
+        {
+            return new RouterSshService.RouterPushPayload();
+        }
+
+        return new RouterSshService.RouterPushPayload
+        {
+            ProfileMode = ReadJsonString(payload, "profileMode"),
+            ProfileFileName = ReadJsonString(payload, "profileFileName"),
+            YamlContent = ReadJsonString(payload, "yamlContent"),
+            DeployScript = ReadJsonString(payload, "deployScript"),
+            ApplyUci = ReadJsonBool(payload, "applyUci", fallback: true),
+            ApplyStaticDhcp = ReadJsonBool(payload, "applyStaticDhcp", fallback: true),
+            DisableFlowOffload = ReadJsonBool(payload, "disableFlowOffload", fallback: true),
+            RestartNikki = ReadJsonBool(payload, "restartNikki", fallback: true)
+        };
+    }
+
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         var type = string.Empty;
@@ -282,6 +341,89 @@ internal sealed class MainForm : Form
                     ApplyWindowTheme(isDark, bgHex);
                     return;
                 }
+
+                case "router-config-init":
+                    PostBridgeMessage(new
+                    {
+                        type = "router-config-loaded",
+                        config = RouterConfigStore.LoadPublicConfig()
+                    });
+                    return;
+
+                case "router-config-save":
+                {
+                    var cfg = ReadRouterConfigInput(root) ?? new RouterConfigStore.RouterConfigInput();
+                    var clearSavedSecret = ReadJsonBool(root, "clearSavedSecret", fallback: false);
+                    var saved = RouterConfigStore.SaveConfig(cfg, clearSavedSecret);
+                    PostBridgeMessage(new
+                    {
+                        type = "router-config-loaded",
+                        config = saved
+                    });
+                    return;
+                }
+
+                case "router-pick-key":
+                {
+                    var currentPath = ReadJsonString(root, "currentPath");
+                    if (string.IsNullOrWhiteSpace(currentPath))
+                    {
+                        currentPath = RouterConfigStore.LoadPublicConfig().KeyPath;
+                    }
+                    var picked = RouterConfigStore.PickKeyFile(this, currentPath);
+                    if (!string.IsNullOrEmpty(picked))
+                    {
+                        PostBridgeMessage(new { type = "router-key-path", path = picked });
+                    }
+                    return;
+                }
+
+                case "router-test":
+                {
+                    requestId = ReadJsonString(root, "requestId");
+                    var cfg = ReadRouterConfigInput(root);
+                    var trustFp = ReadJsonString(root, "trustFingerprint");
+                    await HandleRouterTestAsync(requestId, cfg, trustFp);
+                    return;
+                }
+
+                case "router-fetch-devices":
+                {
+                    requestId = ReadJsonString(root, "requestId");
+                    var cfg = ReadRouterConfigInput(root);
+                    var trustFp = ReadJsonString(root, "trustFingerprint");
+                    await HandleRouterFetchDevicesAsync(requestId, cfg, trustFp);
+                    return;
+                }
+
+                case "router-pull-config":
+                {
+                    requestId = ReadJsonString(root, "requestId");
+                    var cfg = ReadRouterConfigInput(root);
+                    var trustFp = ReadJsonString(root, "trustFingerprint");
+                    await HandleRouterPullConfigAsync(requestId, cfg, trustFp);
+                    return;
+                }
+
+                case "router-push-deploy":
+                {
+                    requestId = ReadJsonString(root, "requestId");
+                    var cfg = ReadRouterConfigInput(root);
+                    var trustFp = ReadJsonString(root, "trustFingerprint");
+                    var payload = ReadRouterPushPayload(root);
+                    await HandleRouterPushDeployAsync(requestId, cfg, trustFp, payload);
+                    return;
+                }
+
+                case "router-rollback":
+                {
+                    requestId = ReadJsonString(root, "requestId");
+                    var cfg = ReadRouterConfigInput(root);
+                    var backupId = ReadJsonString(root, "backupId");
+                    var trustFp = ReadJsonString(root, "trustFingerprint");
+                    await HandleRouterRollbackAsync(requestId, cfg, backupId, trustFp);
+                    return;
+                }
             }
         }
         catch (Exception ex)
@@ -300,6 +442,10 @@ internal sealed class MainForm : Form
                     userinfo = (object?)null,
                     error = "订阅拉取异常：" + ex.Message
                 });
+            }
+            else if (type.StartsWith("router-", StringComparison.Ordinal))
+            {
+                PostRouterActionError(type, requestId, "路由器通信异常：" + ex.Message);
             }
             else if (type.StartsWith("export-", StringComparison.Ordinal))
             {
@@ -468,6 +614,304 @@ internal sealed class MainForm : Form
         finally
         {
             _exportLock.Release();
+        }
+    }
+
+    /* ---- 路由器 SSH 双向通信桥接（v1.3.0） ---- */
+
+    private void PostRouterFingerprintPrompt(string requestId, RouterSshService.RouterFingerprintUntrustedException fpEx)
+    {
+        PostBridgeMessage(new
+        {
+            type = "router-fingerprint-prompt",
+            requestId,
+            host = fpEx.Host,
+            port = fpEx.Port,
+            fingerprint = fpEx.Fingerprint,
+            previousFingerprint = fpEx.PreviousFingerprint,
+            keyType = fpEx.KeyType,
+            action = fpEx.Action
+        });
+    }
+
+    private void PostRouterActionError(string action, string requestId, string error)
+    {
+        switch (action)
+        {
+            case "router-test":
+                PostBridgeMessage(new { type = "router-test-result", requestId, ok = false, error, health = (object?)null });
+                break;
+            case "router-fetch-devices":
+                PostBridgeMessage(new { type = "router-devices-result", requestId, ok = false, error, devices = (object?)null });
+                break;
+            case "router-pull-config":
+                PostBridgeMessage(new { type = "router-pull-result", requestId, ok = false, error, data = (object?)null });
+                break;
+            case "router-push-deploy":
+                PostBridgeMessage(new
+                {
+                    type = "router-push-result",
+                    requestId,
+                    ok = false,
+                    abortedAtPrecheck = false,
+                    backupId = string.Empty,
+                    error,
+                    log = string.Empty,
+                    verification = (object?)null
+                });
+                break;
+            case "router-rollback":
+                PostBridgeMessage(new
+                {
+                    type = "router-rollback-result",
+                    requestId,
+                    ok = false,
+                    error,
+                    log = string.Empty,
+                    nikkiStatus = string.Empty
+                });
+                break;
+            default:
+                PostBridgeMessage(new { type = "router-test-result", requestId, ok = false, error, health = (object?)null });
+                break;
+        }
+    }
+
+    private async Task HandleRouterTestAsync(
+        string requestId,
+        RouterConfigStore.RouterConfigInput? configInput,
+        string? trustFingerprint)
+    {
+        if (!_routerLock.Wait(0))
+        {
+            PostRouterActionError("router-test", requestId, "已有路由器 SSH 操作正在进行中，请稍候完成后重试。");
+            return;
+        }
+
+        try
+        {
+            var (health, _) = await RouterSshService.TestConnectionAsync(
+                configInput,
+                trustFingerprint,
+                _lifetimeCts.Token);
+            PostBridgeMessage(new
+            {
+                type = "router-test-result",
+                requestId,
+                ok = true,
+                error = (string?)null,
+                health
+            });
+        }
+        catch (RouterSshService.RouterFingerprintUntrustedException fpEx)
+        {
+            PostRouterFingerprintPrompt(requestId, fpEx);
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+            // 窗口关闭时静默退出。
+        }
+        catch (Exception ex)
+        {
+            PostRouterActionError("router-test", requestId, ex.Message);
+        }
+        finally
+        {
+            _routerLock.Release();
+        }
+    }
+
+    private async Task HandleRouterFetchDevicesAsync(
+        string requestId,
+        RouterConfigStore.RouterConfigInput? configInput,
+        string? trustFingerprint)
+    {
+        if (!_routerLock.Wait(0))
+        {
+            PostRouterActionError("router-fetch-devices", requestId, "已有路由器 SSH 操作正在进行中，请稍候完成后重试。");
+            return;
+        }
+
+        try
+        {
+            var (devices, _) = await RouterSshService.FetchDevicesAsync(
+                configInput,
+                trustFingerprint,
+                _lifetimeCts.Token);
+            PostBridgeMessage(new
+            {
+                type = "router-devices-result",
+                requestId,
+                ok = true,
+                error = (string?)null,
+                devices
+            });
+        }
+        catch (RouterSshService.RouterFingerprintUntrustedException fpEx)
+        {
+            PostRouterFingerprintPrompt(requestId, fpEx);
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+            // 窗口关闭时静默退出。
+        }
+        catch (Exception ex)
+        {
+            PostRouterActionError("router-fetch-devices", requestId, ex.Message);
+        }
+        finally
+        {
+            _routerLock.Release();
+        }
+    }
+
+    private async Task HandleRouterPullConfigAsync(
+        string requestId,
+        RouterConfigStore.RouterConfigInput? configInput,
+        string? trustFingerprint)
+    {
+        if (!_routerLock.Wait(0))
+        {
+            PostRouterActionError("router-pull-config", requestId, "已有路由器 SSH 操作正在进行中，请稍候完成后重试。");
+            return;
+        }
+
+        try
+        {
+            var (data, _) = await RouterSshService.PullConfigAsync(
+                configInput,
+                trustFingerprint,
+                _lifetimeCts.Token);
+            PostBridgeMessage(new
+            {
+                type = "router-pull-result",
+                requestId,
+                ok = true,
+                error = (string?)null,
+                data
+            });
+        }
+        catch (RouterSshService.RouterFingerprintUntrustedException fpEx)
+        {
+            PostRouterFingerprintPrompt(requestId, fpEx);
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+            // 窗口关闭时静默退出。
+        }
+        catch (Exception ex)
+        {
+            PostRouterActionError("router-pull-config", requestId, ex.Message);
+        }
+        finally
+        {
+            _routerLock.Release();
+        }
+    }
+
+    private async Task HandleRouterPushDeployAsync(
+        string requestId,
+        RouterConfigStore.RouterConfigInput? configInput,
+        string? trustFingerprint,
+        RouterSshService.RouterPushPayload payload)
+    {
+        if (!_routerLock.Wait(0))
+        {
+            PostRouterActionError("router-push-deploy", requestId, "已有路由器 SSH 操作正在进行中，请稍候完成后重试。");
+            return;
+        }
+
+        try
+        {
+            var result = await RouterSshService.PushDeployAsync(
+                configInput,
+                trustFingerprint,
+                payload,
+                (stage, status, message) => PostBridgeMessage(new
+                {
+                    type = "router-push-progress",
+                    requestId,
+                    stage,
+                    status,
+                    message
+                }),
+                _lifetimeCts.Token);
+
+            PostBridgeMessage(new
+            {
+                type = "router-push-result",
+                requestId,
+                ok = result.Ok,
+                abortedAtPrecheck = result.AbortedAtPrecheck,
+                backupId = result.BackupId,
+                error = result.Error,
+                log = result.Log,
+                verification = result.Verification
+            });
+        }
+        catch (RouterSshService.RouterFingerprintUntrustedException fpEx)
+        {
+            PostRouterFingerprintPrompt(requestId, fpEx);
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+            // 窗口关闭时静默退出。
+        }
+        catch (Exception ex)
+        {
+            PostRouterActionError("router-push-deploy", requestId, ex.Message);
+        }
+        finally
+        {
+            _routerLock.Release();
+        }
+    }
+
+    private async Task HandleRouterRollbackAsync(
+        string requestId,
+        RouterConfigStore.RouterConfigInput? configInput,
+        string backupId,
+        string? trustFingerprint)
+    {
+        if (!_routerLock.Wait(0))
+        {
+            PostRouterActionError("router-rollback", requestId, "已有路由器 SSH 操作正在进行中，请稍候完成后重试。");
+            return;
+        }
+
+        try
+        {
+            var result = await RouterSshService.RollbackAsync(
+                configInput,
+                backupId,
+                trustFingerprint,
+                _lifetimeCts.Token);
+
+            PostBridgeMessage(new
+            {
+                type = "router-rollback-result",
+                requestId,
+                ok = result.Ok,
+                error = result.Error,
+                log = result.Log,
+                nikkiStatus = result.NikkiStatus
+            });
+        }
+        catch (RouterSshService.RouterFingerprintUntrustedException fpEx)
+        {
+            PostRouterFingerprintPrompt(requestId, fpEx);
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+            // 窗口关闭时静默退出。
+        }
+        catch (Exception ex)
+        {
+            PostRouterActionError("router-rollback", requestId, ex.Message);
+        }
+        finally
+        {
+            _routerLock.Release();
         }
     }
 
@@ -745,6 +1189,7 @@ internal sealed class MainForm : Form
             _verifyLock.Dispose();
             _exportLock.Dispose();
             _workspaceLock.Dispose();
+            _routerLock.Dispose();
             _fetchConcurrency.Dispose();
             _smokeTimer.Dispose();
         }

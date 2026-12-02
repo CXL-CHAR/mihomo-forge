@@ -15,7 +15,7 @@ export const DropdownMenuContent = React.forwardRef<
       sideOffset={sideOffset}
       align={align}
       className={cn(
-        "z-50 min-w-48 overflow-hidden rounded-2xl border border-outline-variant/60 bg-surface-lowest p-1.5 text-on-surface shadow-xl",
+        "glass-drawer-shell z-50 min-w-44 overflow-hidden rounded-[14px] p-1 text-on-surface",
         className
       )}
       {...props}
@@ -31,8 +31,8 @@ export const DropdownMenuItem = React.forwardRef<
   <DropdownPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex cursor-pointer select-none items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] outline-none transition-colors data-[highlighted]:bg-surface-high",
-      danger && "text-error data-[highlighted]:bg-error-container/60",
+      "relative flex cursor-pointer select-none items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-[13px] outline-none transition-colors data-[highlighted]:bg-[var(--mf-nav-active-bg)] data-[highlighted]:text-on-surface",
+      danger && "text-error data-[highlighted]:bg-error-container data-[highlighted]:text-on-error-container",
       className
     )}
     {...props}
@@ -41,5 +41,7 @@ export const DropdownMenuItem = React.forwardRef<
 DropdownMenuItem.displayName = "DropdownMenuItem";
 
 export const DropdownMenuSeparator: React.FC<{ className?: string }> = ({ className }) => (
-  <DropdownPrimitive.Separator className={cn("my-1 h-px bg-outline-variant/50", className)} />
+  <DropdownPrimitive.Separator
+    className={cn("my-1 h-px bg-[var(--mf-divider)]", className)}
+  />
 );

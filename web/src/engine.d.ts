@@ -27,6 +27,49 @@ declare module "@engine" {
   export const DEFAULT_BOOTSTRAP_DNS: string[];
   export const DEFAULT_FULL_CONFIG: { base: "verge" | "mihomo"; tun: boolean };
 
+  export const NIKKI_PROFILE_MODES: readonly ["standalone", "mixin"];
+  export const NIKKI_PROXY_MODES: readonly ["tproxy", "redirect-tun"];
+  export const NIKKI_MEMBER_GROUP_PRESETS: readonly ["simple", "regions"];
+  export const NIKKI_MEMBER_RULE_PRESETS: readonly ["cn-direct", "global", "gfw", "direct"];
+  export const NIKKI_FALLBACK_ACTIONS: readonly ["DIRECT", "REJECT"];
+  export const DEFAULT_NIKKI_DNS_PORT: number;
+  export const DEFAULT_NIKKI_PROFILE_FILE: string;
+  export interface NikkiDevice {
+    name: string;
+    ip: string;
+    mac: string;
+    staticDhcp: boolean;
+  }
+  export interface NikkiMember {
+    id: string;
+    name: string;
+    role: "owner" | "member";
+    enabled: boolean;
+    devices: NikkiDevice[];
+    providers: string[];
+    groupPreset: "owner-full" | "simple" | "regions";
+    rulePreset: "owner-full" | "cn-direct" | "global" | "gfw" | "direct";
+    includeDirectToggle: boolean;
+    sourceProfileId?: string;
+    sourceProfileName?: string;
+    importMode?: "full" | "providers-only";
+    importedProject?: Record<string, unknown> | null;
+  }
+  export interface NikkiConfig {
+    enabled: boolean;
+    profileMode: "standalone" | "mixin";
+    proxyMode: "tproxy" | "redirect-tun";
+    dnsListenPort: number;
+    ipv6: boolean;
+    routerProxy: boolean;
+    disableFlowOffload: boolean;
+    lowMemory: boolean;
+    fallbackAction: "DIRECT" | "REJECT";
+    profileFileName: string;
+    members: NikkiMember[];
+  }
+  export const DEFAULT_NIKKI_CONFIG: NikkiConfig;
+
   export const BUILTIN_RULE_PROVIDER_IDS: string[];
   export const RULE_PROVIDER_DEFS: Record<string, {
     type: string;
@@ -74,18 +117,63 @@ declare module "@engine" {
     interval: number;
   }>;
 
+  export type RuleMirrorPresetId = "fastly" | "jsdelivr" | "github" | "ghproxy" | "custom";
+  export interface RuleMirrorPreset {
+    id: RuleMirrorPresetId;
+    label: string;
+    desc: string;
+  }
+  export const DEFAULT_GHPROXY_PREFIX: string;
+  export const RULE_MIRROR_PRESETS: RuleMirrorPreset[];
+
+  export interface ImportedRuleProviderBlock {
+    name: string;
+    behavior: string;
+    format: string;
+    url: string;
+    interval: string;
+    lines: string[];
+    text: string;
+  }
+  export interface ImportedRuleProviderPatch {
+    name?: string;
+    url?: string;
+    behavior?: string;
+    format?: string;
+    interval?: number | string | null;
+  }
+  export interface RewriteRuleProviderMirrorResult {
+    url: string;
+    changed: boolean;
+    supported: boolean;
+  }
+  export interface RewriteImportedRuleProvidersResult {
+    text: string;
+    changedCount: number;
+    matchedCount: number;
+  }
+
   export function ruleProviderUrl(source: unknown, name: string): string;
   export function ruleProviderPath(name: string, format: string): string;
   export function parseImportedRuleProviderNames(text: string): string[];
-  export function parseImportedRuleProviderBlocks(text: string): Array<{
-    name: string;
-    behavior?: string;
-    format?: string;
-    url?: string;
-    interval?: string;
-    lines: string[];
-  }>;
-  export function removeImportedRuleProvider(text: string, name: string): string;
+  export function parseImportedRuleProviderBlocks(text: string): ImportedRuleProviderBlock[];
+  export function removeImportedRuleProvider(text: string, name: string | string[]): string;
+  export function updateImportedRuleProvider(
+    text: string,
+    targetName: string,
+    patch: ImportedRuleProviderPatch
+  ): string;
+  export function rewriteRuleProviderMirrorUrl(
+    url: string,
+    mirrorId: RuleMirrorPresetId | string,
+    customPrefix?: string
+  ): RewriteRuleProviderMirrorResult;
+  export function rewriteImportedRuleProvidersMirror(
+    text: string,
+    mirrorId: RuleMirrorPresetId | string,
+    customPrefix?: string
+  ): RewriteImportedRuleProvidersResult;
+  export function decodeLegacyUnicodeEscapes(text: string | null | undefined): string;
   export function defaultRuleItems(): Array<{ raw: string; source: "default"; modified?: boolean }>;
   export const DEFAULT_RULE_ITEMS: Array<{ raw: string; source: "default" }>;
   export function normalizeRegionOrder(order: unknown): string[];
@@ -187,6 +275,7 @@ declare module "@engine" {
   export function ruleProviderNames(project: unknown): string[];
   export function defaultProject(): Record<string, unknown>;
   export function normalizeCustomGroups(raw: unknown): Array<Record<string, unknown>>;
+  export function normalizeNikkiConfig(raw: unknown, project?: unknown): NikkiConfig;
   export function normalizeProject(project: unknown): Record<string, unknown>;
 
   export function validateProject(project: unknown): {
@@ -199,10 +288,87 @@ declare module "@engine" {
   export function buildFullConfig(project: unknown, options?: { now?: Date; base?: string; tun?: boolean }): string;
   export function buildScript(project: unknown): string;
   export function buildOverrideScript(project: unknown, options?: { now?: Date }): string;
-  export function buildArtifacts(project: unknown, options?: { now?: Date }): {
+  export function buildNikkiConfig(
+    project: unknown,
+    options?: { now?: Date; carrierYaml?: string }
+  ): string;
+  export function buildNikkiMixin(project: unknown, options?: { now?: Date }): string;
+  export function buildNikkiDeployScript(project: unknown, options?: { now?: Date }): string;
+  export function verifyNikkiConfig(yamlText: string, project: unknown): void;
+
+  export interface PulledNikkiUciState {
+    enabled?: boolean;
+    profile?: string;
+    tcpMode?: string;
+    udpMode?: string;
+    ipv4Proxy?: boolean;
+    ipv6Proxy?: boolean;
+    ipv4DnsHijack?: boolean;
+    ipv6DnsHijack?: boolean;
+    routerProxy?: boolean;
+    dnsListen?: string;
+    mixinFileContent?: boolean;
+    geodataLoader?: string;
+    flowOffloading?: boolean;
+    flowOffloadingHw?: boolean;
+    lanWhitelistIps?: string[];
+    lanWhitelistMacs?: string[];
+  }
+
+  export interface PulledDhcpHost {
+    name: string;
+    ip: string;
+    mac: string;
+  }
+
+  export interface ParsePulledNikkiInput {
+    profileYaml?: string;
+    mixinYaml?: string;
+    profileFileName?: string;
+    uciState?: PulledNikkiUciState;
+    dhcpHosts?: PulledDhcpHost[];
+  }
+
+  export interface ParsedPulledNikkiState {
+    ok: boolean;
+    hasForgeMeta: boolean;
+    nikki: NikkiConfig;
+    ownerProjectPatch: {
+      providers: Array<Record<string, unknown>>;
+      carrierProvider: string;
+      customNodes: Array<Record<string, unknown>>;
+      customRuleProviders: Array<Record<string, unknown>>;
+      builtinRuleProviders: Record<string, boolean>;
+      ruleItems: Array<{
+        raw: string;
+        source: "default" | "custom" | "imported";
+        modified?: boolean;
+        disabled?: boolean;
+      }>;
+    };
+    carrierYaml: string;
+    summary: {
+      memberCount: number;
+      deviceCount: number;
+      providerCount: number;
+      inlineProxyCount: number;
+      hostsCount: number;
+      ruleProviderCount: number;
+      ruleCount: number;
+      warnings: string[];
+    };
+  }
+
+  export function parsePulledNikkiState(input: ParsePulledNikkiInput): ParsedPulledNikkiState;
+  export function buildArtifacts(
+    project: unknown,
+    options?: { now?: Date; carrierYaml?: string }
+  ): {
     merge: string;
     script: string;
     override: string;
+    nikki?: string;
+    nikkiDeploy?: string;
     meta: {
       providers: number;
       regions: number;

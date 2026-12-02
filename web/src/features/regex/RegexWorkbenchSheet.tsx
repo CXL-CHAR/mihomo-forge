@@ -180,7 +180,12 @@ export const RegexWorkbenchSheet: React.FC = () => {
 
   const testEval = useMemo(() => {
     if (!built.pattern || built.error || jsCompile.error || !jsCompile.re) {
-      return { hits: 0, misses: 0, total: activePool.length, rows: [] as Array<{ name: string; providerId: string; hit: boolean }> };
+      return {
+        hits: 0,
+        misses: 0,
+        total: activePool.length,
+        rows: [] as Array<{ name: string; providerId: string; hit: boolean }>
+      };
     }
     let hits = 0;
     const rows = activePool.map((item) => {
@@ -260,7 +265,14 @@ export const RegexWorkbenchSheet: React.FC = () => {
         type === "keyword"
           ? { type: "keyword", keywords: "" }
           : type === "charset"
-            ? { type: "charset", charset: defaultCharsetSpec(), quant: "plus", count: "1", min: "1", max: "" }
+            ? {
+                type: "charset",
+                charset: defaultCharsetSpec(),
+                quant: "plus",
+                count: "1",
+                min: "1",
+                max: ""
+              }
             : { type: "raw", raw: "" }
       ]
     }));
@@ -308,23 +320,24 @@ export const RegexWorkbenchSheet: React.FC = () => {
               const ok = await copyToClipboard(built.pattern);
               pushToast({ level: ok ? "ok" : "error", title: ok ? "已复制生成的正则" : "复制失败" });
             }}
+            className="rounded-[9px]"
           >
             <Copy className="h-3.5 w-3.5" />
             复制结果
           </Button>
-          <Button variant="outlined" onClick={closeRegex}>
+          <Button variant="outlined" onClick={closeRegex} className="rounded-[9px]">
             取消
           </Button>
-          <Button variant="filled" disabled={!canApply} onClick={handleApply}>
+          <Button variant="filled" disabled={!canApply} onClick={handleApply} className="rounded-[9px]">
             <Sparkles className="h-4 w-4" />
             应用到字段
           </Button>
         </>
       }
     >
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* 左栏：构建器 */}
-        <div className="space-y-4">
+        <div className="glass-surface-subtle rounded-[14px] p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <SegmentedTabs
               layoutId="regex-mode-tabs"
@@ -350,6 +363,7 @@ export const RegexWorkbenchSheet: React.FC = () => {
                   append: false
                 }))
               }
+              className="rounded-[8px]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               重置
@@ -357,16 +371,18 @@ export const RegexWorkbenchSheet: React.FC = () => {
           </div>
 
           {state.mode === "keyword" ? (
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               <div>
-                <div className="text-xs font-medium text-on-surface-variant mb-1.5">常用关键词模板</div>
+                <div className="text-xs font-medium text-[var(--mf-ink-secondary)] mb-1.5">
+                  常用关键词模板
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {REGEX_TEMPLATES.map((tpl) => (
                     <button
                       key={tpl.id}
                       type="button"
                       onClick={() => setState((prev) => ({ ...prev, keywords: tpl.keywords }))}
-                      className="rounded-full bg-surface-container px-2.5 py-1 text-xs text-on-surface hover:bg-primary-container hover:text-on-primary-container cursor-pointer transition-colors"
+                      className="rounded-full bg-[var(--mf-card-bg)] border border-[var(--mf-divider)] px-2.5 py-1 text-xs text-on-surface hover:bg-[var(--mf-nav-active-bg)] cursor-pointer transition-colors"
                     >
                       {tpl.label}
                     </button>
@@ -375,7 +391,7 @@ export const RegexWorkbenchSheet: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-on-surface mb-1">
+                <label className="block text-xs font-medium text-on-surface mb-1.5">
                   关键词列表（每行一个，自动转义特殊字符）
                 </label>
                 <Textarea
@@ -387,9 +403,11 @@ export const RegexWorkbenchSheet: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3 rounded-2xl bg-surface-low p-3 border border-outline-variant/40">
+              <div className="grid grid-cols-2 gap-3 rounded-[12px] border border-[var(--mf-divider)] bg-[var(--mf-card-bg)] p-3">
                 <div>
-                  <div className="text-[11px] font-medium text-on-surface-variant mb-1">匹配位置</div>
+                  <div className="text-[11px] font-medium text-[var(--mf-ink-secondary)] mb-1">
+                    匹配位置
+                  </div>
                   <Select
                     value={state.pos}
                     disabled={state.append}
@@ -402,8 +420,8 @@ export const RegexWorkbenchSheet: React.FC = () => {
                     ]}
                   />
                 </div>
-                <div className="flex flex-col justify-between gap-2">
-                  <label className="flex items-center justify-between text-xs">
+                <div className="flex flex-col justify-between gap-2 text-on-surface">
+                  <label className="flex items-center justify-between text-xs cursor-pointer">
                     <span>忽略大小写 (?i)</span>
                     <Switch
                       checked={state.caseInsensitive}
@@ -411,7 +429,7 @@ export const RegexWorkbenchSheet: React.FC = () => {
                     />
                   </label>
                   {regexRequest?.appendAvailable && (
-                    <label className="flex items-center justify-between text-xs">
+                    <label className="flex items-center justify-between text-xs cursor-pointer">
                       <span>追加到现有地区正则</span>
                       <Switch
                         checked={state.append}
@@ -424,23 +442,38 @@ export const RegexWorkbenchSheet: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="flex flex-wrap gap-2">
-                <Button variant="tonal" size="sm" onClick={() => addBlock("keyword")}>
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={() => addBlock("keyword")}
+                  className="rounded-[8px]"
+                >
                   <Plus className="h-3.5 w-3.5" />
                   关键词块
                 </Button>
-                <Button variant="tonal" size="sm" onClick={() => addBlock("charset")}>
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={() => addBlock("charset")}
+                  className="rounded-[8px]"
+                >
                   <Plus className="h-3.5 w-3.5" />
                   字符集块
                 </Button>
-                <Button variant="tonal" size="sm" onClick={() => addBlock("raw")}>
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={() => addBlock("raw")}
+                  className="rounded-[8px]"
+                >
                   <Plus className="h-3.5 w-3.5" />
                   原样正则块
                 </Button>
               </div>
 
               {state.blocks.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-outline-variant p-6 text-center text-xs text-on-surface-variant">
+                <div className="rounded-[12px] border border-dashed border-[var(--mf-divider)] bg-[var(--mf-card-bg)] p-6 text-center text-xs text-[var(--mf-ink-muted)]">
                   点击上方按钮按顺序添加片段（关键词 / 字符集 / 原样正则）。
                 </div>
               ) : (
@@ -448,30 +481,42 @@ export const RegexWorkbenchSheet: React.FC = () => {
                   {state.blocks.map((block, idx) => (
                     <div
                       key={idx}
-                      className="rounded-2xl border border-outline-variant/50 bg-surface-low p-3 space-y-2"
+                      className="rounded-[12px] border border-[var(--mf-divider)] bg-[var(--mf-card-bg)] p-3 space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <Badge variant="primary">
-                          #{idx + 1} · {block.type === "keyword" ? "关键词" : block.type === "charset" ? "字符集" : "原样"}
+                          #{idx + 1} ·{" "}
+                          {block.type === "keyword"
+                            ? "关键词"
+                            : block.type === "charset"
+                              ? "字符集"
+                              : "原样"}
                         </Badge>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-0.5">
                           <Button
                             variant="text"
-                            size="sm"
+                            size="icon"
                             disabled={idx === 0}
                             onClick={() => moveBlock(idx, -1)}
+                            className="h-7 w-7"
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
                           </Button>
                           <Button
                             variant="text"
-                            size="sm"
+                            size="icon"
                             disabled={idx === state.blocks.length - 1}
                             onClick={() => moveBlock(idx, 1)}
+                            className="h-7 w-7"
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
                           </Button>
-                          <Button variant="danger" size="sm" onClick={() => removeBlock(idx)}>
+                          <Button
+                            variant="text"
+                            size="icon"
+                            onClick={() => removeBlock(idx)}
+                            className="h-7 w-7 text-[var(--mf-ink-muted)] hover:text-error hover:bg-error-container"
+                          >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         </div>
@@ -520,10 +565,10 @@ export const RegexWorkbenchSheet: React.FC = () => {
                                     })
                                   }
                                   className={cn(
-                                    "rounded-full px-2 py-0.5 text-[11px] font-medium cursor-pointer border",
+                                    "rounded-full px-2 py-0.5 text-[11px] font-medium cursor-pointer border transition-colors",
                                     on
-                                      ? "bg-primary-container text-on-primary-container border-primary/40"
-                                      : "bg-surface-lowest text-on-surface-variant border-outline-variant/60"
+                                      ? "btn-liquid-primary border-transparent"
+                                      : "bg-[var(--mf-pill-subtle)] text-[var(--mf-ink-secondary)] border-[var(--mf-divider)]"
                                   )}
                                 >
                                   {lbl}
@@ -565,7 +610,7 @@ export const RegexWorkbenchSheet: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex items-center justify-between rounded-2xl bg-surface-low px-3.5 py-2.5 text-xs">
+              <div className="flex items-center justify-between rounded-[10px] border border-[var(--mf-divider)] bg-[var(--mf-card-bg)] px-3.5 py-2.5 text-xs text-on-surface">
                 <span>忽略大小写 (?i)</span>
                 <Switch
                   checked={state.caseInsensitive}
@@ -577,8 +622,10 @@ export const RegexWorkbenchSheet: React.FC = () => {
 
           {/* 最近使用 */}
           {recent.length > 0 && (
-            <div>
-              <div className="text-[11px] font-medium text-on-surface-variant mb-1.5">最近应用记录</div>
+            <div className="pt-2.5 border-t border-[var(--mf-divider)]">
+              <div className="text-[11px] font-medium text-[var(--mf-ink-secondary)] mb-1.5">
+                最近应用记录
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 {recent.map((r, i) => (
                   <button
@@ -597,7 +644,7 @@ export const RegexWorkbenchSheet: React.FC = () => {
                         append: false
                       }))
                     }
-                    className="max-w-full truncate rounded-full bg-surface-container px-2.5 py-1 font-mono text-[11px] text-on-surface-variant hover:bg-primary-container hover:text-on-primary-container cursor-pointer"
+                    className="max-w-full truncate rounded-full bg-[var(--mf-card-bg)] border border-[var(--mf-divider)] px-2.5 py-1 font-mono text-[11px] text-[var(--mf-ink-secondary)] hover:text-on-surface hover:bg-[var(--mf-nav-active-bg)] cursor-pointer transition-colors"
                     title={r.output}
                   >
                     {r.targetLabel}: {r.output.slice(0, 32)}
@@ -609,20 +656,29 @@ export const RegexWorkbenchSheet: React.FC = () => {
         </div>
 
         {/* 右栏：生成结果 & 真实节点测试 */}
-        <div className="space-y-3">
+        <div className="glass-surface-subtle rounded-[14px] p-4 space-y-3">
           <div>
-            <div className="text-xs font-medium text-on-surface mb-1">生成结果（Go RE2）</div>
-            <Textarea mono readOnly rows={2} value={built.pattern} placeholder="生成的正则将显示在这里…" />
+            <div className="text-xs font-semibold text-on-surface mb-1.5">生成结果（Go RE2）</div>
+            <Textarea
+              mono
+              readOnly
+              rows={2}
+              value={built.pattern}
+              placeholder="生成的正则将显示在这里…"
+            />
             {(built.error || built.re2.length > 0) && (
-              <div className="mt-1.5 rounded-xl bg-error-container px-3 py-2 text-xs text-on-error-container">
-                {built.error ||
-                  `mihomo 使用 Go RE2，不支持该语法：${built.re2.join("、")}，已禁止应用。`}
+              <div className="mt-1.5 tip-strip-danger flex items-stretch gap-2 rounded-r-lg px-3 py-2 text-xs text-on-error-container">
+                <span className="w-[2px] shrink-0 rounded-full bg-error" />
+                <span>
+                  {built.error ||
+                    `mihomo 使用 Go RE2，不支持该语法：${built.re2.join("、")}，已禁止应用。`}
+                </span>
               </div>
             )}
           </div>
 
           {/* 节点源切换 & 命中过滤 */}
-          <div className="space-y-2 rounded-2xl bg-surface-low p-3 border border-outline-variant/40">
+          <div className="space-y-2.5 rounded-[12px] border border-[var(--mf-divider)] bg-[var(--mf-card-bg)] p-3">
             <Select
               aria-label="测试节点来源"
               value={testSource}
@@ -642,10 +698,10 @@ export const RegexWorkbenchSheet: React.FC = () => {
                   type="button"
                   onClick={() => setTestFilter(pill.id)}
                   className={cn(
-                    "rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors",
+                    "rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors border",
                     testFilter === pill.id
-                      ? "bg-primary text-on-primary"
-                      : "bg-surface-container text-on-surface-variant hover:text-on-surface"
+                      ? "btn-liquid-primary border-transparent"
+                      : "bg-[var(--mf-pill-subtle)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
                   )}
                 >
                   {pill.label}
@@ -664,7 +720,7 @@ export const RegexWorkbenchSheet: React.FC = () => {
             />
           )}
 
-          <div className="text-xs text-on-surface-variant">
+          <div className="text-xs text-[var(--mf-ink-secondary)]">
             {built.pattern && !built.error && !jsCompile.error
               ? activePool.length > 0
                 ? `命中 ${testEval.hits} / ${testEval.total}${testSource === "manual" ? " 行" : " 个真实节点"}（JS 近似预览，以 mihomo Go RE2 为准）`
@@ -672,15 +728,15 @@ export const RegexWorkbenchSheet: React.FC = () => {
               : "输入关键词后将在此实时显示节点命中情况。"}
           </div>
 
-          <ul className="max-h-64 space-y-1 overflow-y-auto rounded-2xl border border-outline-variant/45 bg-surface-lowest p-2">
+          <ul className="max-h-64 overflow-y-auto rounded-[12px] border border-[var(--mf-divider)] bg-[var(--mf-card-bg)] divide-y divide-[var(--mf-divider)]">
             {visibleRows.map((row, idx) => (
               <li
                 key={`${row.providerId}-${row.name}-${idx}`}
                 className={cn(
-                  "flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs",
+                  "flex items-center justify-between gap-2 px-3 py-1.5 text-xs transition-colors",
                   row.hit
-                    ? "bg-success-container/50 text-on-success-container"
-                    : "text-on-surface-variant opacity-75"
+                    ? "text-on-surface font-medium bg-success-container/50"
+                    : "text-[var(--mf-ink-muted)]"
                 )}
               >
                 <span className="truncate font-mono">
@@ -688,7 +744,7 @@ export const RegexWorkbenchSheet: React.FC = () => {
                   {row.name}
                 </span>
                 {row.providerId && (
-                  <span className="shrink-0 text-[10px] opacity-70 font-mono">
+                  <span className="shrink-0 text-[10px] text-[var(--mf-ink-muted)] font-mono">
                     [{row.providerId}]
                   </span>
                 )}

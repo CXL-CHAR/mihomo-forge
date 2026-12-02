@@ -6,7 +6,9 @@ import {
   CUSTOM_GROUP_TYPES, CUSTOM_GROUP_BUILTIN_PROXIES, CUSTOM_GROUP_LB_STRATEGIES, CUSTOM_GROUP_LB_STRATEGY_DEFAULT,
   FULL_CONFIG_ENHANCED_MODES, RULE_SOURCE_IDS, RULE_PROVIDER_DEFS, BUILTIN_RULE_PROVIDER_IDS,
   RULE_SET_BEHAVIORS, RULE_SET_FORMATS, MATCH_RULE, RULE_SOURCES, RULE_TYPE_MAP,
-  NO_RESOLVE_TYPES, ILLEGAL_GROUP_NAMES, CUSTOM_PROTOCOL_REQUIRED
+  NO_RESOLVE_TYPES, ILLEGAL_GROUP_NAMES, CUSTOM_PROTOCOL_REQUIRED,
+  NIKKI_PROFILE_MODES, NIKKI_PROXY_MODES, NIKKI_MEMBER_GROUP_PRESETS,
+  NIKKI_MEMBER_RULE_PRESETS, NIKKI_FALLBACK_ACTIONS
 } from "./01-constants.mjs";
 import {
   dedupe, hasOwn, selectedRegionCodes, customGroupsOf, groupNameList, compileFilter, parseRuleLine
@@ -647,6 +649,273 @@ function validateCustomGroupsSection(raw, p, errors, warnings) {
   detectGroupReferenceCycles(groupEdges, errors);
 }
 
+function parseIpv4Cidr(input) {
+  const s = String(input == null ? "" : input).trim();
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(s);
+  if (!m) return null;
+  const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return null;
+  const prefix = m[5] === undefined ? 32 : Number(m[5]);
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null;
+  const ipInt = (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
+  const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+  const start = (ipInt & mask) >>> 0;
+  const hostMask = (~mask) >>> 0;
+  const end = (start | hostMask) >>> 0;
+  return { ip: octets.join("."), prefix, start, end };
+}
+
+function validateNikkiSection(raw, p, errors, warnings) {
+  if (raw.nikki === undefined || raw.nikki === null) return;
+  if (typeof raw.nikki !== "object" || Array.isArray(raw.nikki)) {
+    errors.push("nikki 必须是对象");
+    return;
+  }
+  const rawNikki = raw.nikki;
+  if (hasOwn(rawNikki, "enabled") && rawNikki.enabled !== undefined && typeof rawNikki.enabled !== "boolean") {
+    errors.push("nikki.enabled 必须是布尔值: " + JSON.stringify(rawNikki.enabled));
+  }
+  if (!p.nikki || p.nikki.enabled !== true) return;
+
+  if (hasOwn(rawNikki, "profileMode") && rawNikki.profileMode !== undefined && NIKKI_PROFILE_MODES.indexOf(rawNikki.profileMode) < 0) {
+    errors.push("nikki.profileMode 只能是 " + NIKKI_PROFILE_MODES.join(" / ") + ": " + JSON.stringify(rawNikki.profileMode));
+  }
+  if (hasOwn(rawNikki, "proxyMode") && rawNikki.proxyMode !== undefined && NIKKI_PROXY_MODES.indexOf(rawNikki.proxyMode) < 0) {
+    errors.push("nikki.proxyMode 只能是 " + NIKKI_PROXY_MODES.join(" / ") + ": " + JSON.stringify(rawNikki.proxyMode));
+  }
+  if (hasOwn(rawNikki, "fallbackAction") && rawNikki.fallbackAction !== undefined && NIKKI_FALLBACK_ACTIONS.indexOf(rawNikki.fallbackAction) < 0) {
+    errors.push("nikki.fallbackAction 只能是 " + NIKKI_FALLBACK_ACTIONS.join(" / ") + ": " + JSON.stringify(rawNikki.fallbackAction));
+  }
+  if (hasOwn(rawNikki, "dnsListenPort") && rawNikki.dnsListenPort !== undefined && rawNikki.dnsListenPort !== null && rawNikki.dnsListenPort !== "") {
+    const port = Number(rawNikki.dnsListenPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      errors.push("nikki.dnsListenPort 必须是 1..65535 整数: " + JSON.stringify(rawNikki.dnsListenPort));
+    }
+  }
+  if (hasOwn(rawNikki, "profileFileName") && rawNikki.profileFileName !== undefined && rawNikki.profileFileName !== null) {
+    if (typeof rawNikki.profileFileName !== "string") {
+      errors.push("nikki.profileFileName 必须是字符串");
+    } else {
+      const fn = rawNikki.profileFileName.trim();
+      if (fn !== "" && (/[\\/\r\n\0]/.test(fn) || fn.indexOf("..") >= 0)) {
+        errors.push("nikki.profileFileName 不能包含路径分隔符或控制字符: " + JSON.stringify(fn));
+      }
+    }
+  }
+  if (p.nikki.ipv6 === true) {
+    warnings.push("nikki.ipv6 已开启：多人分流依赖 IPv4 SRC-IP-CIDR，IPv6 双栈流量可能绕过成员子规则");
+  }
+
+  if (hasOwn(rawNikki, "members") && rawNikki.members !== undefined && !Array.isArray(rawNikki.members)) {
+    errors.push("nikki.members 必须是数组");
+  } else if (Array.isArray(rawNikki.members)) {
+    rawNikki.members.forEach((rm, idx) => {
+      const rTag = "nikki.members[" + idx + "]";
+      if (!rm || typeof rm !== "object" || Array.isArray(rm)) {
+        errors.push(rTag + " 必须是对象");
+        return;
+      }
+      if (hasOwn(rm, "role") && rm.role !== undefined && rm.role !== "owner" && rm.role !== "member") {
+        errors.push(rTag + ' role 只能是 "owner" 或 "member": ' + JSON.stringify(rm.role));
+      }
+      if (rm.role !== "owner") {
+        if (hasOwn(rm, "groupPreset") && rm.groupPreset !== undefined && NIKKI_MEMBER_GROUP_PRESETS.indexOf(rm.groupPreset) < 0) {
+          errors.push(rTag + " groupPreset 只能是 " + NIKKI_MEMBER_GROUP_PRESETS.join(" / ") + ": " + JSON.stringify(rm.groupPreset));
+        }
+        if (hasOwn(rm, "rulePreset") && rm.rulePreset !== undefined && NIKKI_MEMBER_RULE_PRESETS.indexOf(rm.rulePreset) < 0) {
+          errors.push(rTag + " rulePreset 只能是 " + NIKKI_MEMBER_RULE_PRESETS.join(" / ") + ": " + JSON.stringify(rm.rulePreset));
+        }
+      }
+      if (hasOwn(rm, "devices") && rm.devices !== undefined && !Array.isArray(rm.devices)) {
+        errors.push(rTag + " devices 必须是数组");
+      }
+      if (hasOwn(rm, "providers") && rm.providers !== undefined && !Array.isArray(rm.providers)) {
+        errors.push(rTag + " providers 必须是数组");
+      }
+      if (hasOwn(rm, "importMode") && rm.importMode !== undefined && rm.importMode !== null && rm.importMode !== "") {
+        if (rm.importMode !== "full" && rm.importMode !== "providers-only") {
+          errors.push(rTag + ' importMode 只能是 "full" 或 "providers-only": ' + JSON.stringify(rm.importMode));
+        }
+      }
+      if (hasOwn(rm, "importedProject") && rm.importedProject !== undefined && rm.importedProject !== null) {
+        if (typeof rm.importedProject !== "object" || Array.isArray(rm.importedProject)) {
+          errors.push(rTag + " importedProject 必须是工程对象");
+        }
+      }
+    });
+  }
+
+  const rawMembersArr = Array.isArray(rawNikki.members)
+    ? rawNikki.members.filter((rm) => rm && typeof rm === "object" && !Array.isArray(rm))
+    : [];
+  const rawHadOwner = rawMembersArr.some((rm) => rm.role === "owner");
+  const rawMemberOffset = rawHadOwner ? 0 : 1;
+
+  const availableProviderIds = new Set(p.providers.map((prov) => prov.id).filter(Boolean));
+  if (p.customNodes.length > 0) availableProviderIds.add("p_custom");
+
+  const seenMemberIds = new Set();
+  const cidrEntries = [];
+  const rootCarrierHolders = [];
+  const allCarrierHolders = [];
+  let ownerCount = 0;
+
+  p.nikki.members.forEach((member, i) => {
+    const tag = "nikki.members[" + i + "]";
+    const memberLabel = member.name || member.id || ("#" + (i + 1));
+    const rawMember = i >= rawMemberOffset ? rawMembersArr[i - rawMemberOffset] : null;
+    if (member.role === "owner") ownerCount += 1;
+
+    if (!member.id || !/^[a-zA-Z0-9_-]+$/.test(member.id)) {
+      errors.push(tag + " id 非法（仅允许字母 / 数字 / _ / -）: " + JSON.stringify(member.id));
+    } else if (seenMemberIds.has(member.id)) {
+      errors.push(tag + " id 重复: " + JSON.stringify(member.id));
+    } else {
+      seenMemberIds.add(member.id);
+    }
+
+    member.devices.forEach((dev, j) => {
+      const dTag = tag + ".devices[" + j + "]";
+      const parsed = parseIpv4Cidr(dev.ip);
+      if (!parsed) {
+        errors.push(dTag + " ip 格式非法（需为合法 IPv4 或 IPv4/CIDR）: " + JSON.stringify(dev.ip));
+      } else {
+        for (const prev of cidrEntries) {
+          if (parsed.start <= prev.end && prev.start <= parsed.end) {
+            if (prev.memberIndex === i) {
+              errors.push(dTag + " IP/CIDR (" + dev.ip + ") 与同一成员下的 " + prev.rawIp + " 重复或重叠");
+            } else {
+              errors.push(dTag + " IP/CIDR (" + dev.ip + ") 与成员 " + JSON.stringify(prev.memberLabel) + " 的 " + prev.rawIp + " 重复或重叠");
+            }
+          }
+        }
+        cidrEntries.push({
+          start: parsed.start,
+          end: parsed.end,
+          rawIp: dev.ip,
+          memberIndex: i,
+          memberLabel
+        });
+      }
+
+      if (dev.mac !== "" && !/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(dev.mac)) {
+        errors.push(dTag + " MAC 地址格式非法: " + JSON.stringify(dev.mac));
+      }
+      if (dev.staticDhcp === true && dev.mac === "") {
+        warnings.push(dTag + " 启用了静态 DHCP 但未填写 MAC 地址，部署脚本将跳过该设备静态租约");
+      }
+      if (dev.staticDhcp === true && parsed && parsed.prefix < 32) {
+        warnings.push(dTag + " 启用了静态 DHCP 但 IP 为网段 CIDR (" + dev.ip + ")，仅单主机 IPv4 可写静态租约");
+      }
+    });
+
+    const hasImported = Boolean(member.importedProject && typeof member.importedProject === "object" && !Array.isArray(member.importedProject));
+    let effectiveProviderCount = 0;
+
+    if (hasImported) {
+      const subSource = (rawMember && rawMember.importedProject && typeof rawMember.importedProject === "object" && !Array.isArray(rawMember.importedProject))
+        ? Object.assign({}, rawMember.importedProject)
+        : Object.assign({}, member.importedProject);
+      delete subSource.nikki;
+      const subReport = validateProject(subSource);
+      for (const subErr of subReport.errors) {
+        errors.push(tag + "（" + memberLabel + "）导入方案校验失败: " + subErr);
+      }
+      for (const subWarn of subReport.warnings) {
+        warnings.push(tag + "（" + memberLabel + "）导入方案提示: " + subWarn);
+      }
+
+      const impProj = member.importedProject;
+      effectiveProviderCount = (impProj.providers || []).length + ((impProj.customNodes || []).length > 0 ? 1 : 0);
+
+      if (impProj.carrierProvider && (impProj.providers || []).some((prov) => prov && prov.id === impProj.carrierProvider)) {
+        if (member.enabled === true) {
+          allCarrierHolders.push({
+            member,
+            memberLabel,
+            carrierId: impProj.carrierProvider,
+            fromImported: true
+          });
+        }
+      }
+
+      if (member.enabled === true && member.importMode !== "providers-only") {
+        for (const prov of impProj.customRuleProviders || []) {
+          const url = String(prov && prov.url ? prov.url : "").trim();
+          if (/^https?:\/\/(?:www\.|raw\.)?github(?:usercontent)?\.com\//i.test(url)) {
+            warnings.push(
+              tag + "（" + memberLabel + "）导入方案的 customRuleProviders " + JSON.stringify(prov.name || url) +
+              " 使用了直连 GitHub 链接，路由器国内首次拉取可能超时，建议改用 CDN 镜像（如 fastly.jsdelivr.net）"
+            );
+          }
+        }
+      }
+    } else {
+      effectiveProviderCount = member.providers.length;
+      for (const pid of member.providers) {
+        if (!availableProviderIds.has(pid)) {
+          errors.push(tag + " providers 引用的机场不存在: " + JSON.stringify(pid));
+        }
+        if (p.carrierProvider && pid === p.carrierProvider) {
+          rootCarrierHolders.push(member);
+          if (member.enabled === true) {
+            allCarrierHolders.push({
+              member,
+              memberLabel,
+              carrierId: p.carrierProvider,
+              fromImported: false
+            });
+          }
+        }
+      }
+    }
+
+    if (member.enabled === true) {
+      if (member.devices.length === 0) {
+        warnings.push("nikki 成员 " + JSON.stringify(memberLabel) + " 已启用但未配置任何设备 IP/CIDR");
+      }
+      if (effectiveProviderCount === 0 && (hasImported ? (member.importMode === "providers-only" ? member.rulePreset !== "direct" : true) : member.rulePreset !== "direct")) {
+        warnings.push("nikki 成员 " + JSON.stringify(memberLabel) + " 已启用但未绑定任何机场订阅");
+      }
+    }
+  });
+
+  if (ownerCount > 1) {
+    errors.push("nikki.members 最多只能有 1 个主用户（role: owner），当前有 " + ownerCount + " 个");
+  }
+  if (rootCarrierHolders.length > 1) {
+    errors.push(
+      "nikki.members 有 " + rootCarrierHolders.length + " 个成员同时引用主订阅 " +
+      JSON.stringify(p.carrierProvider) + "（主订阅顶层 proxies 仅允许归属 1 名成员）"
+    );
+  } else if (rootCarrierHolders.length === 1 && rootCarrierHolders[0].role !== "owner" && p.nikki.profileMode === "mixin") {
+    warnings.push("nikki.profileMode 为 mixin 时，主订阅 " + JSON.stringify(p.carrierProvider) + " 仅应归属主用户（owner）");
+  }
+
+  // 多方案各自声明 carrierProvider 时不硬报错：择优主载体，其余作为普通命名空间 proxy-provider 渲染并提醒同步 hosts/DNS
+  if (allCarrierHolders.length > 1 && allCarrierHolders.some((h) => h.fromImported)) {
+    const primary = allCarrierHolders.find((h) => h.member.role === "owner") || allCarrierHolders[0];
+    for (const holder of allCarrierHolders) {
+      if (holder === primary) continue;
+      warnings.push(
+        "nikki：多个成员配置了主订阅（主载体优先归属 " + JSON.stringify(primary.memberLabel) +
+        "），成员 " + JSON.stringify(holder.memberLabel) + " 的主订阅 " + JSON.stringify(holder.carrierId) +
+        " 将作为普通命名空间 proxy-provider 渲染；若需自定义 hosts 或专属 DNS，请同步 extraHosts / extraProxyDns"
+      );
+    }
+  }
+
+  for (const prov of p.customRuleProviders || []) {
+    const url = String(prov && prov.url ? prov.url : "").trim();
+    if (/^https?:\/\/(?:www\.|raw\.)?github(?:usercontent)?\.com\//i.test(url)) {
+      warnings.push(
+        "nikki：customRuleProviders 中的 " + JSON.stringify(prov.name || url) +
+        " 使用了直连 GitHub 链接，路由器国内首次拉取可能超时，建议改用 CDN 镜像（如 fastly.jsdelivr.net）"
+      );
+    }
+  }
+}
+
 export function validateProject(project) {
   const errors = [];
   const warnings = [];
@@ -661,6 +930,7 @@ export function validateProject(project) {
   const usedRuleProviders = validateRulesSection(raw, p, errors, warnings);
   validateRuleProvidersSection(raw, p, usedRuleProviders, errors, warnings);
   validateCustomGroupsSection(raw, p, errors, warnings);
+  validateNikkiSection(raw, p, errors, warnings);
 
   return { errors: dedupe(errors), warnings: dedupe(warnings) };
 }

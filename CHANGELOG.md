@@ -2,6 +2,61 @@
 
 版本规则（遵循语义化版本）：**破坏性变更升 major，功能新增升 minor，修复与调优升 patch**。技术架构与工程规范详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
+## [1.3.1] — 2026-12-02
+
+基于**极简黑白灰轻液态玻璃**设计语言全面重构前端工作台，新增**节点 Bento 卡片与 61 国/地区离线矢量国旗**、**规则集编辑与一键更换镜像源**、**曜石轻液态玻璃新应用图标**，彻底清理独立单网页版残留并统一以 Windows 桌面单文件 `MihomoForge.exe` 交付。
+
+### 新增与增强
+
+- **极简黑白灰轻液态玻璃 UI 重构**：
+  - 全面转向扁平化高克制黑白灰浅/深双主题，采用单层微磨砂卡片与细微高光描边，取消多层毛玻璃嵌套与多余装饰元素，并通过 `DWMWA_CAPTION_COLOR` 与 Win11 原生窗口标题栏实时融色。
+  - 升级极简可折叠无框侧边栏、单行清爽顶栏（`⌘K` 命令面板、`客户端 / Nikki 路由` 模式切换、浅/深主题 View Transitions 切换）以及贴合 Mihomo Forge 真实工作流的 64% / 36% 双列实用工作台首页。
+- **节点探索 Bento 卡片视图与离线矢量国旗图标**：
+  - 将「节点探索」改版为响应式多列 Bento 卡片网格（点击卡片一键复制节点名），并直接绑定外层 `<main>` 虚拟化滚动以彻底消除底部截断与双滚动条。
+  - 修复引擎 YAML 1.2 字符串转义解码（完整支持 `\UXXXXXXXX`、`\uXXXX` 代理对与 `\xXX`）及旧缓存 `U0001F1ED...` 字符回填，内置 61 个离线内联 SVG 彩色国旗/地区图标（零外部请求），同步升级「策略分组 → 地区分组」矢量国旗展示。
+- **规则集编辑与一键更换镜像源**：
+  - 在「分流规则 → 规则集管理」抽屉补齐原有自定义规则集与订阅导入规则集（`imp_*`）的内联编辑入口，修改规则集名称时自动同步更新所有引用它的 `RULE-SET` 规则。
+  - 新增「一键更换镜像源」能力（支持 `Fastly`、`jsDelivr`、`GitHub Raw`、`GHProxy` 与自定义前缀），一键切换内置规则集源并批量重写现有 GitHub / jsDelivr 规则集链接。
+- **新应用图标、去单网页残留与版本同步**：
+  - 重绘极简曜石质感轻液态玻璃应用图标（`desktop/Assets/app.svg`、7 尺寸 `desktop/Assets/app.ico` 与页面图标）。
+  - 彻底移除独立离线单网页版（`dist/mihomo-forge.html`）的构建、校验、文档与发布残留，统一以 `MihomoForge.exe` + `SHA256SUMS.txt` 发布（`dist/index.html` 仅作为内部构建产物嵌入桌面 exe）。
+  - 全仓库版本（引擎常量、`package.json`、`desktop/MihomoForge.Desktop.csproj`、示例工程、`docs/samples/` 与文档）同步至 `v1.3.1`。
+
+## [1.3.0] — 2026-12-01
+
+为 Windows 桌面版（`MihomoForge.exe`）打通与 OpenWrt + Nikki 路由器的 **SSH 双向安全通信闭环**，新增路由器健康体检、在线设备发现、现有配置无损往返拉取、5 阶段预检安全推送与一键回滚。
+
+### 新增与增强
+
+- **桌面端托管 SSH 双向通信与安全存储（`desktop/RouterConfigStore.cs`、`desktop/RouterSshService.cs`、`desktop/MainForm.cs`）**：
+  - 引入纯托管 `SSH.NET`（`Renci.SshNet` `2026.0.1`），支持 `password`（含 keyboard-interactive 回退）、`none`（空密码，适配新刷机 OpenWrt）与 `key`（私钥 + 可选口令）三种认证；针对 OpenWrt Dropbear 无 `sftp-server` 的场景，采用分片 Base64 + `base64 -d` + `sha256sum` 校验传输配置，并严格校验 `profileFileName`（`^[a-zA-Z0-9._-]+\.ya?ml$`）与 `backupId` 格式。
+  - 新增 Windows DPAPI（`DataProtectionScope.CurrentUser`）加密保存 `%LOCALAPPDATA%\MihomoForge\router-conn.dat` 路由器连接配置、凭据与 **TOFU（`SHA256:<base64>`）主机指纹**；解密凭据仅在 C# 内部使用，绝不回传前端或写入工程 JSON。
+  - 在 `MainForm.cs` 注册 8 组 `_routerLock` 互斥保护的 `router-*` WebView2 消息，支持路由器体检（固件/内核/`mihomo`/`nikki`/`/overlay`/内存/硬件卸载）、单次 SSH 合并拉取 `/tmp/dhcp.leases` + `ip neigh` + `uci show dhcp/nikki` 在线设备、UCI 与激活配置拉取、**5 阶段事务推送**（`/tmp/mihomo-forge-backup/<backupId>/` 备份 → Base64+SHA256 暂存 → 远端 `mihomo -t` 预检失败立即中止且不修改线上文件 → 原子替换 + `APPLY_*` 可选应用与重载 → `nftables`/内存/日志实机回验）以及随时一键回滚。
+- **Nikki 无损往返与逆向解析引擎（`src/engine/08-nikki.mjs`、`src/engine/09-nikki-pull.mjs`）**：
+  - `buildNikkiConfig()` 与 `buildNikkiMixin()` 顶部新增单行无敏结构元数据注释 `# mihomo-forge-nikki-meta: <JSON>`（不含任何 URL/凭据/token/MAC）；`buildNikkiDeployScript()` 增加默认开启的 `APPLY_STATIC_DHCP`、`APPLY_FLOW_OFFLOAD`、`APPLY_UCI`、`APPLY_RESTART` 环境变量守卫，兼顾桌面端按需推送与手动执行 `sh nikki-deploy.sh`。
+  - 新增零依赖 ESM 模块 `src/engine/09-nikki-pull.mjs`（导出 `parsePulledNikkiState()`）：支持基于 `# mihomo-forge-nikki-meta` 的无损往返还原与对外部手写 Nikki 配置的启发式解析，可叠加 `mixinYaml`、关联 `dhcpHosts` 补全设备主机名/MAC/`staticDhcp`、逆向还原成员 `importedProject` 并自动提取内联主载体 `proxies:` + `hosts:` + `dns:` 至内存 `carrierYaml`；新增 [tests/nikki-pull.test.mjs](tests/nikki-pull.test.mjs)（5 组测试，总计 `82` 项引擎单测全通过）。
+- **Nikki 4 步工作台路由器交互与离线降级（`web/src/features/nikki/`）**：
+  - 侧栏 Nikki 模式增加路由器连接状态胶囊，新增 `RouterConnectDialog.tsx`（连接配置 + TOFU 指纹确认 + 体检指标）、`RouterDevicePickerSheet.tsx`（在线/静态 DHCP/白名单设备筛选与一键导入）、`RouterPullDialog.tsx`（解析报告摘要 +「更新到当前 Nikki 工作台」或「另存为新本地方案」二选一）与 `RouterPushDialog.tsx`（5 阶段事务进度、预检中止保护、`nftables` 回验与「回滚到推送前」按钮）。
+- **版本同步与文档更新**：
+  - 全仓库版本号同步至 `1.3.0`，更新 [README.md](README.md)、[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/使用说明.md](docs/使用说明.md)、[desktop/README.md](desktop/README.md)、示例工程与 `docs/samples/`。
+
+## [1.2.0] — 2026-12-01
+
+新增 **Nikki 路由器与多人隔离模式**（面向 OpenWrt + Nikki / mihomo 单核多用户透明代理），支持纯设备白名单旁路、多用户节点池与分流链严格隔离、主载体 YAML 合体与回环 DNS 端口对齐、OpenWrt 一键部署脚本及 CLI 扩展。
+
+### 新增与增强
+
+- **Nikki 路由器多人隔离与多工程零冲突编译引擎（`src/engine/08-nikki.mjs`）**：
+  - **双形态输出**：支持 `standalone`（`forge-nikki.yaml`，纯 `proxy-providers` 或合体本地/缓存主载体 YAML）与 `mixin`（`nikki-mixin.yaml`，配合 Nikki 远程主订阅在启动时由 `yq` 叠加多人规则与分组）。
+  - **成员整套工程直接导入与零冲突编译（`compileMultiProfilePlan`）**：成员除手动分配订阅与 `simple` / `regions` / `cn-direct` / `global` / `gfw` / `direct` 预设外，支持携带 `importedProject`（`importMode: "full" | "providers-only"`、`sourceProfileId` / `sourceProfileName`）；引擎自动按 `u_<member.id>__<prov.id>` 与 `u_<member.id>__custom` 命名空间隔离重名订阅及自建节点、在 `full` 模式下为普通成员策略组加 `[<成员>] ` 前缀并重映射 `proxies:` 与 `sub-rules` 目标，对相同 `(behavior, format, url)` 的 `rule-providers` 自动共享去重（冲突时按 `u_<member.id>__<rpName>` 隔离并重映射 `RULE-SET`），并跨成员汇总 `extraHosts` / `extraProxyDns`。
+  - **严格多人隔离模型（`project.nikki`）**：主用户（`owner`）复用工程现有地区组、自定义组与规则链；策略组禁止输出 `include-all: true` / `include-all-providers: true`，顶层 `rules` 按「共享 `extraProxyDns` 防回环直连 → 成员 `SUB-RULE,(SRC-IP-CIDR,...),user_<id>` → `MATCH,DIRECT/REJECT` 兜底」顺序生成并共用 `rule-providers`。
+  - **主载体回环 DNS 端口对齐与路由器低内存预设**：自动将主载体中的回环 `proxy-server-nameserver`（如 `udp://127.0.0.1:7874`）拆分为 `proxy-server-nameserver-policy` 并改写为 `udp://127.0.0.1:<dnsListenPort>`（默认 `1053`），保留合并 `hosts` 与非 IP CNAME 解析策略；默认使用 `tproxy`、关闭 IPv6 防双栈漏匹、启用 `geodata-loader: memconservative` 与 `find-process-mode: off`，并支持切换 `redirect-tun`。
+  - **幂等 OpenWrt 部署脚本（`nikki-deploy.sh`）**：自动按需写入静态 DHCP、关闭 `flow_offloading` / `flow_offloading_hw` 硬件卸载、配置纯白名单 `lan_access_control`、设置 Nikki Mixin 防覆盖项与国内 `geoip_mmdb_url` 镜像并输出 `nft` 核验结果。
+  - **规范化、校验与静态自检**：新增 `normalizeNikkiConfig()`（嵌套 `.nikki` 自动剥离防递归）、`verifyNikkiConfig()` 与成员 `importedProject` 规则/节点校验、多成员 `carrierProvider` 软降级告警、IPv4/CIDR/MAC 冲突、端口范围及直连 GitHub 规则集超时风险校验（`tests/nikki.test.mjs`），未启用 Nikki 时对 `v1.1.0` 工程保持 100% 向后兼容。
+- **双模式工作台（`客户端` ↔ `Nikki 路由`）、CLI 与示例工程**：
+  - 侧边栏新增「客户端 / Nikki 路由」模式切换器：`客户端`模式保持 5 视图与 4 路客户端导出不打扰；切入`Nikki 路由`模式即切换为 4 步专属路由器控制台（`成员与方案` · `设备与白名单` · `路由与网络` · `生成与部署`，`web/src/features/nikki/`），支持一键从本地保存方案导入（含 `同步最新`）或导入外部 `.json`，并在 `NikkiExportView.tsx` 专注预览 `Nikki 配置` 与 `部署脚本` 及执行桌面端 `mihomo -t` 验签。
+  - CLI 新增 `--nikki`（额外写入 `forge-nikki.yaml` 或 `nikki-mixin.yaml` 及 `nikki-deploy.sh`）与 `--carrier-file <path>`（合体本地主载体 YAML），新增脱敏示例工程 [examples/project.nikki.sample.json](examples/project.nikki.sample.json)。
+
 ## [1.1.0] — 2026-11-29
 
 新增对标准 JSON 格式 Clash 订阅、节点专属 DoH/DoT 策略共存（`extraProxyDns`）以及 `anytls` 协议的完整支持，并完善相关文档与交互细节。

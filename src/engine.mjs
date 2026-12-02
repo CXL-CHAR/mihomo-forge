@@ -1,8 +1,12 @@
 // ============================================================
 // Mihomo Forge — 纯函数配置渲染引擎（零依赖、无 I/O）
-// 模块拆分在 src/engine/01..07-*.mjs；本文件为统一对外入口（ESM barrel）
+// 模块拆分在 src/engine/01..09-*.mjs；本文件为统一对外入口（ESM barrel）
 // 供前端工作台、Node CLI 与测试套件统一导入
 // ============================================================
+
+import { normalizeProject } from "./engine/04-normalize.mjs";
+import { buildArtifacts as buildBaseArtifacts } from "./engine/06-render.mjs";
+import { buildNikkiConfig, buildNikkiMixin, buildNikkiDeployScript } from "./engine/08-nikki.mjs";
 
 export {
   VERSION,
@@ -33,6 +37,8 @@ export {
   RULE_SOURCE_BASES,
   RULE_SOURCE_IDS,
   DEFAULT_RULE_SOURCE,
+  DEFAULT_GHPROXY_PREFIX,
+  RULE_MIRROR_PRESETS,
   RULE_PROVIDER_DEFS,
   BUILTIN_RULE_PROVIDER_IDS,
   RULE_SET_BEHAVIORS,
@@ -47,7 +53,15 @@ export {
   ALIAS_TARGETS,
   IMPORT_GROUP_CATEGORIES,
   CUSTOM_PROTOCOL_REQUIRED,
-  COMMUNITY_RULE_PROVIDER_PRESETS
+  COMMUNITY_RULE_PROVIDER_PRESETS,
+  NIKKI_PROFILE_MODES,
+  NIKKI_PROXY_MODES,
+  NIKKI_MEMBER_GROUP_PRESETS,
+  NIKKI_MEMBER_RULE_PRESETS,
+  NIKKI_FALLBACK_ACTIONS,
+  DEFAULT_NIKKI_DNS_PORT,
+  DEFAULT_NIKKI_PROFILE_FILE,
+  DEFAULT_NIKKI_CONFIG
 } from "./engine/01-constants.mjs";
 
 export {
@@ -57,6 +71,10 @@ export {
   parseImportedRuleProviderNames,
   parseImportedRuleProviderBlocks,
   removeImportedRuleProvider,
+  updateImportedRuleProvider,
+  rewriteRuleProviderMirrorUrl,
+  rewriteImportedRuleProvidersMirror,
+  decodeLegacyUnicodeEscapes,
   defaultRuleItems,
   DEFAULT_RULE_ITEMS,
   normalizeRegionOrder,
@@ -85,6 +103,7 @@ export {
   ruleProviderNames,
   defaultProject,
   normalizeCustomGroups,
+  normalizeNikkiConfig,
   normalizeProject
 } from "./engine/04-normalize.mjs";
 
@@ -97,8 +116,7 @@ export {
   buildMerge,
   buildFullConfig,
   buildScript,
-  buildOverrideScript,
-  buildArtifacts
+  buildOverrideScript
 } from "./engine/06-render.mjs";
 
 export {
@@ -109,3 +127,26 @@ export {
   inspectSubscriptionPayload,
   simulateNodeClassification
 } from "./engine/07-nodes.mjs";
+
+export {
+  buildNikkiConfig,
+  buildNikkiMixin,
+  buildNikkiDeployScript,
+  verifyNikkiConfig
+} from "./engine/08-nikki.mjs";
+
+export {
+  parsePulledNikkiState
+} from "./engine/09-nikki-pull.mjs";
+
+export function buildArtifacts(project, options) {
+  const p = normalizeProject(project);
+  const result = buildBaseArtifacts(p, options);
+  if (p.nikki && p.nikki.enabled === true) {
+    result.nikki = p.nikki.profileMode === "mixin"
+      ? buildNikkiMixin(p, options)
+      : buildNikkiConfig(p, options);
+    result.nikkiDeploy = buildNikkiDeployScript(p, options);
+  }
+  return result;
+}

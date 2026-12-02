@@ -1,0 +1,156 @@
+{
+  "version": "1.3.1",
+  "providers": [
+    {
+      "id": "01_main",
+      "name": "主线机场（示例）",
+      "url": "https://sub.example.com/main",
+      "ua": "clash-verge/v2.5.10",
+      "interval": 3600,
+      "prefix": "[Main] ",
+      "excludeFilter": "",
+      "extraHosts": {
+        "edge-1.example.net": "origin.example.net"
+      }
+    },
+    {
+      "id": "02_addon",
+      "name": "备用机场（示例）",
+      "url": "https://sub.example.com/addon",
+      "ua": "clash-verge/v2.5.10",
+      "interval": 3600,
+      "prefix": "[Addon] ",
+      "excludeFilter": "",
+      "extraProxyDns": {
+        "dns.addon.example.org": [
+          "https://dns.addon.example.org/dns-query"
+        ]
+      }
+    },
+    {
+      "id": "03_roommate",
+      "name": "室友专属机场（示例）",
+      "url": "https://sub.example.com/roommate",
+      "ua": "clash-verge/v2.5.10",
+      "interval": 3600,
+      "prefix": "[Roommate] ",
+      "excludeFilter": ""
+    }
+  ],
+  "carrierProvider": "01_main",
+  "customNodes": [
+    {
+      "name": "[自建] 示例节点",
+      "type": "trojan",
+      "server": "203.0.113.10",
+      "port": 443,
+      "password": "change-me",
+      "sni": "hk.example.net",
+      "udp": true
+    }
+  ],
+  "customGroups": [
+    {
+      "name": "🤖 AI 服务",
+      "type": "select",
+      "filter": "(?i)(openai|chatgpt|claude|gemini)",
+      "excludeFilter": "",
+      "includeInEntry": false,
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "tolerance": 50
+    }
+  ],
+  "regions": [
+    "HK",
+    "TW",
+    "JP",
+    "SG",
+    "US",
+    "DE",
+    "KR"
+  ],
+  "regionRegex": {},
+  "customRuleProviders": [],
+  "rules": {
+    "items": [
+      { "raw": "DOMAIN-SUFFIX,example.com,DIRECT", "source": "custom", "modified": false },
+      { "raw": "DOMAIN-SUFFIX,corp.internal,DIRECT", "source": "custom", "modified": false },
+      { "raw": "RULE-SET,private,DIRECT", "source": "default", "modified": false },
+      { "raw": "RULE-SET,reject,REJECT", "source": "default", "modified": false },
+      { "raw": "RULE-SET,direct,DIRECT", "source": "default", "modified": false },
+      { "raw": "RULE-SET,proxy,🚀 节点选择", "source": "default", "modified": false },
+      { "raw": "GEOIP,LAN,DIRECT,no-resolve", "source": "default", "modified": false },
+      { "raw": "GEOIP,CN,DIRECT", "source": "default", "modified": false },
+      { "raw": "MATCH,🚀 节点选择", "source": "default", "modified": false }
+    ],
+    "ruleProviders": ""
+  },
+  "infoGroup": true,
+  "fullConfig": {
+    "base": "mihomo",
+    "tun": false
+  },
+  "nikki": {
+    "enabled": true,
+    "profileMode": "standalone",
+    "proxyMode": "tproxy",
+    "dnsListenPort": 1053,
+    "ipv6": false,
+    "routerProxy": false,
+    "disableFlowOffload": true,
+    "lowMemory": true,
+    "fallbackAction": "DIRECT",
+    "profileFileName": "forge-nikki.yaml",
+    "members": [
+      {
+        "id": "me",
+        "name": "我",
+        "role": "owner",
+        "enabled": true,
+        "devices": [
+          {
+            "name": "Owner-Phone",
+            "ip": "192.168.10.100",
+            "mac": "aa:bb:cc:dd:ee:01",
+            "staticDhcp": true
+          },
+          {
+            "name": "Owner-PC",
+            "ip": "192.168.10.101",
+            "mac": "aa:bb:cc:dd:ee:02",
+            "staticDhcp": true
+          }
+        ],
+        "providers": [
+          "01_main",
+          "02_addon",
+          "p_custom"
+        ],
+        "groupPreset": "owner-full",
+        "rulePreset": "owner-full",
+        "includeDirectToggle": true
+      },
+      {
+        "id": "roommate_a",
+        "name": "室友A",
+        "role": "member",
+        "enabled": true,
+        "devices": [
+          {
+            "name": "Roommate-Phone",
+            "ip": "192.168.10.210",
+            "mac": "aa:bb:cc:dd:ee:11",
+            "staticDhcp": true
+          }
+        ],
+        "providers": [
+          "03_roommate"
+        ],
+        "groupPreset": "simple",
+        "rulePreset": "cn-direct",
+        "includeDirectToggle": true
+      }
+    ]
+  }
+}

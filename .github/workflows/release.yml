@@ -83,11 +83,9 @@ jobs:
           $exeBytes = $exeItem.Length
           $exeMb = [math]::Round($exeBytes / 1MB, 2)
           $exeHash = (Get-FileHash "release-assets/MihomoForge.exe" -Algorithm SHA256).Hash
-          $htmlHash = (Get-FileHash "dist/mihomo-forge.html" -Algorithm SHA256).Hash
 
           @(
             "$exeHash  MihomoForge.exe"
-            "$htmlHash  mihomo-forge.html"
           ) | Set-Content -Path "release-assets/SHA256SUMS.txt" -Encoding UTF8
 
           $changelog = Get-Content -Raw "CHANGELOG.md" -Encoding UTF8

@@ -2,10 +2,17 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   buildArtifacts,
   buildFullConfig,
+  buildNikkiConfig,
+  buildNikkiDeployScript,
+  buildNikkiMixin,
   CUSTOM_GROUP_INTERVAL,
   CUSTOM_GROUP_LB_STRATEGY_DEFAULT,
   CUSTOM_GROUP_TOLERANCE,
+  decodeLegacyUnicodeEscapes,
   DEFAULT_FULL_CONFIG_PORT,
+  DEFAULT_NIKKI_CONFIG,
+  DEFAULT_NIKKI_DNS_PORT,
+  DEFAULT_NIKKI_PROFILE_FILE,
   defaultProject,
   defaultRuleItems,
   effectiveRegionOrder,
@@ -15,18 +22,22 @@ import {
   normalizeCustomRuleProviders,
   normalizeProject,
   normalizeRegionOrder,
+  parsePulledNikkiState,
   REGION_ORDER,
   REGIONS,
   simulateNodeClassification,
   TEST_URL,
   validateProject,
-  VERSION
+  VERSION,
+  type ParsedPulledNikkiState
 } from "@engine";
 import {
   hasWebViewBridge,
   postDesktopMessage,
   subscribeDesktopMessages,
-  type DesktopInboundMessage
+  type DesktopInboundMessage,
+  type DesktopOutboundMessage,
+  type RouterConnConfigWire
 } from "../bridge/desktop";
 import {
   applyM3Theme,
@@ -39,8 +50,10 @@ import {
 } from "../theme/m3";
 import { createRuleUid } from "../features/rules/ruleHelpers";
 import { regexToJs } from "./regexUtils";
-import { formatUserinfoSummary, OUTPUT_FILE_NAMES } from "./formatters";
+import { formatUserinfoSummary, OUTPUT_FILE_NAMES, resolveOutputFileName } from "./formatters";
 import type {
+  AppMode,
+  CarrierYamlCache,
   ExtraHostsMap,
   ExtraProxyDnsMap,
   FetchedSubEntry,
@@ -48,21 +61,35 @@ import type {
   GeneratedArtifacts,
   LiveNodeEntry,
   NavSection,
+  NikkiMemberImportMode,
   OutputTabKey,
   ProfileItem,
   ProfileStore,
+  RouterConnConfig,
+  RouterDeviceEntry,
+  RouterEphemeralSecret,
+  RouterFingerprintPrompt,
+  RouterHealthInfo,
+  RouterPullPayload,
+  RouterPushOptions,
+  RouterPushState,
   ToastItem,
   UiCustomGroup,
   UiCustomNode,
   UiCustomRuleProvider,
+  UiNikkiConfig,
+  UiNikkiDevice,
+  UiNikkiMember,
   UiProjectState,
   UiProvider,
   UiRegionConfig,
-  UiRuleItem
+  UiRuleItem,
+  UiRuleSource
 } from "./types";
 
 const STORAGE_KEY = "mihomo-forge:v1:draft";
 const PROFILES_KEY = "mihomo-forge:profiles:v1";
+const APP_MODE_KEY = "mihomo-forge:app-mode:v1";
 
 const NODE_STANDARD_KEYS = new Set([
   "name",
@@ -284,6 +311,223 @@ function hydrateRuleItems(rawRules: unknown): UiRuleItem[] {
   return defaultRuleItems().map((x) => ({ ...x, uid: createRuleUid() }));
 }
 
+export function createDefaultNikkiUi(): UiNikkiConfig {
+  return {
+    enabled: Boolean(DEFAULT_NIKKI_CONFIG?.enabled),
+    profileMode: DEFAULT_NIKKI_CONFIG?.profileMode === "mixin" ? "mixin" : "standalone",
+    proxyMode: DEFAULT_NIKKI_CONFIG?.proxyMode === "redirect-tun" ? "redirect-tun" : "tproxy",
+    dnsListenPort: String(DEFAULT_NIKKI_CONFIG?.dnsListenPort ?? DEFAULT_NIKKI_DNS_PORT),
+    ipv6: Boolean(DEFAULT_NIKKI_CONFIG?.ipv6),
+    routerProxy: Boolean(DEFAULT_NIKKI_CONFIG?.routerProxy),
+    disableFlowOffload: DEFAULT_NIKKI_CONFIG?.disableFlowOffload !== false,
+    lowMemory: DEFAULT_NIKKI_CONFIG?.lowMemory !== false,
+    fallbackAction: DEFAULT_NIKKI_CONFIG?.fallbackAction === "REJECT" ? "REJECT" : "DIRECT",
+    profileFileName: String(DEFAULT_NIKKI_CONFIG?.profileFileName || DEFAULT_NIKKI_PROFILE_FILE),
+    members: []
+  };
+}
+
+function hydrateNikkiDevice(raw: unknown): UiNikkiDevice {
+  const d = isPlainObject(raw) ? raw : {};
+  return {
+    name: String(d.name ?? ""),
+    ip: String(d.ip ?? ""),
+    mac: String(d.mac ?? ""),
+    staticDhcp: Boolean(d.staticDhcp)
+  };
+}
+
+function cloneStripNikki(raw: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(raw)) return null;
+  try {
+    const cloned = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+    delete cloned.nikki;
+    return cloned;
+  } catch {
+    return null;
+  }
+}
+
+function hydrateNikkiMember(raw: unknown): UiNikkiMember {
+  const m = isPlainObject(raw) ? raw : {};
+  const role: UiNikkiMember["role"] = m.role === "owner" ? "owner" : "member";
+  const rawGroup = String(m.groupPreset || "");
+  const groupPreset: UiNikkiMember["groupPreset"] =
+    role === "owner"
+      ? "owner-full"
+      : rawGroup === "regions"
+        ? "regions"
+        : "simple";
+  const rawRule = String(m.rulePreset || "");
+  const rulePreset: UiNikkiMember["rulePreset"] =
+    role === "owner"
+      ? "owner-full"
+      : rawRule === "global" || rawRule === "gfw" || rawRule === "direct"
+        ? rawRule
+        : "cn-direct";
+  const importedProject = cloneStripNikki(m.importedProject);
+  const sourceProfileId =
+    typeof m.sourceProfileId === "string" && m.sourceProfileId.trim()
+      ? m.sourceProfileId.trim()
+      : undefined;
+  const sourceProfileName =
+    typeof m.sourceProfileName === "string" && m.sourceProfileName.trim()
+      ? m.sourceProfileName.trim()
+      : undefined;
+  const importMode: NikkiMemberImportMode | undefined = importedProject
+    ? m.importMode === "providers-only"
+      ? "providers-only"
+      : "full"
+    : undefined;
+  return {
+    id: String(m.id ?? ""),
+    name: String(m.name ?? ""),
+    role,
+    enabled: m.enabled !== false,
+    devices: Array.isArray(m.devices) ? m.devices.map(hydrateNikkiDevice) : [],
+    providers: Array.isArray(m.providers)
+      ? m.providers.map((x) => String(x || "").trim()).filter(Boolean)
+      : [],
+    groupPreset,
+    rulePreset,
+    includeDirectToggle: m.includeDirectToggle !== false,
+    ...(sourceProfileId ? { sourceProfileId } : {}),
+    ...(sourceProfileName ? { sourceProfileName } : {}),
+    ...(importMode ? { importMode } : {}),
+    ...(importedProject ? { importedProject } : {})
+  };
+}
+
+function ensureOwnerMember(
+  members: UiNikkiMember[],
+  providers: UiProvider[],
+  customNodes: UiCustomNode[]
+): UiNikkiMember[] {
+  if (members.some((m) => m.role === "owner")) return members;
+  const defaultProvs = providers.map((p) => p.id.trim()).filter(Boolean);
+  if (customNodes.length > 0) defaultProvs.push("p_custom");
+  const owner: UiNikkiMember = {
+    id: "me",
+    name: "我",
+    role: "owner",
+    enabled: true,
+    devices: [],
+    providers: defaultProvs,
+    groupPreset: "owner-full",
+    rulePreset: "owner-full",
+    includeDirectToggle: true
+  };
+  return [owner, ...members];
+}
+
+function hydrateNikkiConfig(
+  raw: unknown,
+  providers: UiProvider[],
+  customNodes: UiCustomNode[]
+): UiNikkiConfig {
+  const def = createDefaultNikkiUi();
+  if (!isPlainObject(raw)) return def;
+  const enabled = Boolean(raw.enabled);
+  const rawMembers = Array.isArray(raw.members) ? raw.members.map(hydrateNikkiMember) : [];
+  const members = enabled ? ensureOwnerMember(rawMembers, providers, customNodes) : rawMembers;
+  return {
+    enabled,
+    profileMode: raw.profileMode === "mixin" ? "mixin" : "standalone",
+    proxyMode: raw.proxyMode === "redirect-tun" ? "redirect-tun" : "tproxy",
+    dnsListenPort:
+      raw.dnsListenPort != null && String(raw.dnsListenPort).trim() !== ""
+        ? String(raw.dnsListenPort)
+        : def.dnsListenPort,
+    ipv6: Boolean(raw.ipv6),
+    routerProxy: Boolean(raw.routerProxy),
+    disableFlowOffload: raw.disableFlowOffload !== false,
+    lowMemory: raw.lowMemory !== false,
+    fallbackAction: raw.fallbackAction === "REJECT" ? "REJECT" : "DIRECT",
+    profileFileName:
+      typeof raw.profileFileName === "string" && raw.profileFileName.trim()
+        ? raw.profileFileName.trim()
+        : def.profileFileName,
+    members
+  };
+}
+
+function suggestNextMemberIp(members: UiNikkiMember[]): string {
+  let subnetPrefix = "192.168.10";
+  const usedOctetsBySubnet: Record<string, Set<number>> = {};
+  let firstValidPrefix = "";
+  let maxOctet = 209;
+
+  for (const m of members) {
+    for (const d of m.devices) {
+      const ipOnly = String(d.ip || "").trim().split("/")[0];
+      const match = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})$/.exec(ipOnly);
+      if (!match) continue;
+      const prefix = match[1];
+      const last = parseInt(match[2], 10);
+      if (!Number.isFinite(last) || last < 0 || last > 255) continue;
+      if (!firstValidPrefix) firstValidPrefix = prefix;
+      if (!usedOctetsBySubnet[prefix]) usedOctetsBySubnet[prefix] = new Set();
+      usedOctetsBySubnet[prefix].add(last);
+      if (prefix === firstValidPrefix && last > maxOctet && last < 254) {
+        maxOctet = last;
+      }
+    }
+  }
+
+  if (firstValidPrefix) subnetPrefix = firstValidPrefix;
+  const used = usedOctetsBySubnet[subnetPrefix] || new Set<number>();
+  let candidate = used.size === 0 ? 210 : Math.min(254, maxOctet + 1);
+  for (let i = 0; i < 245; i++) {
+    if (!used.has(candidate) && candidate >= 2 && candidate <= 254) {
+      return `${subnetPrefix}.${candidate}`;
+    }
+    candidate = candidate >= 254 ? 100 : candidate + 1;
+  }
+  return `${subnetPrefix}.210`;
+}
+
+function buildUniqueMemberIdentity(
+  members: UiNikkiMember[],
+  preferredName?: string
+): { id: string; name: string } {
+  const existing = new Set(members.map((m) => m.id.trim().toLowerCase()));
+  const pref = String(preferredName || "").trim();
+  if (pref) {
+    const ascii = pref
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    if (ascii.length >= 2 && /^[a-zA-Z0-9_-]+$/.test(ascii)) {
+      let cand = ascii;
+      let suffix = 2;
+      while (existing.has(cand.toLowerCase())) {
+        cand = `${ascii}_${suffix++}`;
+      }
+      return { id: cand, name: pref };
+    }
+  }
+  const letters = "abcdefghijklmnopqrstuvwxyz";
+  for (let i = 0; i < letters.length; i++) {
+    const ch = letters[i];
+    const slug = `roommate_${ch}`;
+    if (!existing.has(slug)) {
+      return { id: slug, name: pref || `室友 ${ch.toUpperCase()}` };
+    }
+  }
+  let n = members.length + 1;
+  while (existing.has(`member_${n}`)) n++;
+  return { id: `member_${n}`, name: pref || `成员 ${n}` };
+}
+
+function hydrateRuleSource(raw: unknown): UiRuleSource {
+  if (!isPlainObject(raw)) return { base: "fastly", custom: "" };
+  const b = String(raw.base || "").trim();
+  const base: UiRuleSource["base"] =
+    b === "fastly" || b === "jsdelivr" || b === "github" || b === "custom" ? b : "fastly";
+  const custom = typeof raw.custom === "string" ? raw.custom : "";
+  return { base, custom };
+}
+
 export function createFreshUi(): UiProjectState {
   const base = defaultProject();
   const regions: Record<string, UiRegionConfig> = {};
@@ -305,6 +549,7 @@ export function createFreshUi(): UiProjectState {
     regionOrder: REGION_ORDER.slice(),
     builtinRuleProviders: builtin,
     customRuleProviders: [],
+    ruleSource: { base: "fastly", custom: "" },
     ruleItems: hydrateRuleItems(base.rules),
     ruleProviders: "",
     importText: "",
@@ -316,7 +561,8 @@ export function createFreshUi(): UiProjectState {
     fullIpv6: false,
     fullEnhancedMode: "fake-ip",
     fullDnsCn: "",
-    fullDnsForeign: ""
+    fullDnsForeign: "",
+    nikki: createDefaultNikkiUi()
   };
 }
 
@@ -359,6 +605,7 @@ export function hydrateUiState(raw: unknown): UiProjectState | null {
     url: String(x.url ?? ""),
     interval: String(x.interval ?? 86400)
   }));
+  const ruleSource = hydrateRuleSource(raw.ruleSource);
 
   // Migrate legacy B/A/C project if rules.items isn't present
   let rulesPayload: unknown = raw.rules;
@@ -402,6 +649,8 @@ export function hydrateUiState(raw: unknown): UiProjectState | null {
         ? fc.dnsForeign.map(String).join("\n")
         : "";
 
+  const nikki = hydrateNikkiConfig(raw.nikki, providers, customNodes);
+
   return {
     providers,
     carrierProvider: typeof raw.carrierProvider === "string" ? raw.carrierProvider.trim() : "",
@@ -411,6 +660,7 @@ export function hydrateUiState(raw: unknown): UiProjectState | null {
     regionOrder,
     builtinRuleProviders,
     customRuleProviders,
+    ruleSource,
     ruleItems,
     ruleProviders,
     importText: typeof raw.importText === "string" ? raw.importText : "",
@@ -423,6 +673,7 @@ export function hydrateUiState(raw: unknown): UiProjectState | null {
     fullEnhancedMode,
     fullDnsCn,
     fullDnsForeign,
+    nikki,
     savedAt: typeof raw.savedAt === "string" ? raw.savedAt : undefined
   };
 }
@@ -482,6 +733,7 @@ export function serializeDraftSnapshot(ui: UiProjectState): Record<string, unkno
     regionRegex,
     builtinRuleProviders: { ...ui.builtinRuleProviders },
     customRuleProviders: ui.customRuleProviders.map((rp) => ({ ...rp })),
+    ruleSource: { base: ui.ruleSource.base, custom: ui.ruleSource.custom },
     rules: {
       items: ui.ruleItems.map(({ uid: _uid, ...rest }) => rest),
       ruleProviders: ui.ruleProviders
@@ -495,7 +747,42 @@ export function serializeDraftSnapshot(ui: UiProjectState): Record<string, unkno
     fullIpv6: !!ui.fullIpv6,
     fullEnhancedMode: ui.fullEnhancedMode,
     fullDnsCn: ui.fullDnsCn,
-    fullDnsForeign: ui.fullDnsForeign
+    fullDnsForeign: ui.fullDnsForeign,
+    nikki: {
+      enabled: !!ui.nikki.enabled,
+      profileMode: ui.nikki.profileMode,
+      proxyMode: ui.nikki.proxyMode,
+      dnsListenPort: ui.nikki.dnsListenPort,
+      ipv6: !!ui.nikki.ipv6,
+      routerProxy: !!ui.nikki.routerProxy,
+      disableFlowOffload: !!ui.nikki.disableFlowOffload,
+      lowMemory: !!ui.nikki.lowMemory,
+      fallbackAction: ui.nikki.fallbackAction,
+      profileFileName: ui.nikki.profileFileName,
+      members: ui.nikki.members.map((m) => {
+        const cleanImported = cloneStripNikki(m.importedProject);
+        return {
+          id: m.id,
+          name: m.name,
+          role: m.role,
+          enabled: !!m.enabled,
+          devices: m.devices.map((d) => ({
+            name: d.name,
+            ip: d.ip,
+            mac: d.mac,
+            staticDhcp: !!d.staticDhcp
+          })),
+          providers: [...m.providers],
+          groupPreset: m.groupPreset,
+          rulePreset: m.rulePreset,
+          includeDirectToggle: !!m.includeDirectToggle,
+          ...(m.sourceProfileId ? { sourceProfileId: m.sourceProfileId } : {}),
+          ...(m.sourceProfileName ? { sourceProfileName: m.sourceProfileName } : {}),
+          ...(cleanImported ? { importMode: m.importMode === "providers-only" ? "providers-only" : "full" } : {}),
+          ...(cleanImported ? { importedProject: cleanImported } : {})
+        };
+      })
+    }
   };
 }
 
@@ -677,6 +964,10 @@ export function assembleProjectFromUi(ui: UiProjectState): {
       url: rp.url.trim(),
       interval: parseInt(String(rp.interval || "").trim(), 10) || 86400
     })),
+    ruleSource: {
+      base: ui.ruleSource.base,
+      custom: ui.ruleSource.base === "custom" ? ui.ruleSource.custom.trim() : ""
+    },
     rules: {
       items: ui.ruleItems.map((it) => {
         const row: Record<string, unknown> = { raw: it.raw, source: it.source };
@@ -699,7 +990,76 @@ export function assembleProjectFromUi(ui: UiProjectState): {
     }
   };
 
+  if (ui.nikki.enabled || ui.nikki.members.length > 0) {
+    const rawPort = String(ui.nikki.dnsListenPort || "").trim();
+    const parsedPort =
+      rawPort === ""
+        ? DEFAULT_NIKKI_DNS_PORT
+        : /^-?\d+$/.test(rawPort)
+          ? parseInt(rawPort, 10)
+          : rawPort;
+    project.nikki = {
+      enabled: !!ui.nikki.enabled,
+      profileMode: ui.nikki.profileMode,
+      proxyMode: ui.nikki.proxyMode,
+      dnsListenPort: parsedPort,
+      ipv6: !!ui.nikki.ipv6,
+      routerProxy: !!ui.nikki.routerProxy,
+      disableFlowOffload: !!ui.nikki.disableFlowOffload,
+      lowMemory: !!ui.nikki.lowMemory,
+      fallbackAction: ui.nikki.fallbackAction,
+      profileFileName: ui.nikki.profileFileName.trim() || DEFAULT_NIKKI_PROFILE_FILE,
+      members: ui.nikki.members.map((m) => {
+        const cleanImported = cloneStripNikki(m.importedProject);
+        return {
+          id: m.id.trim(),
+          name: m.name.trim(),
+          role: m.role,
+          enabled: !!m.enabled,
+          devices: m.devices.map((d) => ({
+            name: d.name.trim(),
+            ip: d.ip.trim(),
+            mac: d.mac.trim(),
+            staticDhcp: !!d.staticDhcp
+          })),
+          providers: m.providers.map((pid) => pid.trim()).filter(Boolean),
+          groupPreset:
+            m.role === "owner" ? "owner-full" : m.groupPreset === "regions" ? "regions" : "simple",
+          rulePreset: m.role === "owner" ? "owner-full" : m.rulePreset,
+          includeDirectToggle: !!m.includeDirectToggle,
+          ...(m.sourceProfileId?.trim() ? { sourceProfileId: m.sourceProfileId.trim() } : {}),
+          ...(m.sourceProfileName?.trim() ? { sourceProfileName: m.sourceProfileName.trim() } : {}),
+          ...(cleanImported
+            ? { importMode: m.importMode === "providers-only" ? "providers-only" : "full" }
+            : {}),
+          ...(cleanImported ? { importedProject: cleanImported } : {})
+        };
+      })
+    };
+  }
+
   return { project, badAdvancedErrors };
+}
+
+export function extractNormalizedProjectSnapshot(raw: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(raw)) return null;
+  // Already a Mihomo Forge project.json (regions is array) -> normalize directly to keep ruleSource etc.
+  if (Array.isArray(raw.regions)) {
+    const clean = cloneStripNikki(raw);
+    if (!clean) return null;
+    const normalized = normalizeProject(clean);
+    delete normalized.nikki;
+    return normalized;
+  }
+  // Draft snapshot saved in ProfileStore (regions is boolean map) -> hydrate then assemble
+  const hydrated = hydrateUiState(raw);
+  if (!hydrated) return null;
+  const { project } = assembleProjectFromUi(hydrated);
+  if (raw.ruleSource !== undefined) project.ruleSource = raw.ruleSource;
+  delete project.nikki;
+  const normalized = normalizeProject(project);
+  delete normalized.nikki;
+  return normalized;
 }
 
 function loadInitialProfileStore(): { store: ProfileStore; ui: UiProjectState } {
@@ -761,6 +1121,7 @@ interface ForgeContextValue {
   hasBridge: boolean;
   ui: UiProjectState;
   profileStore: ProfileStore;
+  activeProfileId: string;
   activeProfile: ProfileItem;
   fetchedSubs: Record<string, FetchedSubEntry>;
   fetchSettings: FetchSettings;
@@ -771,6 +1132,8 @@ interface ForgeContextValue {
   desktopExportPath: string;
   desktopExportOutput: { ok: boolean | null; text: string };
 
+  appMode: AppMode;
+  setAppMode: (mode: AppMode) => void;
   activeNav: NavSection;
   setActiveNav: (nav: NavSection) => void;
   activeOutTab: OutputTabKey;
@@ -835,6 +1198,32 @@ interface ForgeContextValue {
   cloneCustomGroup: (index: number) => void;
   moveCustomGroup: (index: number, dir: -1 | 1) => void;
 
+  // Nikki router & multi-user helpers (carrierYaml stays in memory only)
+  nikkiCarrierYaml: CarrierYamlCache | null;
+  hasFetchedCarrierRaw: boolean;
+  updateNikki: (patch: Partial<UiNikkiConfig>) => void;
+  setNikkiEnabled: (enabled: boolean) => void;
+  addNikkiMember: () => number;
+  updateNikkiMember: (index: number, patch: Partial<UiNikkiMember>) => void;
+  removeNikkiMember: (index: number) => void;
+  addMemberFromLocalProfile: (profileId: string, importMode?: NikkiMemberImportMode) => number;
+  importLocalProfileToMember: (
+    memberId: string,
+    profileId: string,
+    importMode?: NikkiMemberImportMode
+  ) => boolean;
+  syncMemberFromLocalProfile: (memberId: string) => boolean;
+  importJsonFileToMember: (
+    memberId: string | null,
+    rawJson: unknown,
+    fileName: string,
+    importMode?: NikkiMemberImportMode
+  ) => { ok: boolean; index?: number; error?: string };
+  clearMemberImportedProfile: (memberId: string) => void;
+  setNikkiCarrierYamlFile: (name: string, content: string) => void;
+  useFetchedCarrierYaml: () => void;
+  clearNikkiCarrierYaml: () => void;
+
   // Profiles helpers
   switchProfile: (id: string) => void;
   createProfile: (cloneCurrent: boolean, name?: string) => void;
@@ -849,6 +1238,80 @@ interface ForgeContextValue {
   runDesktopMihomoVerify: () => void;
   pickDesktopExportPath: (tab?: OutputTabKey) => void;
   runDesktopExportOverwrite: (tab?: OutputTabKey) => void;
+
+  // Router direct SSH bridge state & actions (v1.3.0 — secrets NEVER persisted in web/workspace JSON)
+  routerConnectOpen: boolean;
+  setRouterConnectOpen: (open: boolean) => void;
+  routerConfig: RouterConnConfig;
+  routerSecret: RouterEphemeralSecret;
+  routerHealth: RouterHealthInfo | null;
+  routerConnected: boolean;
+  routerTesting: boolean;
+  routerTestError: string;
+  routerFingerprintPrompt: RouterFingerprintPrompt | null;
+  routerDevices: RouterDeviceEntry[];
+  routerDevicesLoading: boolean;
+  routerDevicesError: string;
+  routerPullLoading: boolean;
+  routerPullError: string;
+  routerPullPayload: RouterPullPayload | null;
+  routerPullParsed: ParsedPulledNikkiState | null;
+  routerPushState: RouterPushState;
+  updateRouterConfigDraft: (patch: Partial<RouterConnConfig>) => void;
+  updateRouterSecret: (patch: Partial<RouterEphemeralSecret>) => void;
+  saveRouterConfig: (
+    patch?: Partial<RouterConnConfig>,
+    opts?: { clearSavedSecret?: boolean; silent?: boolean }
+  ) => void;
+  pickRouterKey: () => void;
+  testRouterConnection: (override?: Partial<RouterConnConfig>) => void;
+  confirmRouterFingerprint: (trust: boolean) => void;
+  fetchRouterDevices: () => void;
+  pullRouterConfig: () => void;
+  clearRouterPullState: () => void;
+  applyPulledRouterState: (
+    parsed: ParsedPulledNikkiState,
+    opts: {
+      mode: "update-current" | "new-profile";
+      syncOwnerProject?: boolean;
+      newProfileName?: string;
+    }
+  ) => void;
+  pushRouterDeploy: (options: RouterPushOptions) => boolean;
+  rollbackRouterDeploy: (backupId?: string) => void;
+  resetRouterPushState: () => void;
+}
+
+const DEFAULT_ROUTER_CONFIG: RouterConnConfig = {
+  host: "192.168.10.1",
+  port: 22,
+  username: "root",
+  authMode: "password",
+  keyPath: "",
+  rememberSecret: true,
+  hasSavedSecret: false,
+  trustedFingerprint: ""
+};
+
+function createIdlePushStages(): RouterPushState["stages"] {
+  return {
+    backup: { status: "idle", message: "" },
+    upload: { status: "idle", message: "" },
+    precheck: { status: "idle", message: "" },
+    apply: { status: "idle", message: "" },
+    verify: { status: "idle", message: "" }
+  };
+}
+
+function createInitialPushState(lastBackupId = ""): RouterPushState {
+  return {
+    inFlight: false,
+    stages: createIdlePushStages(),
+    result: null,
+    lastBackupId,
+    rollingBack: false,
+    rollbackResult: null
+  };
 }
 
 const ForgeContext = createContext<ForgeContextValue | null>(null);
@@ -878,8 +1341,29 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     text: ""
   });
 
-  const [activeNav, setActiveNav] = useState<NavSection>("sources");
-  const [activeOutTab, setActiveOutTab] = useState<OutputTabKey>("full");
+  const [appMode, setAppModeState] = useState<AppMode>(() => {
+    try {
+      const saved = localStorage.getItem(APP_MODE_KEY);
+      if (saved === "nikki" || saved === "standard") return saved;
+    } catch {
+      /* ignore */
+    }
+    return "standard";
+  });
+  const [activeNav, setActiveNav] = useState<NavSection>(() => {
+    try {
+      return localStorage.getItem(APP_MODE_KEY) === "nikki" ? "nikki-members" : "sources";
+    } catch {
+      return "sources";
+    }
+  });
+  const [activeOutTab, setActiveOutTab] = useState<OutputTabKey>(() => {
+    try {
+      return localStorage.getItem(APP_MODE_KEY) === "nikki" ? "nikki" : "full";
+    } catch {
+      return "full";
+    }
+  });
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
@@ -910,8 +1394,36 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [dirty, setDirty] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [regexRequest, setRegexRequest] = useState<RegexOpenRequest | null>(null);
+  // In-memory only: raw fetched subscription payloads & active Nikki carrier YAML (never persisted to JSON)
+  const [rawFetchedSubs, setRawFetchedSubs] = useState<Record<string, string>>({});
+  const [nikkiCarrierYaml, setNikkiCarrierYaml] = useState<CarrierYamlCache | null>(null);
+
+  // Router direct SSH state (secrets stay ephemeral in React state; DPAPI handled solely in desktop C#)
+  const [routerConnectOpen, setRouterConnectOpen] = useState(false);
+  const [routerConfig, setRouterConfig] = useState<RouterConnConfig>(DEFAULT_ROUTER_CONFIG);
+  const [routerSecret, setRouterSecret] = useState<RouterEphemeralSecret>({
+    password: "",
+    keyPassphrase: ""
+  });
+  const [routerHealth, setRouterHealth] = useState<RouterHealthInfo | null>(null);
+  const [routerTesting, setRouterTesting] = useState(false);
+  const [routerTestError, setRouterTestError] = useState("");
+  const [routerFingerprintPrompt, setRouterFingerprintPrompt] =
+    useState<RouterFingerprintPrompt | null>(null);
+  const [routerDevices, setRouterDevices] = useState<RouterDeviceEntry[]>([]);
+  const [routerDevicesLoading, setRouterDevicesLoading] = useState(false);
+  const [routerDevicesError, setRouterDevicesError] = useState("");
+  const [routerPullLoading, setRouterPullLoading] = useState(false);
+  const [routerPullError, setRouterPullError] = useState("");
+  const [routerPullPayload, setRouterPullPayload] = useState<RouterPullPayload | null>(null);
+  const [routerPullParsed, setRouterPullParsed] = useState<ParsedPulledNikkiState | null>(null);
+  const [routerPushState, setRouterPushState] = useState<RouterPushState>(() =>
+    createInitialPushState()
+  );
 
   const fetchReqSeq = useRef(0);
+  const routerReqSeq = useRef(0);
+  const pendingRouterOpsRef = useRef<Record<string, DesktopOutboundMessage>>({});
   const nativeWorkspaceTimer = useRef<number>(0);
   const nativeCacheTimer = useRef<number>(0);
 
@@ -926,6 +1438,16 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   themeRef.current = { mode: themeMode, seed: themeSeed };
   const fetchedSubsRef = useRef(fetchedSubs);
   fetchedSubsRef.current = fetchedSubs;
+  const rawFetchedSubsRef = useRef(rawFetchedSubs);
+  rawFetchedSubsRef.current = rawFetchedSubs;
+  const nikkiCarrierYamlRef = useRef(nikkiCarrierYaml);
+  nikkiCarrierYamlRef.current = nikkiCarrierYaml;
+  const routerConfigRef = useRef(routerConfig);
+  routerConfigRef.current = routerConfig;
+  const routerSecretRef = useRef(routerSecret);
+  routerSecretRef.current = routerSecret;
+  const routerPushStateRef = useRef(routerPushState);
+  routerPushStateRef.current = routerPushState;
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -1120,8 +1642,18 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     typeof rec.hasCustomProxyDns === "boolean"
                       ? rec.hasCustomProxyDns
                       : Number(rec.proxyDnsCount || 0) > 0;
+                  const normalizedNodes = Array.isArray(rec.nodes)
+                    ? rec.nodes.map((item) => {
+                        if (!item || typeof item !== "object") return item;
+                        const nodeItem = item as { name?: unknown; type?: unknown };
+                        const orig = String(nodeItem.name || "");
+                        const decoded = decodeLegacyUnicodeEscapes(orig);
+                        return decoded !== orig ? { ...nodeItem, name: decoded } : item;
+                      })
+                    : [];
                   clean[k] = {
                     ...(rec as unknown as FetchedSubEntry),
+                    nodes: normalizedNodes as FetchedSubEntry["nodes"],
                     hasCustomHosts,
                     hasCustomProxyDns
                   };
@@ -1264,7 +1796,8 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return;
         }
 
-        const parsed = inspectSubscriptionPayload(String(msg.content || ""));
+        const rawContent = String(msg.content || "");
+        const parsed = inspectSubscriptionPayload(rawContent);
         const entry: FetchedSubEntry = {
           ok: true,
           fetchedAt: new Date().toISOString(),
@@ -1288,6 +1821,23 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const nextSubs = { ...fetchedSubsRef.current, [pid]: entry };
           setFetchedSubs(nextSubs);
           persistNodeCache(nextSubs, true);
+          if (rawContent.trim()) {
+            setRawFetchedSubs((prev) => ({ ...prev, [pid]: rawContent }));
+            const curCarrierId = uiRef.current.carrierProvider.trim();
+            if (
+              curCarrierId &&
+              curCarrierId === pid &&
+              nikkiCarrierYamlRef.current?.source !== "file"
+            ) {
+              setNikkiCarrierYaml({
+                source: "fetched",
+                name: pname,
+                providerId: pid,
+                content: rawContent,
+                updatedAt: new Date().toISOString()
+              });
+            }
+          }
         }
 
         const carrierId = uiRef.current.carrierProvider.trim();
@@ -1367,12 +1917,226 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           title: msg.ok ? "一键覆盖导出成功" : "覆盖导出失败",
           detail: msg.backupPath ? `已轮转备份到 ${msg.backupPath}` : msg.message
         });
+        return;
+      }
+
+      if (msg.type === "router-config-loaded") {
+        const c = msg.config;
+        if (c && typeof c === "object") {
+          setRouterConfig((prev) => ({
+            host: typeof c.host === "string" && c.host.trim() ? c.host.trim() : prev.host,
+            port: typeof c.port === "number" && c.port > 0 ? c.port : prev.port,
+            username:
+              typeof c.username === "string" && c.username.trim()
+                ? c.username.trim()
+                : prev.username,
+            authMode:
+              c.authMode === "key" || c.authMode === "none" || c.authMode === "password"
+                ? c.authMode
+                : prev.authMode,
+            keyPath: typeof c.keyPath === "string" ? c.keyPath : prev.keyPath,
+            rememberSecret:
+              typeof c.rememberSecret === "boolean" ? c.rememberSecret : prev.rememberSecret,
+            hasSavedSecret: Boolean(c.hasSavedSecret),
+            trustedFingerprint:
+              typeof c.trustedFingerprint === "string" ? c.trustedFingerprint : prev.trustedFingerprint
+          }));
+        }
+        return;
+      }
+
+      if (msg.type === "router-key-path") {
+        const kp = String(msg.path || "").trim();
+        if (kp) {
+          setRouterConfig((prev) => ({ ...prev, keyPath: kp, authMode: "key" }));
+        }
+        return;
+      }
+
+      if (msg.type === "router-fingerprint-prompt") {
+        const reqId = String(msg.requestId || "");
+        setRouterTesting(false);
+        setRouterDevicesLoading(false);
+        setRouterPullLoading(false);
+        setRouterPushState((prev) => ({ ...prev, inFlight: false, rollingBack: false }));
+        setRouterFingerprintPrompt({
+          requestId: reqId,
+          host: String(msg.host || routerConfigRef.current.host),
+          port: Number(msg.port || routerConfigRef.current.port || 22),
+          fingerprint: String(msg.fingerprint || ""),
+          previousFingerprint: String(msg.previousFingerprint || ""),
+          keyType: String(msg.keyType || ""),
+          action: String(msg.action || "")
+        });
+        return;
+      }
+
+      if (msg.type === "router-test-result") {
+        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        setRouterTesting(false);
+        if (msg.ok && msg.health) {
+          setRouterHealth(msg.health);
+          setRouterTestError("");
+          if (msg.health.fingerprint) {
+            setRouterConfig((prev) => ({
+              ...prev,
+              trustedFingerprint: msg.health?.fingerprint || prev.trustedFingerprint
+            }));
+          }
+          pushToast({
+            level: "ok",
+            title: `已连接路由器 ${msg.health.host || routerConfigRef.current.host}`,
+            detail: `${msg.health.mihomoVersion || "Mihomo"} · Nikki ${msg.health.nikkiStatus || "ok"}`
+          });
+        } else {
+          const err = String(msg.error || "连接路由器失败");
+          setRouterTestError(err);
+          pushToast({ level: "error", title: "路由器连接测试失败", detail: err });
+        }
+        return;
+      }
+
+      if (msg.type === "router-devices-result") {
+        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        setRouterDevicesLoading(false);
+        if (msg.ok && Array.isArray(msg.devices)) {
+          setRouterDevices(msg.devices);
+          setRouterDevicesError("");
+          pushToast({
+            level: "ok",
+            title: `已拉取路由器设备 ${msg.devices.length} 台`
+          });
+        } else {
+          const err = String(msg.error || "拉取在线设备失败");
+          setRouterDevicesError(err);
+          pushToast({ level: "error", title: "读取路由器设备失败", detail: err });
+        }
+        return;
+      }
+
+      if (msg.type === "router-pull-result") {
+        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        setRouterPullLoading(false);
+        if (msg.ok && msg.data) {
+          setRouterPullPayload(msg.data);
+          try {
+            const parsed = parsePulledNikkiState({
+              profileYaml: msg.data.profileYaml,
+              mixinYaml: msg.data.mixinYaml,
+              profileFileName: msg.data.profileFileName,
+              uciState: msg.data.uciState,
+              dhcpHosts: msg.data.dhcpHosts
+            });
+            setRouterPullParsed(parsed);
+            setRouterPullError("");
+            pushToast({
+              level: parsed.summary.warnings.length > 0 ? "warn" : "ok",
+              title: `已拉取并解析路由器配置（${parsed.summary.memberCount} 成员 · ${parsed.summary.deviceCount} 设备）`
+            });
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            setRouterPullParsed(null);
+            setRouterPullError(`配置解析失败：${errMsg}`);
+            pushToast({ level: "error", title: "路由器配置解析失败", detail: errMsg });
+          }
+        } else {
+          const err = String(msg.error || "拉取路由器配置失败");
+          setRouterPullError(err);
+          pushToast({ level: "error", title: "拉取路由器配置失败", detail: err });
+        }
+        return;
+      }
+
+      if (msg.type === "router-push-progress") {
+        const stg = msg.stage;
+        if (stg) {
+          setRouterPushState((prev) => ({
+            ...prev,
+            inFlight: true,
+            stages: {
+              ...prev.stages,
+              [stg]: {
+                status: msg.status || "running",
+                message: String(msg.message || "")
+              }
+            }
+          }));
+        }
+        return;
+      }
+
+      if (msg.type === "router-push-result") {
+        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        const ok = Boolean(msg.ok);
+        const backupId = String(msg.backupId || "");
+        setRouterPushState((prev) => ({
+          ...prev,
+          inFlight: false,
+          lastBackupId: backupId || prev.lastBackupId,
+          result: {
+            ok,
+            abortedAtPrecheck: Boolean(msg.abortedAtPrecheck),
+            backupId: backupId || undefined,
+            error: msg.error ? String(msg.error) : undefined,
+            log: msg.log ? String(msg.log) : undefined,
+            verification: msg.verification
+          }
+        }));
+        if (ok) {
+          if (msg.verification) {
+            setRouterHealth((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    nikkiStatus: msg.verification?.nikkiStatus || prev.nikkiStatus,
+                    overlayAvail: msg.verification?.overlayAvail || prev.overlayAvail,
+                    memAvailMb: msg.verification?.memAvailMb ?? prev.memAvailMb
+                  }
+                : prev
+            );
+          }
+          pushToast({
+            level: "ok",
+            title: "已安全推送并应用到路由器",
+            detail: backupId ? `备份编号 ${backupId}，支持一键回滚。` : undefined
+          });
+        } else {
+          pushToast({
+            level: "error",
+            title: msg.abortedAtPrecheck
+              ? "远端 mihomo -t 预检失败，已中止（线上未改动）"
+              : "推送到路由器失败",
+            detail: msg.error ? String(msg.error) : undefined
+          });
+        }
+        return;
+      }
+
+      if (msg.type === "router-rollback-result") {
+        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        const ok = Boolean(msg.ok);
+        setRouterPushState((prev) => ({
+          ...prev,
+          rollingBack: false,
+          rollbackResult: {
+            ok,
+            error: msg.error ? String(msg.error) : undefined,
+            log: msg.log ? String(msg.log) : undefined,
+            nikkiStatus: msg.nikkiStatus ? String(msg.nikkiStatus) : undefined
+          }
+        }));
+        pushToast({
+          level: ok ? "ok" : "error",
+          title: ok ? "已回滚到推送前配置并重启 Nikki" : "回滚失败",
+          detail: ok ? msg.nikkiStatus : msg.error
+        });
       }
     });
 
     postDesktopMessage({ type: "workspace-init" });
     postDesktopMessage({ type: "mihomo-init" });
     postDesktopMessage({ type: "export-init" });
+    postDesktopMessage({ type: "router-config-init" });
     return unsub;
   }, [hasBridge, persistNativeWorkspace, persistNodeCache, pushToast]);
 
@@ -1419,7 +2183,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const prefix = p.prefix;
       const pname = p.name.trim() || pid;
       for (const item of cache.nodes) {
-        const rawName = String(item?.name || "").trim();
+        const rawName = decodeLegacyUnicodeEscapes(String(item?.name || "")).trim();
         if (!rawName) continue;
         if (excRe && excRe.test(rawName)) continue;
         const name = prefix && !rawName.startsWith(prefix) ? prefix + rawName : rawName;
@@ -1427,7 +2191,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
     for (const n of ui.customNodes) {
-      const name = String(n.name || "").trim();
+      const name = decodeLegacyUnicodeEscapes(String(n.name || "")).trim();
       const server = String(n.server || "").trim();
       if (!name || !server) continue;
       pool.push({
@@ -1475,33 +2239,72 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           title: `配置存在 ${validation.errors.length} 项错误，无法生成`,
           detail: validation.errors[0]
         });
-        if (opts?.navigateToExport) setActiveNav("export");
+        if (opts?.navigateToExport) {
+          setActiveNav(appMode === "nikki" ? "nikki-export" : "export");
+        }
         return false;
       }
       const now = new Date();
       const full = buildFullConfig(assembled.project, { now });
       const arts = buildArtifacts(assembled.project, { now });
       const groupCount = Array.isArray(arts.meta.groups) ? arts.meta.groups.length : 0;
+
+      const buildNikkiOutputs = ui.nikki.enabled || appMode === "nikki";
+      let nikki: string | undefined;
+      let nikkiDeploy: string | undefined;
+      let nikkiFileName: string | undefined;
+      if (buildNikkiOutputs) {
+        const useInlineCarrier =
+          ui.nikki.profileMode === "standalone" && Boolean(nikkiCarrierYaml?.content);
+        nikki =
+          ui.nikki.profileMode === "mixin"
+            ? buildNikkiMixin(assembled.project, { now })
+            : buildNikkiConfig(assembled.project, {
+                now,
+                carrierYaml: useInlineCarrier ? nikkiCarrierYaml?.content : undefined
+              });
+        nikkiDeploy = buildNikkiDeployScript(assembled.project, { now });
+        nikkiFileName = resolveOutputFileName("nikki", ui.nikki);
+      }
+
       setGenerated({
         full,
         merge: arts.merge,
         script: arts.script,
         override: arts.override,
+        ...(buildNikkiOutputs ? { nikki, nikkiDeploy, nikkiFileName } : {}),
         meta: {
           providers: arts.meta.providers,
           groups: groupCount,
           rules: arts.meta.rules,
-          carrierProvider: arts.meta.carrierProvider
+          carrierProvider: arts.meta.carrierProvider,
+          nikkiEnabled: buildNikkiOutputs,
+          nikkiProfileMode: ui.nikki.profileMode
         },
         generatedAt: now.toISOString()
       });
       setDirty(false);
-      if (ui.carrierProvider.trim()) setActiveOutTab("override");
-      else if (activeOutTab === "override") setActiveOutTab("full");
-      if (opts?.navigateToExport !== false) setActiveNav("export");
+      if (appMode === "nikki") {
+        if (activeOutTab !== "nikki" && activeOutTab !== "nikkiDeploy") {
+          setActiveOutTab("nikki");
+        }
+        if (opts?.navigateToExport !== false) setActiveNav("nikki-export");
+      } else {
+        if (activeOutTab === "nikki" || activeOutTab === "nikkiDeploy") {
+          setActiveOutTab(ui.carrierProvider.trim() ? "override" : "full");
+        } else if (ui.carrierProvider.trim()) {
+          setActiveOutTab("override");
+        } else if (activeOutTab === "override") {
+          setActiveOutTab("full");
+        }
+        if (opts?.navigateToExport !== false) setActiveNav("export");
+      }
       pushToast({
         level: validation.warnings.length > 0 ? "warn" : "ok",
-        title: `生成成功：${groupCount} 个策略组 · ${arts.meta.rules} 条规则`,
+        title:
+          appMode === "nikki"
+            ? `Nikki 路由产物已生成：${nikkiFileName || resolveOutputFileName("nikki", ui.nikki)} & nikki-deploy.sh`
+            : `生成成功：${groupCount} 个策略组 · ${arts.meta.rules} 条规则`,
         detail:
           validation.warnings.length > 0
             ? `有 ${validation.warnings.length} 条建议提示，可在部署页查看。`
@@ -1509,7 +2312,16 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       return true;
     },
-    [activeOutTab, assembled.project, pushToast, ui.carrierProvider, validation]
+    [
+      activeOutTab,
+      appMode,
+      assembled.project,
+      nikkiCarrierYaml,
+      pushToast,
+      ui.carrierProvider,
+      ui.nikki,
+      validation
+    ]
   );
 
   // Provider CRUD & Fetching
@@ -1541,14 +2353,22 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const providers = prev.providers.map((p, i) => (i === index ? { ...p, ...patch } : p));
         let carrierProvider = prev.carrierProvider;
         let customGroups = prev.customGroups;
+        let nikki = prev.nikki;
         if (patch.id !== undefined && oldPid && newPid && oldPid !== newPid) {
           if (carrierProvider.trim() === oldPid) carrierProvider = newPid;
           customGroups = prev.customGroups.map((g) => ({
             ...g,
             providers: g.providers.map((id) => (id === oldPid ? newPid : id))
           }));
+          nikki = {
+            ...prev.nikki,
+            members: prev.nikki.members.map((m) => ({
+              ...m,
+              providers: m.providers.map((id) => (id === oldPid ? newPid : id))
+            }))
+          };
         }
-        return { ...prev, providers, carrierProvider, customGroups };
+        return { ...prev, providers, carrierProvider, customGroups, nikki };
       });
       if (patch.id !== undefined && oldPid && newPid && oldPid !== newPid) {
         setFetchedSubs((prev) => {
@@ -1556,6 +2376,12 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const next = { ...prev, [newPid]: prev[oldPid] };
           delete next[oldPid];
           persistNodeCache(next, false);
+          return next;
+        });
+        setRawFetchedSubs((prev) => {
+          if (!prev[oldPid] || prev[newPid]) return prev;
+          const next = { ...prev, [newPid]: prev[oldPid] };
+          delete next[oldPid];
           return next;
         });
         setFetchInFlight((prev) => {
@@ -1571,19 +2397,37 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const removeProvider = useCallback(
     (index: number) => {
+      const removedId = uiRef.current.providers[index]?.id.trim() || "";
       updateUi((prev) => {
         const target = prev.providers[index];
-        const removedId = target?.id.trim();
+        const rid = target?.id.trim();
         const providers = prev.providers.filter((_, i) => i !== index);
-        const carrierProvider = removedId && prev.carrierProvider.trim() === removedId ? "" : prev.carrierProvider;
-        const customGroups = removedId
+        const carrierProvider = rid && prev.carrierProvider.trim() === rid ? "" : prev.carrierProvider;
+        const customGroups = rid
           ? prev.customGroups.map((g) => ({
               ...g,
-              providers: g.providers.filter((id) => id !== removedId)
+              providers: g.providers.filter((id) => id !== rid)
             }))
           : prev.customGroups;
-        return { ...prev, providers, carrierProvider, customGroups };
+        const nikki = rid
+          ? {
+              ...prev.nikki,
+              members: prev.nikki.members.map((m) => ({
+                ...m,
+                providers: m.providers.filter((id) => id !== rid)
+              }))
+            }
+          : prev.nikki;
+        return { ...prev, providers, carrierProvider, customGroups, nikki };
       });
+      if (removedId) {
+        setRawFetchedSubs((prev) => {
+          if (!prev[removedId]) return prev;
+          const next = { ...prev };
+          delete next[removedId];
+          return next;
+        });
+      }
     },
     [updateUi]
   );
@@ -1642,13 +2486,27 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             providers: g.providers.map((pid) => idMap[pid] || pid)
           }))
         : prev.customGroups;
-      return { ...prev, providers, carrierProvider, customGroups };
+      const nikki = Object.keys(idMap).length
+        ? {
+            ...prev.nikki,
+            members: prev.nikki.members.map((m) => ({
+              ...m,
+              providers: m.providers.map((pid) => idMap[pid] || pid)
+            }))
+          }
+        : prev.nikki;
+      return { ...prev, providers, carrierProvider, customGroups, nikki };
     });
     if (Object.keys(idMap).length) {
       setFetchedSubs((prev) => {
         const next: Record<string, FetchedSubEntry> = {};
         for (const k of Object.keys(prev)) next[idMap[k] || k] = prev[k];
         persistNodeCache(next, false);
+        return next;
+      });
+      setRawFetchedSubs((prev) => {
+        const next: Record<string, string> = {};
+        for (const k of Object.keys(prev)) next[idMap[k] || k] = prev[k];
         return next;
       });
     }
@@ -1668,6 +2526,24 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         carrierProvider: off ? "" : pid
       }));
+      if (off) {
+        setNikkiCarrierYaml((cur) => (cur?.source === "fetched" ? null : cur));
+      } else {
+        const cachedRaw = rawFetchedSubsRef.current[pid];
+        if (cachedRaw && cachedRaw.trim() && nikkiCarrierYamlRef.current?.source !== "file") {
+          setNikkiCarrierYaml({
+            source: "fetched",
+            name: target.name || pid,
+            providerId: pid,
+            content: cachedRaw,
+            updatedAt: new Date().toISOString()
+          });
+        } else {
+          setNikkiCarrierYaml((cur) =>
+            cur?.source === "fetched" && cur.providerId !== pid ? null : cur
+          );
+        }
+      }
       pushToast({
         level: "info",
         title: off ? `已取消主订阅「${target.name || pid}」` : `已设「${target.name || pid}」为主订阅`,
@@ -1970,6 +2846,509 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [updateUi]
   );
 
+  // Nikki Router & Multi-user CRUD
+  const updateNikki = useCallback(
+    (patch: Partial<UiNikkiConfig>) => {
+      updateUi((prev) => ({
+        ...prev,
+        nikki: { ...prev.nikki, ...patch }
+      }));
+    },
+    [updateUi]
+  );
+
+  const setNikkiEnabled = useCallback(
+    (enabled: boolean) => {
+      updateUi((prev) => {
+        let members = enabled
+          ? ensureOwnerMember(prev.nikki.members, prev.providers, prev.customNodes)
+          : prev.nikki.members;
+        if (enabled && !prev.nikki.enabled) {
+          const allProvs = prev.providers.map((p) => p.id.trim()).filter(Boolean);
+          if (prev.customNodes.length > 0) allProvs.push("p_custom");
+          members = members.map((m) =>
+            m.role === "owner" && m.providers.length === 0 && !m.importedProject && allProvs.length > 0
+              ? { ...m, providers: allProvs }
+              : m
+          );
+        }
+        return {
+          ...prev,
+          nikki: {
+            ...prev.nikki,
+            enabled,
+            members
+          }
+        };
+      });
+      if (!enabled) {
+        setActiveOutTab((cur) =>
+          cur === "nikki" || cur === "nikkiDeploy"
+            ? uiRef.current.carrierProvider.trim()
+              ? "override"
+              : "full"
+            : cur
+        );
+      }
+    },
+    [updateUi]
+  );
+
+  const setAppMode = useCallback(
+    (mode: AppMode) => {
+      setAppModeState(mode);
+      try {
+        localStorage.setItem(APP_MODE_KEY, mode);
+      } catch {
+        /* ignore */
+      }
+      if (mode === "nikki") {
+        // Entering Nikki mode auto-enables nikki & ensures default owner exists
+        setNikkiEnabled(true);
+        setActiveNav((cur) => (cur.startsWith("nikki-") ? cur : "nikki-members"));
+        setActiveOutTab((cur) => (cur === "nikki" || cur === "nikkiDeploy" ? cur : "nikki"));
+      } else {
+        // Returning to standard mode preserves all saved Nikki data untouched
+        setActiveNav((cur) => (cur.startsWith("nikki-") ? "sources" : cur));
+        setActiveOutTab((cur) =>
+          cur === "nikki" || cur === "nikkiDeploy"
+            ? uiRef.current.carrierProvider.trim()
+              ? "override"
+              : "full"
+            : cur
+        );
+      }
+    },
+    [setNikkiEnabled]
+  );
+
+  const addNikkiMember = useCallback(() => {
+    const hasOwner = uiRef.current.nikki.members.some((m) => m.role === "owner");
+    const expectedIdx = uiRef.current.nikki.members.length + (hasOwner ? 0 : 1);
+    updateUi((prev) => {
+      const baseMembers = ensureOwnerMember(prev.nikki.members, prev.providers, prev.customNodes);
+      const { id, name } = buildUniqueMemberIdentity(baseMembers);
+      const suggestedIp = suggestNextMemberIp(baseMembers);
+      const newMember: UiNikkiMember = {
+        id,
+        name,
+        role: "member",
+        enabled: true,
+        devices: [
+          {
+            name: `${name}-Device`,
+            ip: suggestedIp,
+            mac: "",
+            staticDhcp: false
+          }
+        ],
+        providers: [],
+        groupPreset: "simple",
+        rulePreset: "cn-direct",
+        includeDirectToggle: true
+      };
+      const members = [...baseMembers, newMember];
+      return {
+        ...prev,
+        nikki: {
+          ...prev.nikki,
+          members
+        }
+      };
+    });
+    return expectedIdx;
+  }, [updateUi]);
+
+  const updateNikkiMember = useCallback(
+    (index: number, patch: Partial<UiNikkiMember>) => {
+      updateUi((prev) => {
+        const current = prev.nikki.members[index];
+        if (!current) return prev;
+        const isOwner = current.role === "owner";
+        const merged: UiNikkiMember = {
+          ...current,
+          ...patch,
+          role: current.role,
+          groupPreset: isOwner ? "owner-full" : patch.groupPreset ?? current.groupPreset,
+          rulePreset: isOwner ? "owner-full" : patch.rulePreset ?? current.rulePreset
+        };
+        const members = prev.nikki.members.map((m, i) => (i === index ? merged : m));
+        return {
+          ...prev,
+          nikki: {
+            ...prev.nikki,
+            members
+          }
+        };
+      });
+    },
+    [updateUi]
+  );
+
+  const removeNikkiMember = useCallback(
+    (index: number) => {
+      const target = uiRef.current.nikki.members[index];
+      if (!target || target.role === "owner") return;
+      updateUi((prev) => ({
+        ...prev,
+        nikki: {
+          ...prev.nikki,
+          members: prev.nikki.members.filter((_, i) => i !== index)
+        }
+      }));
+    },
+    [updateUi]
+  );
+
+  const resolveLocalProfileSnapshot = useCallback((profileId: string) => {
+    const store = profileStoreRef.current;
+    const item = store.items.find((x) => x.id === profileId);
+    if (!item) return null;
+    if (profileId === store.activeId) {
+      const { project } = assembleProjectFromUi(uiRef.current);
+      delete project.nikki;
+      const normalized = normalizeProject(project);
+      delete normalized.nikki;
+      return { item, snapshot: normalized };
+    }
+    const snapshot = extractNormalizedProjectSnapshot(item.data);
+    if (!snapshot) return null;
+    return { item, snapshot };
+  }, []);
+
+  const addMemberFromLocalProfile = useCallback(
+    (profileId: string, importMode: NikkiMemberImportMode = "full") => {
+      const resolved = resolveLocalProfileSnapshot(profileId);
+      if (!resolved) {
+        pushToast({ level: "error", title: "无法读取所选本地方案" });
+        return -1;
+      }
+      const { item, snapshot } = resolved;
+      const hasOwner = uiRef.current.nikki.members.some((m) => m.role === "owner");
+      const expectedIdx = uiRef.current.nikki.members.length + (hasOwner ? 0 : 1);
+      updateUi((prev) => {
+        const baseMembers = ensureOwnerMember(prev.nikki.members, prev.providers, prev.customNodes);
+        const { id, name } = buildUniqueMemberIdentity(baseMembers, item.name);
+        const suggestedIp = suggestNextMemberIp(baseMembers);
+        const newMember: UiNikkiMember = {
+          id,
+          name,
+          role: "member",
+          enabled: true,
+          devices: [
+            {
+              name: `${name}-Device`,
+              ip: suggestedIp,
+              mac: "",
+              staticDhcp: false
+            }
+          ],
+          providers: [],
+          groupPreset: "simple",
+          rulePreset: "cn-direct",
+          includeDirectToggle: true,
+          sourceProfileId: item.id,
+          sourceProfileName: item.name,
+          importMode,
+          importedProject: snapshot
+        };
+        return {
+          ...prev,
+          nikki: {
+            ...prev.nikki,
+            enabled: true,
+            members: [...baseMembers, newMember]
+          }
+        };
+      });
+      pushToast({
+        level: "ok",
+        title: `已从本地方案导入成员「${item.name}」`,
+        detail:
+          importMode === "full"
+            ? "完整方案模式：自动隔离订阅、分组与规则链，防命名冲突与串流。"
+            : "仅导入订阅源模式：配合轻量分组/规则预设。"
+      });
+      return expectedIdx;
+    },
+    [pushToast, resolveLocalProfileSnapshot, updateUi]
+  );
+
+  const importLocalProfileToMember = useCallback(
+    (memberId: string, profileId: string, importMode?: NikkiMemberImportMode) => {
+      const resolved = resolveLocalProfileSnapshot(profileId);
+      if (!resolved) {
+        pushToast({ level: "error", title: "无法读取所选本地方案" });
+        return false;
+      }
+      const { item, snapshot } = resolved;
+      const target = uiRef.current.nikki.members.find((m) => m.id === memberId);
+      if (!target) return false;
+      const mode: NikkiMemberImportMode = importMode ?? target.importMode ?? "full";
+      updateUi((prev) => ({
+        ...prev,
+        nikki: {
+          ...prev.nikki,
+          members: prev.nikki.members.map((m) =>
+            m.id === memberId
+              ? {
+                  ...m,
+                  sourceProfileId: item.id,
+                  sourceProfileName: item.name,
+                  importMode: mode,
+                  importedProject: snapshot
+                }
+              : m
+          )
+        }
+      }));
+      pushToast({
+        level: "ok",
+        title: `已将本地方案「${item.name}」导入成员「${target.name || target.id}」`
+      });
+      return true;
+    },
+    [pushToast, resolveLocalProfileSnapshot, updateUi]
+  );
+
+  const syncMemberFromLocalProfile = useCallback(
+    (memberId: string) => {
+      const target = uiRef.current.nikki.members.find((m) => m.id === memberId);
+      if (!target?.sourceProfileId) {
+        pushToast({ level: "warn", title: "该成员未关联本地方案" });
+        return false;
+      }
+      const resolved = resolveLocalProfileSnapshot(target.sourceProfileId);
+      if (!resolved) {
+        pushToast({
+          level: "warn",
+          title: "关联的本地方案已不存在",
+          detail: "请重新选择其他本地方案或导入工程 JSON 文件。"
+        });
+        return false;
+      }
+      const { item, snapshot } = resolved;
+      updateUi((prev) => ({
+        ...prev,
+        nikki: {
+          ...prev.nikki,
+          members: prev.nikki.members.map((m) =>
+            m.id === memberId
+              ? {
+                  ...m,
+                  sourceProfileName: item.name,
+                  importedProject: snapshot
+                }
+              : m
+          )
+        }
+      }));
+      pushToast({
+        level: "ok",
+        title: `已同步最新方案「${item.name}」至「${target.name || target.id}」`
+      });
+      return true;
+    },
+    [pushToast, resolveLocalProfileSnapshot, updateUi]
+  );
+
+  const importJsonFileToMember = useCallback(
+    (
+      memberId: string | null,
+      rawJson: unknown,
+      fileName: string,
+      importMode: NikkiMemberImportMode = "full"
+    ): { ok: boolean; index?: number; error?: string } => {
+      let parsed: unknown = rawJson;
+      if (typeof rawJson === "string") {
+        try {
+          parsed = JSON.parse(rawJson);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "JSON 解析失败";
+          pushToast({ level: "error", title: "导入工程 JSON 失败", detail: msg });
+          return { ok: false, error: msg };
+        }
+      }
+      if (
+        !isPlainObject(parsed) ||
+        (!Array.isArray(parsed.providers) &&
+          !Array.isArray(parsed.customNodes) &&
+          !parsed.rules &&
+          !parsed.regions)
+      ) {
+        const msg = "文件内容不是有效的 Mihomo Forge 工程 JSON";
+        pushToast({ level: "error", title: "导入工程 JSON 失败", detail: msg });
+        return { ok: false, error: msg };
+      }
+      const snapshot = extractNormalizedProjectSnapshot(parsed);
+      if (!snapshot) {
+        const msg = "工程 JSON 规范化失败";
+        pushToast({ level: "error", title: "导入工程 JSON 失败", detail: msg });
+        return { ok: false, error: msg };
+      }
+      const cleanLabel =
+        String(fileName || "imported.json")
+          .replace(/\.json$/i, "")
+          .trim() || "导入方案";
+
+      if (memberId === null) {
+        const hasOwner = uiRef.current.nikki.members.some((m) => m.role === "owner");
+        const expectedIdx = uiRef.current.nikki.members.length + (hasOwner ? 0 : 1);
+        updateUi((prev) => {
+          const baseMembers = ensureOwnerMember(prev.nikki.members, prev.providers, prev.customNodes);
+          const { id, name } = buildUniqueMemberIdentity(baseMembers, cleanLabel);
+          const suggestedIp = suggestNextMemberIp(baseMembers);
+          const newMember: UiNikkiMember = {
+            id,
+            name,
+            role: "member",
+            enabled: true,
+            devices: [
+              {
+                name: `${name}-Device`,
+                ip: suggestedIp,
+                mac: "",
+                staticDhcp: false
+              }
+            ],
+            providers: [],
+            groupPreset: "simple",
+            rulePreset: "cn-direct",
+            includeDirectToggle: true,
+            sourceProfileName: fileName || cleanLabel,
+            importMode,
+            importedProject: snapshot
+          };
+          return {
+            ...prev,
+            nikki: {
+              ...prev.nikki,
+              enabled: true,
+              members: [...baseMembers, newMember]
+            }
+          };
+        });
+        pushToast({
+          level: "ok",
+          title: `已从 JSON 文件导入新成员「${cleanLabel}」`
+        });
+        return { ok: true, index: expectedIdx };
+      }
+
+      const idx = uiRef.current.nikki.members.findIndex((m) => m.id === memberId);
+      if (idx < 0) return { ok: false, error: "目标成员不存在" };
+      const target = uiRef.current.nikki.members[idx];
+      updateUi((prev) => ({
+        ...prev,
+        nikki: {
+          ...prev.nikki,
+          members: prev.nikki.members.map((m) =>
+            m.id === memberId
+              ? {
+                  ...m,
+                  sourceProfileId: undefined,
+                  sourceProfileName: fileName || cleanLabel,
+                  importMode,
+                  importedProject: snapshot
+                }
+              : m
+          )
+        }
+      }));
+      pushToast({
+        level: "ok",
+        title: `已为「${target.name || target.id}」导入 JSON 方案「${fileName || cleanLabel}」`
+      });
+      return { ok: true, index: idx };
+    },
+    [pushToast, updateUi]
+  );
+
+  const clearMemberImportedProfile = useCallback(
+    (memberId: string) => {
+      updateUi((prev) => ({
+        ...prev,
+        nikki: {
+          ...prev.nikki,
+          members: prev.nikki.members.map((m) => {
+            if (m.id !== memberId) return m;
+            const next = { ...m };
+            delete next.sourceProfileId;
+            delete next.sourceProfileName;
+            delete next.importMode;
+            delete next.importedProject;
+            return next;
+          })
+        }
+      }));
+      pushToast({ level: "info", title: "已解除导入方案，恢复手动勾选当前工程订阅" });
+    },
+    [pushToast, updateUi]
+  );
+
+  const setNikkiCarrierYamlFile = useCallback(
+    (name: string, content: string) => {
+      const trimmed = String(content || "");
+      if (!trimmed.trim()) {
+        pushToast({ level: "warn", title: "导入的主载体 YAML 文件为空" });
+        return;
+      }
+      setNikkiCarrierYaml({
+        source: "file",
+        name: name || "carrier.yaml",
+        content: trimmed,
+        updatedAt: new Date().toISOString()
+      });
+      setDirty(true);
+      pushToast({
+        level: "ok",
+        title: `已载入主载体 YAML（仅内存缓存）：${name || "carrier.yaml"}`,
+        detail: "重新生成后将自动合体节点、保留 hosts 并改写回环 DNS 端口。"
+      });
+    },
+    [pushToast]
+  );
+
+  const useFetchedCarrierYaml = useCallback(() => {
+    const carrierId = uiRef.current.carrierProvider.trim();
+    if (!carrierId) {
+      pushToast({ level: "warn", title: "尚未指定主载体订阅" });
+      return;
+    }
+    const raw = rawFetchedSubsRef.current[carrierId];
+    if (!raw || !raw.trim()) {
+      pushToast({
+        level: "warn",
+        title: "当前会话尚无已拉取的主订阅原文",
+        detail: "请先在桌面端点击「拉取」主订阅，或直接从本地选择 YAML 文件导入。"
+      });
+      return;
+    }
+    const prov = uiRef.current.providers.find((p) => p.id.trim() === carrierId);
+    setNikkiCarrierYaml({
+      source: "fetched",
+      name: prov?.name?.trim() || carrierId,
+      providerId: carrierId,
+      content: raw,
+      updatedAt: new Date().toISOString()
+    });
+    setDirty(true);
+    pushToast({
+      level: "ok",
+      title: `已复用桌面端拉取的主订阅：${prov?.name?.trim() || carrierId}`
+    });
+  }, [pushToast]);
+
+  const clearNikkiCarrierYaml = useCallback(() => {
+    setNikkiCarrierYaml(null);
+    setDirty(true);
+    pushToast({ level: "info", title: "已清除内存中的主载体 YAML" });
+  }, [pushToast]);
+
+  const hasFetchedCarrierRaw = Boolean(
+    ui.carrierProvider.trim() && rawFetchedSubs[ui.carrierProvider.trim()]?.trim()
+  );
+
   // Profiles CRUD
   const switchProfile = useCallback(
     (id: string) => {
@@ -1988,6 +3367,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const nextUi = (target.data ? hydrateUiState(target.data) : null) || createFreshUi();
       setProfileStore(nextStore);
       setUi(nextUi);
+      setNikkiCarrierYaml(null);
       setGenerated(null);
       setDirty(false);
       persistNativeWorkspace(nextUi, nextStore, fetchSettingsRef.current, themeRef.current, true);
@@ -2025,6 +3405,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
       setProfileStore(nextStore);
       setUi(nextUi);
+      setNikkiCarrierYaml(null);
       setGenerated(null);
       setDirty(false);
       persistNativeWorkspace(nextUi, nextStore, fetchSettingsRef.current, themeRef.current, true);
@@ -2062,6 +3443,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const active = nextItems[0];
         nextUi = (active?.data ? hydrateUiState(active.data) : null) || createFreshUi();
         setUi(nextUi);
+        setNikkiCarrierYaml(null);
         setGenerated(null);
         setDirty(false);
       }
@@ -2074,6 +3456,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (raw: unknown) => {
       const hydrated = hydrateUiState(raw);
       if (!hydrated) return { ok: false, error: "JSON 格式无法识别为 Mihomo Forge 工程" };
+      setNikkiCarrierYaml(null);
       replaceUi(hydrated, { clearGen: true, saveImmediate: true });
       pushToast({ level: "ok", title: "已导入工程配置" });
       return { ok: true };
@@ -2083,6 +3466,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const resetProject = useCallback(() => {
     const fresh = createFreshUi();
+    setNikkiCarrierYaml(null);
     replaceUi(fresh, { clearGen: true, saveImmediate: true });
     pushToast({ level: "info", title: "已恢复默认工程配置" });
   }, [pushToast, replaceUi]);
@@ -2098,28 +3482,37 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const runDesktopMihomoVerify = useCallback(() => {
     if (!hasBridge) return;
-    if (!generated?.full) {
+    const verifyingNikki = (appMode === "nikki" || activeOutTab === "nikki") && Boolean(generated?.nikki);
+    const targetYaml = verifyingNikki ? generated?.nikki : generated?.full;
+    if (!targetYaml) {
       pushToast({ level: "warn", title: "请先生成配置后再进行内核校验" });
       return;
     }
-    setDesktopMihomoOutput({ ok: null, text: "正在调用本机内核 -t 检验，请稍候…" });
-    postDesktopMessage({ type: "mihomo-test", yaml: generated.full });
-  }, [generated, hasBridge, pushToast]);
+    const targetName = verifyingNikki
+      ? generated?.nikkiFileName || resolveOutputFileName("nikki", ui.nikki)
+      : OUTPUT_FILE_NAMES.full;
+    setDesktopMihomoOutput({
+      ok: null,
+      text: `正在调用本机内核 -t 检验 ${targetName}，请稍候…`
+    });
+    postDesktopMessage({ type: "mihomo-test", yaml: targetYaml });
+  }, [activeOutTab, appMode, generated, hasBridge, pushToast, ui.nikki]);
 
   const pickDesktopExportPath = useCallback(
     (tab?: OutputTabKey) => {
       const t = tab || activeOutTab;
-      postDesktopMessage({ type: "export-pick", fileName: OUTPUT_FILE_NAMES[t] || "forge-config.yaml" });
+      const fileName = resolveOutputFileName(t, ui.nikki);
+      postDesktopMessage({ type: "export-pick", fileName });
     },
-    [activeOutTab]
+    [activeOutTab, ui.nikki]
   );
 
   const runDesktopExportOverwrite = useCallback(
     (tab?: OutputTabKey) => {
       if (!hasBridge) return;
       const t = tab || activeOutTab;
-      const fileName = OUTPUT_FILE_NAMES[t] || "forge-config.yaml";
-      const content = generated ? generated[t] : "";
+      const fileName = resolveOutputFileName(t, ui.nikki);
+      const content = generated ? generated[t] || "" : "";
       if (!content) {
         pushToast({ level: "warn", title: `请先生成 ${fileName} 后再覆盖导出` });
         return;
@@ -2127,13 +3520,479 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setDesktopExportOutput({ ok: null, text: `正在备份并写入 ${fileName}…` });
       postDesktopMessage({ type: "export-overwrite", content, fileName });
     },
-    [activeOutTab, generated, hasBridge, pushToast]
+    [activeOutTab, generated, hasBridge, pushToast, ui.nikki]
   );
+
+  // Router Direct SSH Bridge Actions (v1.3.0)
+  const buildRouterWireConfig = useCallback(
+    (override?: Partial<RouterConnConfig>): RouterConnConfigWire => {
+      const cfg = { ...routerConfigRef.current, ...override };
+      const sec = routerSecretRef.current;
+      const wire: RouterConnConfigWire = {
+        host: cfg.host.trim() || "192.168.10.1",
+        port: Number(cfg.port) > 0 ? Number(cfg.port) : 22,
+        username: cfg.username.trim() || "root",
+        authMode: cfg.authMode,
+        keyPath: cfg.keyPath.trim(),
+        rememberSecret: !!cfg.rememberSecret
+      };
+      if (cfg.authMode === "password" && sec.password !== "") {
+        wire.password = sec.password;
+      }
+      if (cfg.authMode === "key" && sec.keyPassphrase !== "") {
+        wire.keyPassphrase = sec.keyPassphrase;
+      }
+      return wire;
+    },
+    []
+  );
+
+  const updateRouterConfigDraft = useCallback((patch: Partial<RouterConnConfig>) => {
+    setRouterConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const updateRouterSecret = useCallback((patch: Partial<RouterEphemeralSecret>) => {
+    setRouterSecret((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const saveRouterConfig = useCallback(
+    (
+      patch?: Partial<RouterConnConfig>,
+      opts?: { clearSavedSecret?: boolean; silent?: boolean }
+    ) => {
+      const nextCfg: RouterConnConfig = { ...routerConfigRef.current, ...patch };
+      setRouterConfig(nextCfg);
+      if (opts?.clearSavedSecret) {
+        setRouterSecret({ password: "", keyPassphrase: "" });
+      }
+      if (!hasBridge) return;
+      const wire = buildRouterWireConfig(patch);
+      postDesktopMessage({
+        type: "router-config-save",
+        config: wire,
+        ...(opts?.clearSavedSecret ? { clearSavedSecret: true } : {})
+      });
+      if (!opts?.silent) {
+        pushToast({
+          level: "ok",
+          title: opts?.clearSavedSecret
+            ? "已清除本机保存的路由器凭据"
+            : "已保存路由器连接配置"
+        });
+      }
+    },
+    [buildRouterWireConfig, hasBridge, pushToast]
+  );
+
+  const pickRouterKey = useCallback(() => {
+    if (!hasBridge) return;
+    postDesktopMessage({ type: "router-pick-key" });
+  }, [hasBridge]);
+
+  const sendRouterRequest = useCallback(
+    (
+      makeMsg: (requestId: string, config: RouterConnConfigWire) => DesktopOutboundMessage,
+      override?: Partial<RouterConnConfig>
+    ) => {
+      if (!hasBridge) {
+        pushToast({
+          level: "warn",
+          title: "离线网页版不支持直连路由器",
+          detail: "请使用 Windows 桌面版 MihomoForge.exe 进行 SSH 直连，离线版仍可手动生成与下载脚本。"
+        });
+        return "";
+      }
+      const reqId = `router-${++routerReqSeq.current}-${Date.now()}`;
+      const wire = buildRouterWireConfig(override);
+      const msg = makeMsg(reqId, wire);
+      pendingRouterOpsRef.current[reqId] = msg;
+      postDesktopMessage(msg);
+      return reqId;
+    },
+    [buildRouterWireConfig, hasBridge, pushToast]
+  );
+
+  const testRouterConnection = useCallback(
+    (override?: Partial<RouterConnConfig>) => {
+      if (!hasBridge) return;
+      if (override) setRouterConfig((prev) => ({ ...prev, ...override }));
+      setRouterTesting(true);
+      setRouterTestError("");
+      sendRouterRequest(
+        (requestId, config) => ({
+          type: "router-test",
+          requestId,
+          config
+        }),
+        override
+      );
+    },
+    [hasBridge, sendRouterRequest]
+  );
+
+  const confirmRouterFingerprint = useCallback(
+    (trust: boolean) => {
+      const prompt = routerFingerprintPrompt;
+      if (!prompt) return;
+      const orig = pendingRouterOpsRef.current[prompt.requestId];
+      delete pendingRouterOpsRef.current[prompt.requestId];
+      setRouterFingerprintPrompt(null);
+
+      if (!trust || !orig) {
+        pushToast({
+          level: "warn",
+          title: "已拒绝未知路由器指纹",
+          detail: "SSH 连接已中止，未执行任何远端操作。"
+        });
+        return;
+      }
+
+      const nextReqId = `router-${++routerReqSeq.current}-${Date.now()}`;
+      setRouterConfig((prev) => ({ ...prev, trustedFingerprint: prompt.fingerprint }));
+
+      if (orig.type === "router-test") {
+        setRouterTesting(true);
+        setRouterTestError("");
+        const retryMsg: DesktopOutboundMessage = {
+          ...orig,
+          requestId: nextReqId,
+          trustFingerprint: prompt.fingerprint
+        };
+        pendingRouterOpsRef.current[nextReqId] = retryMsg;
+        postDesktopMessage(retryMsg);
+      } else if (orig.type === "router-fetch-devices") {
+        setRouterDevicesLoading(true);
+        setRouterDevicesError("");
+        const retryMsg: DesktopOutboundMessage = {
+          ...orig,
+          requestId: nextReqId,
+          trustFingerprint: prompt.fingerprint
+        };
+        pendingRouterOpsRef.current[nextReqId] = retryMsg;
+        postDesktopMessage(retryMsg);
+      } else if (orig.type === "router-pull-config") {
+        setRouterPullLoading(true);
+        setRouterPullError("");
+        const retryMsg: DesktopOutboundMessage = {
+          ...orig,
+          requestId: nextReqId,
+          trustFingerprint: prompt.fingerprint
+        };
+        pendingRouterOpsRef.current[nextReqId] = retryMsg;
+        postDesktopMessage(retryMsg);
+      } else if (orig.type === "router-push-deploy") {
+        setRouterPushState((prev) => ({
+          ...createInitialPushState(prev.lastBackupId),
+          inFlight: true
+        }));
+        const retryMsg: DesktopOutboundMessage = {
+          ...orig,
+          requestId: nextReqId,
+          trustFingerprint: prompt.fingerprint
+        };
+        pendingRouterOpsRef.current[nextReqId] = retryMsg;
+        postDesktopMessage(retryMsg);
+      } else if (orig.type === "router-rollback") {
+        setRouterPushState((prev) => ({ ...prev, rollingBack: true, rollbackResult: null }));
+        const retryMsg: DesktopOutboundMessage = {
+          ...orig,
+          requestId: nextReqId,
+          trustFingerprint: prompt.fingerprint
+        };
+        pendingRouterOpsRef.current[nextReqId] = retryMsg;
+        postDesktopMessage(retryMsg);
+      }
+    },
+    [pushToast, routerFingerprintPrompt]
+  );
+
+  const fetchRouterDevices = useCallback(() => {
+    if (!hasBridge) return;
+    setRouterDevicesLoading(true);
+    setRouterDevicesError("");
+    sendRouterRequest((requestId, config) => ({
+      type: "router-fetch-devices",
+      requestId,
+      config
+    }));
+  }, [hasBridge, sendRouterRequest]);
+
+  const pullRouterConfig = useCallback(() => {
+    if (!hasBridge) return;
+    setRouterPullLoading(true);
+    setRouterPullError("");
+    sendRouterRequest((requestId, config) => ({
+      type: "router-pull-config",
+      requestId,
+      config
+    }));
+  }, [hasBridge, sendRouterRequest]);
+
+  const clearRouterPullState = useCallback(() => {
+    setRouterPullPayload(null);
+    setRouterPullParsed(null);
+    setRouterPullError("");
+  }, []);
+
+  const applyPulledRouterState = useCallback(
+    (
+      parsed: ParsedPulledNikkiState,
+      opts: {
+        mode: "update-current" | "new-profile";
+        syncOwnerProject?: boolean;
+        newProfileName?: string;
+      }
+    ) => {
+      const patch = parsed.ownerProjectPatch;
+      const syncOwner = opts.syncOwnerProject !== false;
+
+      const buildUpdatedUi = (base: UiProjectState): UiProjectState => {
+        const nextProviders =
+          syncOwner && patch.providers.length > 0
+            ? patch.providers.map(hydrateProvider)
+            : base.providers;
+        const nextCustomNodes =
+          syncOwner && patch.customNodes.length > 0
+            ? patch.customNodes.map(hydrateCustomNode)
+            : base.customNodes;
+        const nextCarrier =
+          syncOwner && patch.carrierProvider
+            ? patch.carrierProvider
+            : syncOwner && patch.providers.length > 0
+              ? ""
+              : base.carrierProvider;
+        const nextCustomRps =
+          syncOwner && patch.customRuleProviders.length > 0
+            ? normalizeCustomRuleProviders(patch.customRuleProviders).map((x) => ({
+                name: String(x.name ?? ""),
+                behavior: (x.behavior === "ipcidr" || x.behavior === "classical"
+                  ? x.behavior
+                  : "domain") as UiCustomRuleProvider["behavior"],
+                format: (x.format === "yaml" || x.format === "text"
+                  ? x.format
+                  : "mrs") as UiCustomRuleProvider["format"],
+                url: String(x.url ?? ""),
+                interval: String(x.interval ?? 86400)
+              }))
+            : base.customRuleProviders;
+        const nextBuiltinRps =
+          syncOwner && Object.keys(patch.builtinRuleProviders || {}).length > 0
+            ? normalizeBuiltinRuleProviders(patch.builtinRuleProviders)
+            : base.builtinRuleProviders;
+        const nextRuleItems =
+          syncOwner && patch.ruleItems.length > 0
+            ? hydrateRuleItems({ items: patch.ruleItems })
+            : base.ruleItems;
+
+        const hydratedNikki = hydrateNikkiConfig(
+          { ...parsed.nikki, enabled: true },
+          nextProviders,
+          nextCustomNodes
+        );
+
+        return {
+          ...base,
+          providers: nextProviders,
+          carrierProvider: nextCarrier,
+          customNodes: nextCustomNodes,
+          customRuleProviders: nextCustomRps,
+          builtinRuleProviders: nextBuiltinRps,
+          ruleItems: nextRuleItems,
+          nikki: hydratedNikki
+        };
+      };
+
+      if (opts.mode === "new-profile") {
+        const curSnap = serializeDraftSnapshot(uiRef.current);
+        const fresh = createFreshUi();
+        const nextUi = buildUpdatedUi(fresh);
+        const snap = serializeDraftSnapshot(nextUi);
+        const id = `prof_${Date.now().toString(36)}`;
+        const name =
+          (opts.newProfileName || "").trim() ||
+          `路由器配置 (${routerConfigRef.current.host || "Nikki"})`;
+        const newItem: ProfileItem = {
+          id,
+          name,
+          data: snap,
+          updatedAt: String(snap.savedAt)
+        };
+        const nextStore: ProfileStore = {
+          v: 1,
+          activeId: id,
+          items: [
+            ...profileStoreRef.current.items.map((x) =>
+              x.id === profileStoreRef.current.activeId
+                ? { ...x, data: curSnap, updatedAt: String(curSnap.savedAt) }
+                : x
+            ),
+            newItem
+          ]
+        };
+        setProfileStore(nextStore);
+        setUi(nextUi);
+        setGenerated(null);
+        setDirty(true);
+        persistNativeWorkspace(nextUi, nextStore, fetchSettingsRef.current, themeRef.current, true);
+        if (parsed.carrierYaml && parsed.carrierYaml.trim()) {
+          setNikkiCarrierYaml({
+            source: "file",
+            name: `router:${routerPullPayload?.profileFileName || "carrier.yaml"}`,
+            content: parsed.carrierYaml,
+            updatedAt: new Date().toISOString()
+          });
+        } else {
+          setNikkiCarrierYaml(null);
+        }
+        pushToast({
+          level: "ok",
+          title: `已另存为新方案「${name}」并载入工作台`,
+          detail: parsed.carrierYaml.trim()
+            ? "内联主载体节点与 hosts 已保留在内存缓存中。"
+            : undefined
+        });
+        return;
+      }
+
+      updateUi((prev) => buildUpdatedUi(prev));
+      if (parsed.carrierYaml && parsed.carrierYaml.trim()) {
+        setNikkiCarrierYaml({
+          source: "file",
+          name: `router:${routerPullPayload?.profileFileName || "carrier.yaml"}`,
+          content: parsed.carrierYaml,
+          updatedAt: new Date().toISOString()
+        });
+      }
+      pushToast({
+        level: "ok",
+        title: "已将路由器配置更新到当前 Nikki 工作台",
+        detail: parsed.carrierYaml.trim()
+          ? "内联主载体节点与 hosts 已自动写入内存缓存，重新推送将完整保留。"
+          : undefined
+      });
+    },
+    [persistNativeWorkspace, pushToast, routerPullPayload?.profileFileName, updateUi]
+  );
+
+  const pushRouterDeploy = useCallback(
+    (options: RouterPushOptions): boolean => {
+      if (!hasBridge) {
+        pushToast({
+          level: "warn",
+          title: "离线网页版不支持一键推送",
+          detail: "请使用桌面版 MihomoForge.exe，或手动下载配置与部署脚本。"
+        });
+        return false;
+      }
+      if (!validation.ok) {
+        pushToast({
+          level: "error",
+          title: `配置存在 ${validation.errors.length} 项错误，无法推送`,
+          detail: validation.errors[0]
+        });
+        return false;
+      }
+
+      const now = new Date();
+      const useInlineCarrier =
+        ui.nikki.profileMode === "standalone" && Boolean(nikkiCarrierYaml?.content);
+      const yamlContent =
+        ui.nikki.profileMode === "mixin"
+          ? buildNikkiMixin(assembled.project, { now })
+          : buildNikkiConfig(assembled.project, {
+              now,
+              carrierYaml: useInlineCarrier ? nikkiCarrierYaml?.content : undefined
+            });
+      const deployScript = buildNikkiDeployScript(assembled.project, { now });
+      const profileFileName = resolveOutputFileName("nikki", ui.nikki);
+
+      // Keep preview in sync with pushed artifacts
+      setGenerated((prev) => ({
+        full: prev?.full || buildFullConfig(assembled.project, { now }),
+        merge: prev?.merge || "",
+        script: prev?.script || "",
+        override: prev?.override || "",
+        nikki: yamlContent,
+        nikkiDeploy: deployScript,
+        nikkiFileName: profileFileName,
+        meta: {
+          providers: prev?.meta.providers ?? ui.providers.length,
+          groups: prev?.meta.groups ?? 0,
+          rules: prev?.meta.rules ?? ui.ruleItems.length,
+          carrierProvider: ui.carrierProvider.trim(),
+          nikkiEnabled: true,
+          nikkiProfileMode: ui.nikki.profileMode
+        },
+        generatedAt: now.toISOString()
+      }));
+      setDirty(false);
+
+      setRouterPushState((prev) => ({
+        ...createInitialPushState(prev.lastBackupId),
+        inFlight: true
+      }));
+
+      sendRouterRequest((requestId, config) => ({
+        type: "router-push-deploy",
+        requestId,
+        config,
+        payload: {
+          profileMode: ui.nikki.profileMode,
+          profileFileName,
+          yamlContent,
+          deployScript,
+          applyUci: options.applyUci,
+          applyStaticDhcp: options.applyStaticDhcp,
+          disableFlowOffload: options.disableFlowOffload,
+          restartNikki: options.restartNikki
+        }
+      }));
+      return true;
+    },
+    [
+      assembled.project,
+      hasBridge,
+      nikkiCarrierYaml?.content,
+      pushToast,
+      sendRouterRequest,
+      ui.carrierProvider,
+      ui.nikki,
+      ui.providers.length,
+      ui.ruleItems.length,
+      validation
+    ]
+  );
+
+  const rollbackRouterDeploy = useCallback(
+    (backupId?: string) => {
+      if (!hasBridge) return;
+      const targetId = String(backupId || routerPushStateRef.current.lastBackupId || "").trim();
+      if (!targetId) {
+        pushToast({ level: "warn", title: "没有可回滚的远端备份编号" });
+        return;
+      }
+      setRouterPushState((prev) => ({ ...prev, rollingBack: true, rollbackResult: null }));
+      sendRouterRequest((requestId, config) => ({
+        type: "router-rollback",
+        requestId,
+        config,
+        backupId: targetId
+      }));
+    },
+    [hasBridge, pushToast, sendRouterRequest]
+  );
+
+  const resetRouterPushState = useCallback(() => {
+    setRouterPushState((prev) => createInitialPushState(prev.lastBackupId));
+  }, []);
+
+  const routerConnected = Boolean(hasBridge && routerHealth);
 
   const value: ForgeContextValue = {
     hasBridge,
     ui,
     profileStore,
+    activeProfileId: profileStore.activeId,
     activeProfile,
     fetchedSubs,
     fetchSettings,
@@ -2143,6 +4002,8 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     desktopMihomoOutput,
     desktopExportPath,
     desktopExportOutput,
+    appMode,
+    setAppMode,
     activeNav,
     setActiveNav,
     activeOutTab,
@@ -2195,6 +4056,21 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     removeCustomGroup,
     cloneCustomGroup,
     moveCustomGroup,
+    nikkiCarrierYaml,
+    hasFetchedCarrierRaw,
+    updateNikki,
+    setNikkiEnabled,
+    addNikkiMember,
+    updateNikkiMember,
+    removeNikkiMember,
+    addMemberFromLocalProfile,
+    importLocalProfileToMember,
+    syncMemberFromLocalProfile,
+    importJsonFileToMember,
+    clearMemberImportedProfile,
+    setNikkiCarrierYamlFile,
+    useFetchedCarrierYaml,
+    clearNikkiCarrierYaml,
     switchProfile,
     createProfile,
     renameProfile,
@@ -2205,7 +4081,37 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     pickDesktopMihomo,
     runDesktopMihomoVerify,
     pickDesktopExportPath,
-    runDesktopExportOverwrite
+    runDesktopExportOverwrite,
+    routerConnectOpen,
+    setRouterConnectOpen,
+    routerConfig,
+    routerSecret,
+    routerHealth,
+    routerConnected,
+    routerTesting,
+    routerTestError,
+    routerFingerprintPrompt,
+    routerDevices,
+    routerDevicesLoading,
+    routerDevicesError,
+    routerPullLoading,
+    routerPullError,
+    routerPullPayload,
+    routerPullParsed,
+    routerPushState,
+    updateRouterConfigDraft,
+    updateRouterSecret,
+    saveRouterConfig,
+    pickRouterKey,
+    testRouterConnection,
+    confirmRouterFingerprint,
+    fetchRouterDevices,
+    pullRouterConfig,
+    clearRouterPullState,
+    applyPulledRouterState,
+    pushRouterDeploy,
+    rollbackRouterDeploy,
+    resetRouterPushState
   };
 
   return <ForgeContext.Provider value={value}>{children}</ForgeContext.Provider>;

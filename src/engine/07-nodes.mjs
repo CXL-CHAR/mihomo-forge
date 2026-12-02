@@ -774,7 +774,7 @@ export function extractNodeNamesFromText(text) {
     if (/^proxies:\s*$/.test(line)) { inProxies = true; continue; }
     if (inProxies && isTopLevelKeyLine(line)) { inProxies = false; continue; }
     if (inProxies) {
-      const mFlow = /^\s*-\s*\{[^}]*\bname\s*:\s*("([^"\\]|\\.)*"|'[^']*'|[^,}]+)/.exec(line);
+      const mFlow = /^\s*-\s*\{[^}]*\bname\s*:\s*("([^"\\]|\\.)*"|'(?:[^']|'')*'|[^,}]+)/.exec(line);
       if (mFlow) {
         const val = unquoteYaml(mFlow[1]).trim();
         if (val) yamlNames.push(val);

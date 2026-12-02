@@ -1,15 +1,15 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Layers, Plus, Search, Server, Sparkles, Wand2 } from "lucide-react";
 import { simulateNodeClassification } from "@engine";
 import { useForge } from "../../store/useForgeStore";
 import { escapeRegex } from "../../store/regexUtils";
-import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
 import { Input } from "../../components/ui/Input";
 import { Textarea } from "../../components/ui/Textarea";
 import { SegmentedTabs } from "../../components/ui/SegmentedTabs";
+import { FlagIcon, extractNodeDisplayMeta } from "../../components/ui/FlagIcon";
 import { cn } from "../../components/ui/utils";
 
 const SAMPLE_SIM_NODES = [
@@ -25,6 +25,48 @@ const SAMPLE_SIM_NODES = [
   "剩余流量：120 GB",
   "到期时间：2027-01-01"
 ].join("\n");
+
+const PROTOCOL_LABELS: Record<string, string> = {
+  ss: "Shadowsocks",
+  shadowsocks: "Shadowsocks",
+  ssr: "ShadowsocksR",
+  shadowsocksr: "ShadowsocksR",
+  vmess: "VMess",
+  vless: "VLESS",
+  trojan: "Trojan",
+  hysteria: "Hysteria",
+  hysteria2: "Hysteria2",
+  hy2: "Hysteria2",
+  tuic: "TUIC",
+  anytls: "AnyTLS",
+  wireguard: "WireGuard",
+  wg: "WireGuard",
+  snell: "Snell",
+  mieru: "Mieru",
+  http: "HTTP",
+  https: "HTTPS",
+  socks5: "SOCKS5",
+  socks: "SOCKS5",
+  ssh: "SSH",
+  direct: "Direct",
+  dns: "DNS"
+};
+
+function formatProtocolLabel(rawType?: string): string {
+  const key = String(rawType || "").trim().toLowerCase();
+  if (!key) return "Proxy";
+  return PROTOCOL_LABELS[key] || String(rawType || "").trim();
+}
+
+function resolveGridColumns(width: number): number {
+  if (width >= 1440) return 5;
+  if (width >= 1120) return 4;
+  if (width >= 860) return 3;
+  if (width >= 600) return 2;
+  return 1;
+}
+
+const SIM_GROUP_INITIAL_LIMIT = 40;
 
 export const NodesView: React.FC = () => {
   const {
@@ -45,6 +87,8 @@ export const NodesView: React.FC = () => {
     liveNodePool.length > 0 ? "live" : "manual"
   );
   const [manualText, setManualText] = useState("");
+  const [expandedSimGroups, setExpandedSimGroups] = useState<Record<string, boolean>>({});
+  const [colCount, setColCount] = useState<number>(4);
 
   const effectiveSimSource = liveNodePool.length > 0 && simSource === "live" ? "live" : "manual";
 
@@ -64,26 +108,93 @@ export const NodesView: React.FC = () => {
     return Array.from(set.values()).sort();
   }, [liveNodePool]);
 
+  const enrichedLivePool = useMemo(
+    () =>
+      liveNodePool.map((node) => ({
+        node,
+        meta: extractNodeDisplayMeta(node.name),
+        protocolLabel: formatProtocolLabel(node.type)
+      })),
+    [liveNodePool]
+  );
+
+  const liveMetaByName = useMemo(() => {
+    const map = new Map<string, (typeof enrichedLivePool)[number]>();
+    for (const item of enrichedLivePool) {
+      if (!map.has(item.meta.decodedFullName)) map.set(item.meta.decodedFullName, item);
+      if (!map.has(item.node.name)) map.set(item.node.name, item);
+    }
+    return map;
+  }, [enrichedLivePool]);
+
   const filteredNodes = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return liveNodePool.filter((n) => {
-      if (providerFilter !== "ALL" && n.providerId !== providerFilter) return false;
-      if (protocolFilter !== "ALL" && n.type !== protocolFilter) return false;
-      if (q && !n.name.toLowerCase().includes(q)) return false;
+    return enrichedLivePool.filter(({ node, meta, protocolLabel }) => {
+      if (providerFilter !== "ALL" && node.providerId !== providerFilter) return false;
+      if (protocolFilter !== "ALL" && node.type !== protocolFilter) return false;
+      if (q) {
+        const hitName =
+          meta.decodedFullName.toLowerCase().includes(q) ||
+          meta.displayName.toLowerCase().includes(q) ||
+          node.name.toLowerCase().includes(q);
+        const hitProto =
+          node.type.toLowerCase().includes(q) || protocolLabel.toLowerCase().includes(q);
+        const hitProvider = (node.providerName || node.providerId).toLowerCase().includes(q);
+        if (!hitName && !hitProto && !hitProvider) return false;
+      }
       return true;
     });
-  }, [liveNodePool, protocolFilter, providerFilter, search]);
+  }, [enrichedLivePool, protocolFilter, providerFilter, search]);
 
   const parentRef = useRef<HTMLDivElement | null>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState<number>(0);
+
+  useLayoutEffect(() => {
+    const listEl = parentRef.current;
+    if (!listEl) return;
+    const main = listEl.closest("main");
+    setScrollEl(main);
+
+    const measure = () => {
+      if (listEl.clientWidth > 0) {
+        setColCount(resolveGridColumns(listEl.clientWidth));
+      }
+      if (main) {
+        const offset = Math.max(
+          0,
+          Math.round(
+            listEl.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop
+          )
+        );
+        setScrollMargin(offset);
+      } else {
+        setScrollMargin(0);
+      }
+    };
+
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => measure());
+    observer.observe(listEl);
+    if (main) observer.observe(main);
+    if (listEl.parentElement && listEl.parentElement !== main) {
+      observer.observe(listEl.parentElement);
+    }
+    return () => observer.disconnect();
+  }, [tab, filteredNodes.length, providerChoices.length, protocolChoices.length, colCount]);
+
+  const rowCount = Math.ceil(filteredNodes.length / colCount);
   const rowVirtualizer = useVirtualizer({
-    count: filteredNodes.length,
-    getScrollElement: () => parentRef.current,
-    estimateSize: () => 46,
-    overscan: 10,
-    initialRect: { width: 800, height: 520 }
+    count: rowCount,
+    getScrollElement: () => scrollEl,
+    scrollMargin,
+    estimateSize: () => 100,
+    overscan: 8,
+    initialRect: { width: 1120, height: 640 }
   });
-  const virtualNodes = rowVirtualizer.getVirtualItems();
-  const useStaticPoolFallback = virtualNodes.length === 0 && filteredNodes.length > 0;
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const useStaticPoolFallback = virtualRows.length === 0 && filteredNodes.length > 0;
 
   const simResult = useMemo(() => {
     if (effectiveSimSource === "live") return liveClassification;
@@ -94,6 +205,24 @@ export const NodesView: React.FC = () => {
       return null;
     }
   }, [assembled.project, effectiveSimSource, liveClassification, manualText]);
+
+  const handleCopyNode = useCallback(
+    async (decodedName: string) => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(decodedName);
+        }
+      } catch {
+        /* ignore clipboard permission errors in restricted environments */
+      }
+      pushToast({
+        level: "ok",
+        title: "已复制节点名称",
+        detail: decodedName
+      });
+    },
+    [pushToast]
+  );
 
   const handleCreateGroupFromFilter = () => {
     const q = search.trim();
@@ -113,37 +242,43 @@ export const NodesView: React.FC = () => {
     });
   };
 
-  const renderPoolNodeRow = (node: (typeof filteredNodes)[number]) => (
-    <div className="flex h-full items-center justify-between gap-3 rounded-xl bg-surface-low/65 px-3 hover:bg-primary-container/35 transition-colors">
-      <span className="truncate text-[13px] font-mono text-on-surface">
-        {node.name}
-      </span>
-      <div className="flex items-center gap-1.5 shrink-0">
-        {node.type && (
-          <Badge variant="outline" className="uppercase font-mono">
-            {node.type}
-          </Badge>
-        )}
-        <Badge variant="secondary">{node.providerName}</Badge>
-      </div>
-    </div>
-  );
+  const renderNodeCard = (
+    item: (typeof filteredNodes)[number],
+    key: string
+  ) => {
+    const { node, meta, protocolLabel } = item;
+    const providerLabel = node.providerName || node.providerId;
+    return (
+      <button
+        key={key}
+        type="button"
+        onClick={() => handleCopyNode(meta.decodedFullName)}
+        title={`点击复制：${meta.decodedFullName}`}
+        className="glass-card rounded-[14px] px-3.5 py-3 flex flex-col justify-between gap-2 text-left cursor-pointer transition-all hover:bg-[var(--mf-card-bg-hover)] hover:border-[var(--mf-ink-muted)]/35 hover:shadow-[var(--mf-card-shadow-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mf-focus-ring)] h-[90px] overflow-hidden"
+      >
+        <span className="sr-only">{meta.decodedFullName}</span>
+        <div aria-hidden="true" className="flex items-start gap-2 min-w-0">
+          <FlagIcon code={meta.flagCode} size="md" className="mt-[2px] shrink-0" />
+          <span className="text-[13px] font-medium text-[var(--mf-ink-primary)] line-clamp-2 leading-snug break-words">
+            {meta.displayName}
+          </span>
+        </div>
+        <div aria-hidden="true" className="flex items-center justify-between gap-2 pt-0.5">
+          <span className="text-[11.5px] text-[var(--mf-ink-muted)] truncate">
+            {protocolLabel}
+          </span>
+          <span className="max-w-[58%] truncate rounded-[6px] bg-[var(--mf-pill-subtle)] border border-[var(--mf-divider)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--mf-ink-secondary)]">
+            {providerLabel}
+          </span>
+        </div>
+      </button>
+    );
+  };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold text-on-surface flex items-center gap-2">
-            节点池与分类预览
-            <Badge variant={liveNodePool.length > 0 ? "primary" : "default"}>
-              {liveNodePool.length} 有效节点
-            </Badge>
-          </h1>
-          <p className="mt-0.5 text-xs text-on-surface-variant">
-            按各机场 exclude-filter 与 prefix 实时计算后的有效节点池；支持虚拟滚动浏览、搜索一键建组及全分组试分验证。
-          </p>
-        </div>
-
+    <div className="space-y-3">
+      {/* Compact unboxed toolbar strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <SegmentedTabs
           layoutId="nodes-view-tabs"
           value={tab}
@@ -170,126 +305,144 @@ export const NodesView: React.FC = () => {
             }
           ]}
         />
+
+        {tab === "pool" && (
+          <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[240px]">
+            <div className="relative w-full max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--mf-ink-muted)]" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索节点名称或协议…"
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+            {liveNodePool.length > 0 && (
+              <Button
+                variant="outlined"
+                size="sm"
+                onClick={handleCreateGroupFromFilter}
+                className="rounded-[9px]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                用当前筛选新建分组
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       {tab === "pool" ? (
-        <div className="space-y-4">
-          <Card tone="low" className="p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 min-w-56">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-on-surface-variant" />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索节点名称（如：家宽、OpenAI、IPLC、日本）…"
-                  className="pl-9"
-                />
-              </div>
-              {liveNodePool.length > 0 && (
-                <Button variant="tonal" size="sm" onClick={handleCreateGroupFromFilter}>
-                  <Plus className="h-3.5 w-3.5" />
-                  用当前筛选新建分组
-                </Button>
-              )}
-            </div>
-
-            {(providerChoices.length > 0 || protocolChoices.length > 0) && (
-              <div className="flex flex-wrap items-center gap-1.5">
+        <div className="space-y-3">
+          {(providerChoices.length > 0 || protocolChoices.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setProviderFilter("ALL")}
+                className={cn(
+                  "rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors border",
+                  providerFilter === "ALL"
+                    ? "btn-liquid-primary border-transparent"
+                    : "bg-[var(--mf-pill-bg)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
+                )}
+              >
+                全部来源 ({liveNodePool.length})
+              </button>
+              {providerChoices.map(([pid, pname]) => (
                 <button
+                  key={pid}
                   type="button"
-                  onClick={() => setProviderFilter("ALL")}
+                  onClick={() => setProviderFilter(pid)}
                   className={cn(
-                    "rounded-full px-2.5 py-1 text-xs cursor-pointer transition-colors",
-                    providerFilter === "ALL"
-                      ? "bg-primary text-on-primary"
-                      : "bg-surface-container text-on-surface-variant hover:text-on-surface"
+                    "rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors border",
+                    providerFilter === pid
+                      ? "btn-liquid-primary border-transparent"
+                      : "bg-[var(--mf-pill-bg)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
                   )}
                 >
-                  全部来源 ({liveNodePool.length})
+                  {pname}
                 </button>
-                {providerChoices.map(([pid, pname]) => (
+              ))}
+              {protocolChoices.length > 1 && (
+                <span className="mx-1 text-[var(--mf-divider)]">|</span>
+              )}
+              {protocolChoices.length > 1 && (
+                <>
                   <button
-                    key={pid}
                     type="button"
-                    onClick={() => setProviderFilter(pid)}
+                    onClick={() => setProtocolFilter("ALL")}
                     className={cn(
-                      "rounded-full px-2.5 py-1 text-xs cursor-pointer transition-colors",
-                      providerFilter === pid
-                        ? "bg-primary text-on-primary"
-                        : "bg-surface-container text-on-surface-variant hover:text-on-surface"
+                      "rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors border",
+                      protocolFilter === "ALL"
+                        ? "bg-[var(--mf-nav-active-bg)] text-on-surface border-[var(--mf-divider)] font-semibold"
+                        : "bg-[var(--mf-pill-bg)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
                     )}
                   >
-                    {pname}
+                    全部协议
                   </button>
-                ))}
-                {protocolChoices.length > 1 && <span className="mx-1 text-outline-variant">|</span>}
-                {protocolChoices.length > 1 && (
-                  <>
+                  {protocolChoices.map((proto) => (
                     <button
+                      key={proto}
                       type="button"
-                      onClick={() => setProtocolFilter("ALL")}
+                      onClick={() => setProtocolFilter(proto)}
                       className={cn(
-                        "rounded-full px-2.5 py-1 text-[11px] font-mono cursor-pointer",
-                        protocolFilter === "ALL"
-                          ? "bg-secondary-container text-on-secondary-container"
-                          : "bg-surface-high/60 text-on-surface-variant"
+                        "rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors border",
+                        protocolFilter === proto
+                          ? "bg-[var(--mf-nav-active-bg)] text-on-surface border-[var(--mf-divider)] font-semibold"
+                          : "bg-[var(--mf-pill-bg)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
                       )}
                     >
-                      全部协议
+                      {formatProtocolLabel(proto)}
                     </button>
-                    {protocolChoices.map((proto) => (
-                      <button
-                        key={proto}
-                        type="button"
-                        onClick={() => setProtocolFilter(proto)}
-                        className={cn(
-                          "rounded-full px-2.5 py-1 text-[11px] font-mono uppercase cursor-pointer",
-                          protocolFilter === proto
-                            ? "bg-secondary-container text-on-secondary-container"
-                            : "bg-surface-high/60 text-on-surface-variant"
-                        )}
-                      >
-                        {proto}
-                      </button>
-                    ))}
-                  </>
-                )}
-              </div>
-            )}
-          </Card>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
 
           {filteredNodes.length === 0 ? (
-            <Card tone="low" className="p-10 text-center space-y-2 border-dashed">
-              <div className="text-sm font-medium text-on-surface">
+            <section className="glass-card rounded-[18px] p-10 text-center space-y-2.5">
+              <div className="text-[13.5px] font-medium text-on-surface">
                 {liveNodePool.length === 0
                   ? "尚未缓存任何订阅或自建节点"
                   : "当前筛选条件下没有匹配节点"}
               </div>
-              <p className="text-xs text-on-surface-variant">
+              <p className="text-xs text-[var(--mf-ink-muted)]">
                 {liveNodePool.length === 0
-                  ? "可在桌面版「概览与订阅」一键拉取订阅，或添加自建节点后再来浏览。"
+                  ? "在「概览与订阅」一键拉取订阅或添加自建节点后再来浏览。"
                   : "试试清空搜索关键词或切换全部来源。"}
               </p>
               {liveNodePool.length === 0 && (
-                <Button variant="tonal" size="sm" onClick={() => setActiveNav("sources")}>
-                  前往订阅与节点
-                </Button>
+                <div className="pt-1">
+                  <Button
+                    variant="outlined"
+                    size="sm"
+                    onClick={() => setActiveNav("sources")}
+                    className="rounded-[9px]"
+                  >
+                    前往订阅与节点
+                  </Button>
+                </div>
               )}
-            </Card>
+            </section>
           ) : (
-            <Card tone="lowest" className="overflow-hidden">
-              <div className="flex items-center justify-between border-b border-outline-variant/40 bg-surface-low px-4 py-2 text-xs text-on-surface-variant">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-0.5 text-xs text-[var(--mf-ink-secondary)]">
                 <span>匹配 {filteredNodes.length} 个节点</span>
-                <span className="font-mono text-[11px]">支持滚动浏览</span>
+                <span className="text-[11px] text-[var(--mf-ink-muted)]">
+                  点击卡片复制节点名称 · {colCount} 列网格
+                </span>
               </div>
-              <div ref={parentRef} className="h-[460px] overflow-y-auto px-2 py-1.5">
+
+              <div ref={parentRef} className="pt-0.5 pb-4">
                 {useStaticPoolFallback ? (
-                  <div className="space-y-1">
-                    {filteredNodes.slice(0, 60).map((node, idx) => (
-                      <div key={`${node.providerId}:${node.name}:${idx}`} className="h-[46px] px-1 py-0.5">
-                        {renderPoolNodeRow(node)}
-                      </div>
-                    ))}
+                  <div
+                    className="grid gap-2.5"
+                    style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
+                  >
+                    {filteredNodes.slice(0, 60).map((item, idx) =>
+                      renderNodeCard(item, `${item.node.providerId}:${item.node.name}:${idx}`)
+                    )}
                   </div>
                 ) : (
                   <div
@@ -299,51 +452,65 @@ export const NodesView: React.FC = () => {
                       position: "relative"
                     }}
                   >
-                    {virtualNodes.map((vi) => {
-                      const node = filteredNodes[vi.index];
-                      if (!node) return null;
+                    {virtualRows.map((virtualRow) => {
+                      const startIdx = virtualRow.index * colCount;
+                      const rowItems = filteredNodes.slice(startIdx, startIdx + colCount);
+                      if (rowItems.length === 0) return null;
                       return (
                         <div
-                          key={vi.key}
+                          key={virtualRow.key}
                           style={{
                             position: "absolute",
                             top: 0,
                             left: 0,
                             width: "100%",
-                            height: `${vi.size}px`,
-                            transform: `translateY(${vi.start}px)`
+                            transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)`,
+                            paddingBottom: "10px"
                           }}
-                          className="px-1 py-0.5"
                         >
-                          {renderPoolNodeRow(node)}
+                          <div
+                            className="grid gap-2.5"
+                            style={{
+                              gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))`
+                            }}
+                          >
+                            {rowItems.map((item, offset) =>
+                              renderNodeCard(
+                                item,
+                                `${item.node.providerId}:${item.node.name}:${startIdx + offset}`
+                              )
+                            )}
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 )}
               </div>
-            </Card>
+            </div>
           )}
         </div>
       ) : (
         <div className="space-y-4">
-          <Card tone="low" className="p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+          <section className="glass-card rounded-[18px] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {liveNodePool.length > 0 && (
                   <Button
-                    variant={effectiveSimSource === "live" ? "filled" : "tonal"}
+                    variant={effectiveSimSource === "live" ? "filled" : "outlined"}
                     size="sm"
                     onClick={() => setSimSource("live")}
+                    className="rounded-[9px]"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    ⚡ 使用已拉取节点 ({liveNodePool.length})
+                    使用已拉取节点 ({liveNodePool.length})
                   </Button>
                 )}
                 <Button
                   variant={effectiveSimSource === "manual" ? "filled" : "outlined"}
                   size="sm"
                   onClick={() => setSimSource("manual")}
+                  className="rounded-[9px]"
                 >
                   手动粘贴 / 试分
                 </Button>
@@ -353,6 +520,7 @@ export const NodesView: React.FC = () => {
                   variant="text"
                   size="sm"
                   onClick={() => setManualText(SAMPLE_SIM_NODES)}
+                  className="rounded-[9px]"
                 >
                   <Wand2 className="h-3.5 w-3.5" />
                   填入示例节点
@@ -366,54 +534,139 @@ export const NodesView: React.FC = () => {
                 rows={4}
                 value={manualText}
                 onChange={(e) => setManualText(e.target.value)}
-                placeholder={"每行粘贴一个节点名或 Clash proxies: YAML，实时模拟地区 / 自定义组 / 信息组归属…"}
+                placeholder="每行粘贴一个节点名或 Clash proxies: YAML，实时模拟地区 / 自定义组 / 信息组归属…"
               />
             )}
 
-            <div className="text-xs text-on-surface-variant" id="node-sim-summary">
+            <div className="text-xs text-[var(--mf-ink-secondary)]" id="node-sim-summary">
               {simResult
-                ? `${effectiveSimSource === "live" ? "⚡ 已直接导入" : "共解析"} ${simResult.totalNodes} 个节点 · 模拟 ${simResult.groups.length} 个分组`
+                ? `${effectiveSimSource === "live" ? "已直接导入" : "共解析"} ${simResult.totalNodes} 个节点 · 模拟 ${simResult.groups.length} 个分组`
                 : "等待输入节点列表或先在「概览与订阅」拉取订阅。"}
             </div>
-          </Card>
+          </section>
 
           {simResult && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              {simResult.groups.map((g) => (
-                <Card key={g.name} tone="low" className="p-4 flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-sm text-on-surface truncate">{g.name}</span>
-                    <Badge variant={g.nodes.length > 0 ? "primary" : "default"}>
-                      {g.nodes.length}
-                    </Badge>
-                  </div>
-                  {g.kind === "custom" && ((g.proxies?.length || 0) > 0 || (g.providers?.length || 0) > 0) && (
-                    <div className="text-[11px] text-on-surface-variant">
-                      {g.proxies?.length ? `置顶：${g.proxies.join(", ")} ` : ""}
-                      {g.providers?.length ? `· 机场：${g.providers.join(", ")}` : ""}
-                    </div>
-                  )}
-                  {g.nodes.length === 0 ? (
-                    <div className="py-3 text-xs text-on-surface-variant opacity-70">（无命中节点）</div>
-                  ) : (
-                    <ul className="max-h-36 space-y-1 overflow-y-auto text-xs font-mono text-on-surface-variant">
-                      {g.nodes.slice(0, 80).map((nm, idx) => (
-                        <li key={idx} className="truncate rounded-lg bg-surface-lowest/70 px-2 py-1">
-                          {nm}
-                        </li>
-                      ))}
-                      {g.nodes.length > 80 && (
-                        <li className="text-[11px] opacity-75">… 等共 {g.nodes.length} 条</li>
+            <div className="space-y-5">
+              {simResult.groups.map((g) => {
+                const subMeta = [
+                  g.proxies?.length ? `置顶：${g.proxies.join(", ")}` : "",
+                  g.providers?.length ? `机场：${g.providers.join(", ")}` : ""
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                const groupMeta = extractNodeDisplayMeta(g.name);
+                const isExpanded = !!expandedSimGroups[g.name];
+                const visibleNodes = isExpanded
+                  ? g.nodes
+                  : g.nodes.slice(0, SIM_GROUP_INITIAL_LIMIT);
+
+                return (
+                  <section key={g.name} className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {groupMeta.flagCode && (
+                          <FlagIcon code={groupMeta.flagCode} size="md" className="shrink-0" />
+                        )}
+                        <span
+                          className="font-semibold text-[13.5px] text-on-surface truncate"
+                          aria-hidden={groupMeta.flagCode ? "true" : undefined}
+                        >
+                          {groupMeta.flagCode ? groupMeta.displayName : g.name}
+                        </span>
+                        {groupMeta.flagCode && <span className="sr-only">{g.name}</span>}
+                        <Badge variant={g.nodes.length > 0 ? "primary" : "default"}>
+                          {g.nodes.length}
+                        </Badge>
+                      </div>
+                      {g.kind === "custom" && subMeta && (
+                        <div className="text-[11px] text-[var(--mf-ink-muted)] truncate">
+                          {subMeta}
+                        </div>
                       )}
-                    </ul>
-                  )}
-                </Card>
-              ))}
+                    </div>
+
+                    {g.nodes.length === 0 ? (
+                      <div className="rounded-[12px] border border-dashed border-[var(--mf-divider)] px-3.5 py-2.5 text-xs text-[var(--mf-ink-muted)]">
+                        （无命中节点）
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+                          {visibleNodes.map((nm, idx) => {
+                            const liveItem =
+                              effectiveSimSource === "live" ? liveMetaByName.get(nm) : undefined;
+                            const meta = liveItem?.meta || extractNodeDisplayMeta(nm);
+                            const protocolLabel = liveItem?.protocolLabel || "";
+                            const providerLabel = liveItem
+                              ? liveItem.node.providerName || liveItem.node.providerId
+                              : "";
+                            return (
+                              <button
+                                key={`${g.name}:${idx}:${nm}`}
+                                type="button"
+                                onClick={() => handleCopyNode(meta.decodedFullName)}
+                                title={`点击复制：${meta.decodedFullName}`}
+                                className="glass-card rounded-[14px] px-3.5 py-2.5 flex flex-col justify-between gap-2 text-left cursor-pointer transition-all hover:bg-[var(--mf-card-bg-hover)] hover:border-[var(--mf-ink-muted)]/35 hover:shadow-[var(--mf-card-shadow-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mf-focus-ring)]"
+                              >
+                                <span className="sr-only">{meta.decodedFullName}</span>
+                                <div aria-hidden="true" className="flex items-start gap-2 min-w-0">
+                                  <FlagIcon
+                                    code={meta.flagCode}
+                                    size="sm"
+                                    className="mt-[2px] shrink-0"
+                                  />
+                                  <span className="text-[12.5px] font-medium text-[var(--mf-ink-primary)] line-clamp-2 leading-snug break-words">
+                                    {meta.displayName}
+                                  </span>
+                                </div>
+                                {(protocolLabel || providerLabel) && (
+                                  <div
+                                    aria-hidden="true"
+                                    className="flex items-center justify-between gap-2"
+                                  >
+                                    <span className="text-[11px] text-[var(--mf-ink-muted)] truncate">
+                                      {protocolLabel}
+                                    </span>
+                                    {providerLabel && (
+                                      <span className="max-w-[58%] truncate rounded-[6px] bg-[var(--mf-pill-subtle)] border border-[var(--mf-divider)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--mf-ink-secondary)]">
+                                        {providerLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {g.nodes.length > SIM_GROUP_INITIAL_LIMIT && (
+                          <div className="flex justify-start">
+                            <Button
+                              variant="text"
+                              size="sm"
+                              onClick={() =>
+                                setExpandedSimGroups((prev) => ({
+                                  ...prev,
+                                  [g.name]: !prev[g.name]
+                                }))
+                              }
+                              className="h-7 px-2 text-xs text-[var(--mf-ink-secondary)]"
+                            >
+                              {isExpanded
+                                ? "收起节点列表"
+                                : `展开其余 ${g.nodes.length - SIM_GROUP_INITIAL_LIMIT} 个节点（共 ${g.nodes.length} 个）`}
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </section>
+                );
+              })}
             </div>
           )}
 
           {ui.providers.length === 0 && effectiveSimSource === "live" && (
-            <div className="text-xs text-on-surface-variant">提示：当前未添加机场订阅。</div>
+            <div className="text-xs text-[var(--mf-ink-muted)]">提示：当前未添加机场订阅。</div>
           )}
         </div>
       )}

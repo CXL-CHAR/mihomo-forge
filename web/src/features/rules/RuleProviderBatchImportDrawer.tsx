@@ -290,19 +290,19 @@ export const RuleProviderBatchImportDrawer: React.FC<RuleProviderBatchImportDraw
         />
 
         {/* 识别汇总与同步规则选项 */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-surface-low px-4 py-3 border border-outline-variant/40">
+        <div className="glass-surface-subtle flex flex-wrap items-center justify-between gap-3 rounded-[12px] px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={rows.length > 0 ? "success" : "default"}>
               规则集 {rows.length} 个
             </Badge>
             {parsed.detectedFormat !== "empty" && (
-              <Badge variant="primary">{FORMAT_LABELS[parsed.detectedFormat]}</Badge>
+              <Badge variant="default">{FORMAT_LABELS[parsed.detectedFormat]}</Badge>
             )}
             {duplicateCount > 0 && (
               <Badge variant="default">重复 URL {duplicateCount} 个</Badge>
             )}
             {parsed.inlineRules.length > 0 && (
-              <Badge variant="secondary">内置规则 {parsed.inlineRules.length} 条</Badge>
+              <Badge variant="default">内置规则 {parsed.inlineRules.length} 条</Badge>
             )}
             {alsoGenerateRules && fallbackCount > 0 && (
               <Badge variant="warning">待确认兜底 {fallbackCount}</Badge>
@@ -332,7 +332,7 @@ export const RuleProviderBatchImportDrawer: React.FC<RuleProviderBatchImportDraw
 
         {/* 告警 / 忽略说明 */}
         {parsed.warnings.length > 0 && (
-          <div className="rounded-2xl bg-surface-low px-3.5 py-2 text-[11px] text-on-surface-variant border border-outline-variant/40 space-y-0.5">
+          <div className="glass-surface-subtle rounded-[12px] px-3.5 py-2.5 text-[11px] text-on-surface-variant space-y-0.5">
             {parsed.warnings.map((w) => (
               <div key={w}>• {w}</div>
             ))}
@@ -362,11 +362,11 @@ export const RuleProviderBatchImportDrawer: React.FC<RuleProviderBatchImportDraw
               )}
             </div>
 
-            <div className="max-h-[360px] space-y-2 overflow-y-auto pr-1">
+            <div className="max-h-[360px] overflow-y-auto rounded-[12px] border border-[var(--mf-divider)] divide-y divide-[var(--mf-divider)]">
               {rows.map((r) => (
                 <div
                   key={`${r.idx}-${r.item.url}`}
-                  className="rounded-2xl border border-outline-variant/45 bg-surface-low p-3 space-y-2"
+                  className="p-3 space-y-2 hover:bg-[var(--mf-nav-hover-bg)] transition-colors"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <input

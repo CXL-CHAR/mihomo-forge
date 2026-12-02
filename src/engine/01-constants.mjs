@@ -2,7 +2,7 @@
 // Mihomo Forge — 引擎模块 01：常量、地区库与静态表
 // ============================================================
 
-export const VERSION = "1.1.0";
+export const VERSION = "1.3.1";
 
 // ------------------------------------------------------------
 // §3.1 地区库
@@ -71,6 +71,35 @@ export const RULE_SOURCE_BASES = {
 };
 export const RULE_SOURCE_IDS = ["fastly", "jsdelivr", "github", "custom"];
 export const DEFAULT_RULE_SOURCE = { base: "fastly", custom: "" };
+
+export const DEFAULT_GHPROXY_PREFIX = "https://gh-proxy.com/";
+export const RULE_MIRROR_PRESETS = [
+  {
+    id: "fastly",
+    label: "Fastly jsDelivr（推荐）",
+    desc: "https://fastly.jsdelivr.net/gh/<owner>/<repo>@<ref>/<path>"
+  },
+  {
+    id: "jsdelivr",
+    label: "jsDelivr 主站",
+    desc: "https://cdn.jsdelivr.net/gh/<owner>/<repo>@<ref>/<path>"
+  },
+  {
+    id: "github",
+    label: "GitHub 原始直连",
+    desc: "https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>"
+  },
+  {
+    id: "ghproxy",
+    label: "gh-proxy 反代",
+    desc: "https://gh-proxy.com/https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>"
+  },
+  {
+    id: "custom",
+    label: "自定义镜像前缀",
+    desc: "自定义反代前缀（如 https://my-proxy.example/）或自定义基址"
+  }
+];
 
 export const RULE_PROVIDER_DEFS = {
   private: {
@@ -461,3 +490,28 @@ export const COMMUNITY_RULE_PROVIDER_PRESETS = [
   { name: "apple", label: "Apple", behavior: "domain", format: "mrs", url: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/apple.mrs", interval: 86400 },
   { name: "microsoft", label: "Microsoft", behavior: "domain", format: "mrs", url: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/microsoft.mrs", interval: 86400 }
 ];
+
+// ============================================================
+// v1.2.0 Nikki 路由器与多人隔离模式常量
+// ============================================================
+
+export const NIKKI_PROFILE_MODES = ["standalone", "mixin"];
+export const NIKKI_PROXY_MODES = ["tproxy", "redirect-tun"];
+export const NIKKI_MEMBER_GROUP_PRESETS = ["simple", "regions"];
+export const NIKKI_MEMBER_RULE_PRESETS = ["cn-direct", "global", "gfw", "direct"];
+export const NIKKI_FALLBACK_ACTIONS = ["DIRECT", "REJECT"];
+export const DEFAULT_NIKKI_DNS_PORT = 1053;
+export const DEFAULT_NIKKI_PROFILE_FILE = "forge-nikki.yaml";
+export const DEFAULT_NIKKI_CONFIG = {
+  enabled: false,
+  profileMode: "standalone",
+  proxyMode: "tproxy",
+  dnsListenPort: DEFAULT_NIKKI_DNS_PORT,
+  ipv6: false,
+  routerProxy: false,
+  disableFlowOffload: true,
+  lowMemory: true,
+  fallbackAction: "DIRECT",
+  profileFileName: DEFAULT_NIKKI_PROFILE_FILE,
+  members: []
+};

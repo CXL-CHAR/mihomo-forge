@@ -1,18 +1,26 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import {
   AlertCircle,
   AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
   FileCode2,
   FolderSearch,
+  Layers,
   Play,
   Save,
+  ShieldCheck,
   Zap
 } from "lucide-react";
-import { FULL_CONFIG_ENHANCED_MODES } from "@engine";
+import {
+  BUILTIN_RULE_PROVIDER_IDS,
+  FULL_CONFIG_ENHANCED_MODES,
+  parseImportedRuleProviderNames
+} from "@engine";
 import { useForge } from "../../store/useForgeStore";
 import {
   byteLength,
@@ -22,22 +30,26 @@ import {
   OUTPUT_FILE_NAMES
 } from "../../store/formatters";
 import type { NavSection, OutputTabKey } from "../../store/types";
-import { Card } from "../../components/ui/Card";
+import { guessNikkiFixNav, isNikkiIssue } from "../nikki/nikkiHelpers";
+import { BentoCard, KpiGlassCard } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
 import { Input } from "../../components/ui/Input";
 import { Textarea } from "../../components/ui/Textarea";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
-import { SegmentedTabs } from "../../components/ui/SegmentedTabs";
+import { SegmentedTabs, type SegmentedTabItem } from "../../components/ui/SegmentedTabs";
 import { CodeViewer } from "../../components/ui/CodeViewer";
 import { cn } from "../../components/ui/utils";
+import { BENTO_CONTAINER, BENTO_ITEM } from "../../theme/motion";
 
 const ERROR_COLLAPSE_THRESHOLD = 5;
 const WARNING_COLLAPSE_THRESHOLD = 3;
 
 function guessFixNav(msg: string): NavSection {
-  if (/^rules\b|ruleProviders|rule-provider|规则|重复|遮蔽/i.test(msg)) return "rules";
+  if (/^rules\b|customRuleProviders|ruleProviders|rule-provider/i.test(msg)) return "rules";
+  if (isNikkiIssue(msg)) return guessNikkiFixNav(msg);
+  if (/规则|重复|遮蔽/i.test(msg)) return "rules";
   if (/^customGroups\b|group|地区|region|自定义组|infoGroup/i.test(msg)) return "groups";
   if (/provider|机场|carrier|extraHosts|extraProxyDns|customNodes|节点/i.test(msg)) return "sources";
   return "export";
@@ -53,6 +65,7 @@ export const ExportView: React.FC = () => {
     dirty,
     activeOutTab,
     setActiveOutTab,
+    setAppMode,
     setActiveNav,
     generate,
     pushToast,
@@ -63,15 +76,66 @@ export const ExportView: React.FC = () => {
     pickDesktopMihomo,
     runDesktopMihomoVerify,
     pickDesktopExportPath,
-    runDesktopExportOverwrite
+    runDesktopExportOverwrite,
+    reducedMotion: storeReducedMotion
   } = useForge();
+
+  const osReducedMotion = useReducedMotion();
+  const prefersReduced = Boolean(storeReducedMotion || osReducedMotion);
 
   const [errorsExpanded, setErrorsExpanded] = useState(false);
   const [warningsExpanded, setWarningsExpanded] = useState(false);
 
-  const activeText = generated ? generated[activeOutTab] : "";
-  const activeFileName = OUTPUT_FILE_NAMES[activeOutTab];
-  const activeLang = activeOutTab === "script" || activeOutTab === "override" ? "javascript" : "yaml";
+  const clientOutTab: "full" | "override" | "merge" | "script" =
+    activeOutTab === "override" || activeOutTab === "merge" || activeOutTab === "script"
+      ? activeOutTab
+      : "full";
+  const activeText = generated ? generated[clientOutTab] || "" : "";
+  const activeFileName = OUTPUT_FILE_NAMES[clientOutTab];
+  const activeLang: "yaml" | "javascript" =
+    clientOutTab === "script" || clientOutTab === "override" ? "javascript" : "yaml";
+  const outputTabs: SegmentedTabItem<OutputTabKey>[] = [
+    { value: "full", label: "完整配置" },
+    {
+      value: "override",
+      label: "订阅覆写",
+      badge: ui.carrierProvider.trim() ? "主订阅" : undefined
+    },
+    { value: "merge", label: "Merge 扩展" },
+    { value: "script", label: "Script 脚本" }
+  ];
+
+  const carrierProviderObj = useMemo(
+    () => ui.providers.find((p) => p.id === ui.carrierProvider),
+    [ui.carrierProvider, ui.providers]
+  );
+
+  const activeRuleSetCount = useMemo(() => {
+    const builtin = BUILTIN_RULE_PROVIDER_IDS.filter(
+      (id) => ui.builtinRuleProviders[id] !== false
+    ).length;
+    const imported = parseImportedRuleProviderNames(ui.ruleProviders).length;
+    return builtin + ui.customRuleProviders.length + imported;
+  }, [ui.builtinRuleProviders, ui.customRuleProviders.length, ui.ruleProviders]);
+
+  const exportModeTitle =
+    clientOutTab === "override"
+      ? "订阅覆写"
+      : clientOutTab === "full"
+        ? "完整配置"
+        : clientOutTab === "merge"
+          ? "Mixin · Merge"
+          : "Mixin · Script";
+
+  const jumpToIssue = (msg: string) => {
+    const target = guessFixNav(msg);
+    if (target.startsWith("nikki-")) {
+      setAppMode("nikki");
+      setActiveNav(target);
+    } else {
+      setActiveNav(target);
+    }
+  };
   const hasRuleConflictWarnings = validation.warnings.some((w) =>
     /rules\.items|规则|重复|遮蔽/.test(w)
   );
@@ -99,18 +163,115 @@ export const ExportView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-[16px] font-semibold tracking-tight text-on-surface">
+          配置产物生成与部署
+        </h2>
+        <span className="text-xs text-[var(--mf-ink-muted)]">
+          支持完整配置、主订阅覆写、Merge 与 Script 导出
+        </span>
+      </div>
+
+      {/* 产物就绪状态 Bento 卡片行 */}
+      <motion.div
+        variants={BENTO_CONTAINER}
+        initial={prefersReduced ? false : "hidden"}
+        animate="show"
+        className="grid grid-cols-1 md:grid-cols-3 gap-3.5"
+      >
+        <motion.div variants={BENTO_ITEM}>
+          <KpiGlassCard
+            title="校验状态"
+            value={
+              !validation.ok
+                ? `${validation.errors.length} 项错误`
+                : validation.warnings.length > 0
+                  ? "校验通过"
+                  : "完全就绪"
+            }
+            pill={
+              !validation.ok
+                ? "需修复"
+                : validation.warnings.length > 0
+                  ? `${validation.warnings.length} 条提醒`
+                  : "零错误"
+            }
+            pillTone={
+              !validation.ok
+                ? "danger"
+                : validation.warnings.length > 0
+                  ? "warning"
+                  : "success"
+            }
+            tipTone={!validation.ok ? "danger" : "primary"}
+            tip={
+              !validation.ok
+                ? validation.errors[0]
+                : validation.warnings.length > 0
+                  ? hasRuleConflictWarnings
+                    ? "存在规则冲突 · 点击前往分流规则处理"
+                    : validation.warnings[0]
+                  : generated
+                    ? dirty
+                      ? "配置已改动，建议重新生成"
+                      : "所有规则与策略组引用已通过静态检查"
+                    : "配置就绪，点击生成全部配置产物"
+            }
+            icon={
+              !validation.ok ? (
+                <AlertCircle className="h-4 w-4 text-error" />
+              ) : (
+                <ShieldCheck className="h-4 w-4 text-success" />
+              )
+            }
+            onClick={
+              !validation.ok
+                ? () => jumpToIssue(validation.errors[0])
+                : hasRuleConflictWarnings
+                  ? () => setActiveNav("rules")
+                  : undefined
+            }
+          />
+        </motion.div>
+
+        <motion.div variants={BENTO_ITEM}>
+          <KpiGlassCard
+            title="主载体 / 规则集"
+            value={carrierProviderObj?.name || (ui.carrierProvider.trim() ? ui.carrierProvider : "通用聚合")}
+            pill={`${ui.providers.length} 订阅 · ${activeRuleSetCount} 规则集`}
+            pillTone={ui.carrierProvider.trim() ? "primary" : "neutral"}
+            tipTone="primary"
+            tip={
+              ui.carrierProvider.trim()
+                ? "订阅覆写将保留主载体 hosts 与回环 DNS"
+                : "未指定主载体 · 点击前往订阅源配置"
+            }
+            icon={<Layers className="h-4 w-4" />}
+            onClick={() => setActiveNav("sources")}
+          />
+        </motion.div>
+
+        <motion.div variants={BENTO_ITEM}>
+          <KpiGlassCard
+            title="导出模式"
+            value={exportModeTitle}
+            pill={ui.fullBase === "mihomo" ? "纯 Mihomo" : "Clash Verge"}
+            pillTone="primary"
+            tipTone={dirty && generated ? "danger" : "primary"}
+            tip={
+              activeText
+                ? `${activeFileName} · ${lineCount(activeText)} 行 (${byteLength(activeText)} B)`
+                : "支持订阅覆写 / 完整配置 / Mixin 扩展方案"
+            }
+            icon={<FileCode2 className="h-4 w-4" />}
+          />
+        </motion.div>
+      </motion.div>
+
       {/* 校验汇总条 */}
       {(!validation.ok || validation.warnings.length > 0) && (
-        <Card
-          tone="low"
-          className={cn(
-            "p-4 space-y-3 border",
-            !validation.ok
-              ? "bg-error-container/45 border-error/40"
-              : "bg-warning-container/45 border-warning/40"
-          )}
-        >
+        <BentoCard innerClassName="p-4 space-y-3">
           {!validation.ok && (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
@@ -150,8 +311,8 @@ export const ExportView: React.FC = () => {
                   <button
                     key={`e-${i}`}
                     type="button"
-                    onClick={() => setActiveNav(guessFixNav(err))}
-                    className="rounded-xl bg-error-container px-2.5 py-1 text-left text-xs text-on-error-container hover:brightness-95 cursor-pointer"
+                    onClick={() => jumpToIssue(err)}
+                    className="rounded-[8px] border border-error/25 bg-error-container px-2.5 py-1 text-left text-xs text-on-error-container hover:brightness-95 cursor-pointer"
                   >
                     {err} →
                   </button>
@@ -164,8 +325,7 @@ export const ExportView: React.FC = () => {
             <div
               className={cn(
                 "space-y-2",
-                !validation.ok &&
-                  "rounded-xl border border-warning/35 bg-warning-container/25 px-3 py-2.5"
+                !validation.ok && "pt-3 border-t border-[var(--mf-divider)]"
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
@@ -221,8 +381,8 @@ export const ExportView: React.FC = () => {
                     <button
                       key={`w-${i}`}
                       type="button"
-                      onClick={() => setActiveNav(guessFixNav(w))}
-                      className="rounded-xl bg-warning-container px-2.5 py-1 text-left text-xs text-on-warning-container hover:brightness-95 cursor-pointer"
+                      onClick={() => jumpToIssue(w)}
+                      className="rounded-[8px] border border-warning/25 bg-warning-container px-2.5 py-1 text-left text-xs text-on-warning-container hover:brightness-95 cursor-pointer"
                     >
                       {w}
                     </button>
@@ -231,50 +391,51 @@ export const ExportView: React.FC = () => {
               )}
             </div>
           )}
-        </Card>
+        </BentoCard>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* 左主区：CodeMirror 6 产物预览 */}
-        <div className="lg:col-span-8 space-y-3.5">
+        {/* 左主区：单层分段标签 + 单层液态玻璃代码预览 */}
+        <div className="lg:col-span-8 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SegmentedTabs<OutputTabKey>
               layoutId="export-output-tabs"
-              value={activeOutTab}
+              value={clientOutTab}
               onChange={setActiveOutTab}
-              items={[
-                { value: "full", label: "完整配置" },
-                {
-                  value: "override",
-                  label: "订阅覆写",
-                  badge: ui.carrierProvider.trim() ? "主订阅" : undefined
-                },
-                { value: "merge", label: "Merge 扩展" },
-                { value: "script", label: "Script 脚本" }
-              ]}
+              items={outputTabs}
             />
 
-            <div className="flex flex-wrap items-center gap-2">
-              {dirty && generated && <Badge variant="warning">配置已改动 · 请重生成</Badge>}
-              {activeText && (
-                <Badge variant="outline" className="font-mono">
-                  {byteLength(activeText)} B · {lineCount(activeText)} 行
-                </Badge>
-              )}
-              <Button variant="tonal" size="sm" disabled={!activeText} onClick={handleCopy}>
+            <div className="inline-flex flex-wrap items-center gap-1.5">
+              <Button variant="outlined" size="sm" disabled={!activeText} onClick={handleCopy}>
                 <Copy className="h-3.5 w-3.5" />
                 复制
               </Button>
-              <Button variant="outlined" size="sm" disabled={!activeText} onClick={handleDownload}>
+              <Button
+                variant={hasBridge ? "outlined" : "filled"}
+                size="sm"
+                disabled={!activeText}
+                onClick={handleDownload}
+              >
                 <Download className="h-3.5 w-3.5" />
                 下载 {activeFileName}
               </Button>
+              {hasBridge && (
+                <Button
+                  variant="filled"
+                  size="sm"
+                  disabled={!activeText}
+                  onClick={() => runDesktopExportOverwrite(clientOutTab)}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  一键保存
+                </Button>
+              )}
             </div>
           </div>
 
           {!generated ? (
-            <Card tone="low" className="p-12 text-center space-y-3.5 border-dashed">
-              <FileCode2 className="mx-auto h-10 w-10 text-primary/70" />
+            <BentoCard innerClassName="p-12 text-center space-y-3.5">
+              <FileCode2 className="mx-auto h-10 w-10 text-[var(--mf-ink-muted)]" />
               <div className="text-sm font-semibold text-on-surface">
                 点击生成全部配置文件与主订阅覆写脚本
               </div>
@@ -285,21 +446,40 @@ export const ExportView: React.FC = () => {
                 <Zap className="h-4 w-4" />
                 立即生成配置
               </Button>
-            </Card>
+            </BentoCard>
           ) : (
-            <CodeViewer
-              value={activeText}
-              language={activeLang}
-              readOnly
-              minHeight="520px"
-              className="h-[520px]"
-            />
+            <BentoCard className="overflow-hidden" innerClassName="flex flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--mf-divider)] bg-[var(--mf-pill-subtle)]/50 px-4 py-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" />
+                  <span className="font-mono font-semibold text-on-surface truncate">
+                    {activeFileName}
+                  </span>
+                  <Badge variant="default" className="font-mono">
+                    {activeLang === "javascript" ? "JavaScript" : "YAML"}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {dirty && <Badge variant="warning">配置已改动 · 请重生成</Badge>}
+                  <Badge variant="outline" className="font-mono tabular-nums">
+                    {byteLength(activeText)} B · {lineCount(activeText)} 行
+                  </Badge>
+                </div>
+              </div>
+              <CodeViewer
+                value={activeText}
+                language={activeLang}
+                readOnly
+                minHeight="520px"
+                className="h-[520px] rounded-none border-0 bg-transparent"
+              />
+            </BentoCard>
           )}
         </div>
 
         {/* 右侧检查器：完整配置基础参数 + 桌面内核校验 + 桌面覆盖导出 */}
         <div className="lg:col-span-4 space-y-4">
-          <Card tone="low" className="p-4 space-y-3.5">
+          <BentoCard innerClassName="p-4 space-y-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-on-surface">完整配置基础段</span>
               <Badge variant="outline">{ui.fullBase === "mihomo" ? "纯 Mihomo" : "Clash Verge"}</Badge>
@@ -315,14 +495,14 @@ export const ExportView: React.FC = () => {
                   updateUi((prev) => ({ ...prev, fullBase: v === "mihomo" ? "mihomo" : "verge" }))
                 }
                 options={[
-                  { value: "verge", label: "Clash Verge 本地配置（精简，端口/DNS 交由 Verge）" },
-                  { value: "mihomo", label: "纯 Mihomo 内核配置（自带 DNS / Sniffer / GeoX / Hosts）" }
+                  { value: "verge", label: "Clash Verge 精简（端口/DNS 交由客户端）" },
+                  { value: "mihomo", label: "Mihomo 完整内核（含端口与 DNS）" }
                 ]}
               />
             </div>
 
             {ui.fullBase === "mihomo" && (
-              <div className="space-y-3 pt-2 border-t border-outline-variant/40">
+              <div className="space-y-3 pt-2.5 border-t border-[var(--mf-divider)]">
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-on-surface-variant mb-1">
@@ -353,7 +533,7 @@ export const ExportView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2 text-xs text-on-surface">
                   <label className="flex items-center justify-between cursor-pointer">
                     <span>启用 TUN 虚拟网卡</span>
                     <Switch
@@ -407,19 +587,19 @@ export const ExportView: React.FC = () => {
                 </div>
               </div>
             )}
-          </Card>
+          </BentoCard>
 
           {/* 桌面端专属：内核校验与原子覆盖导出 */}
           {hasBridge && (
             <>
-              <Card tone="low" className="p-4 space-y-3">
-                <div className="flex items-center justify-between">
+              <BentoCard innerClassName="p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-on-surface">
                     本机内核真机校验 (-t)
                   </span>
-                  <Badge variant="primary">Clash Verge / FlClash</Badge>
+                  <Badge variant="default">Clash Verge / FlClash</Badge>
                 </div>
-                <div className="rounded-xl bg-surface-lowest px-3 py-2 font-mono text-[11px] text-on-surface-variant break-all border border-outline-variant/40">
+                <div className="glass-surface-subtle rounded-[12px] px-3 py-2 font-mono text-[11px] text-on-surface-variant break-all">
                   {desktopMihomoPath || "未选择内核（verge-mihomo.exe / FlClashCore.exe）"}
                 </div>
                 <div className="flex gap-2">
@@ -440,36 +620,36 @@ export const ExportView: React.FC = () => {
                 {desktopMihomoOutput.text && (
                   <pre
                     className={cn(
-                      "max-h-36 overflow-y-auto whitespace-pre-wrap rounded-xl p-2.5 font-mono text-[11px]",
+                      "max-h-36 overflow-y-auto whitespace-pre-wrap rounded-[12px] p-2.5 font-mono text-[11px] border",
                       desktopMihomoOutput.ok === true
-                        ? "bg-success-container text-on-success-container"
+                        ? "border-success/25 bg-success-container text-on-success-container"
                         : desktopMihomoOutput.ok === false
-                          ? "bg-error-container text-on-error-container"
-                          : "bg-surface-container text-on-surface"
+                          ? "border-error/25 bg-error-container text-on-error-container"
+                          : "border-[var(--mf-divider)] bg-[var(--mf-pill-subtle)] text-on-surface"
                     )}
                   >
                     {desktopMihomoOutput.text}
                   </pre>
                 )}
-              </Card>
+              </BentoCard>
 
-              <Card tone="low" className="p-4 space-y-3">
+              <BentoCard innerClassName="p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-on-surface">
                     原子备份覆盖导出
                   </span>
-                  <Badge variant="secondary" className="font-mono">
+                  <Badge variant="default" className="font-mono">
                     {activeFileName}
                   </Badge>
                 </div>
-                <div className="rounded-xl bg-surface-lowest px-3 py-2 font-mono text-[11px] text-on-surface-variant break-all border border-outline-variant/40">
+                <div className="glass-surface-subtle rounded-[12px] px-3 py-2 font-mono text-[11px] text-on-surface-variant break-all">
                   {desktopExportPath || "尚未指定目标配置文件路径（覆写前自动 .bak 备份）"}
                 </div>
                 <div className="flex gap-2">
                   <Button
                     variant="outlined"
                     size="sm"
-                    onClick={() => pickDesktopExportPath(activeOutTab)}
+                    onClick={() => pickDesktopExportPath(clientOutTab)}
                   >
                     <FolderSearch className="h-3.5 w-3.5" />
                     选路径
@@ -478,7 +658,7 @@ export const ExportView: React.FC = () => {
                     variant="filled"
                     size="sm"
                     className="flex-1"
-                    onClick={() => runDesktopExportOverwrite(activeOutTab)}
+                    onClick={() => runDesktopExportOverwrite(clientOutTab)}
                   >
                     <Save className="h-3.5 w-3.5" />
                     覆盖写入 {activeFileName}
@@ -487,18 +667,18 @@ export const ExportView: React.FC = () => {
                 {desktopExportOutput.text && (
                   <div
                     className={cn(
-                      "whitespace-pre-wrap rounded-xl p-2.5 font-mono text-[11px]",
+                      "whitespace-pre-wrap rounded-[12px] p-2.5 font-mono text-[11px] border",
                       desktopExportOutput.ok === true
-                        ? "bg-success-container text-on-success-container"
+                        ? "border-success/25 bg-success-container text-on-success-container"
                         : desktopExportOutput.ok === false
-                          ? "bg-error-container text-on-error-container"
-                          : "bg-surface-container text-on-surface"
+                          ? "border-error/25 bg-error-container text-on-error-container"
+                          : "border-[var(--mf-divider)] bg-[var(--mf-pill-subtle)] text-on-surface"
                     )}
                   >
                     {desktopExportOutput.text}
                   </div>
                 )}
-              </Card>
+              </BentoCard>
             </>
           )}
         </div>

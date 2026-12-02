@@ -1,3 +1,92 @@
+export type RouterAuthMode = "password" | "key" | "none";
+export type RouterPushStage = "backup" | "upload" | "precheck" | "apply" | "verify";
+export type RouterPushStageStatus = "idle" | "running" | "done" | "error";
+
+export interface RouterConnConfigWire {
+  host: string;
+  port: number;
+  username: string;
+  authMode: RouterAuthMode;
+  password?: string;
+  keyPath?: string;
+  keyPassphrase?: string;
+  rememberSecret: boolean;
+  hasSavedSecret?: boolean;
+  trustedFingerprint?: string;
+}
+
+export interface RouterHealthWire {
+  host?: string;
+  firmware?: string;
+  kernel?: string;
+  mihomoVersion?: string;
+  nikkiStatus?: string;
+  activeProfile?: string;
+  overlayAvail?: string;
+  overlayUsePct?: string;
+  memAvailMb?: number | string;
+  flowOffloading?: boolean;
+  flowOffloadingHw?: boolean;
+  fingerprint?: string;
+}
+
+export interface RouterDeviceWire {
+  name: string;
+  ip: string;
+  mac: string;
+  online: boolean;
+  neighState: string;
+  isStaticDhcp: boolean;
+  inNikkiWhitelist: boolean;
+}
+
+export interface RouterPullUciStateWire {
+  enabled?: boolean;
+  profile?: string;
+  tcpMode?: string;
+  udpMode?: string;
+  ipv4Proxy?: boolean;
+  ipv6Proxy?: boolean;
+  ipv4DnsHijack?: boolean;
+  ipv6DnsHijack?: boolean;
+  routerProxy?: boolean;
+  dnsListen?: string;
+  mixinFileContent?: boolean;
+  geodataLoader?: string;
+  flowOffloading?: boolean;
+  flowOffloadingHw?: boolean;
+  lanWhitelistIps?: string[];
+  lanWhitelistMacs?: string[];
+}
+
+export interface RouterPullDataWire {
+  profileFileName: string;
+  profileSource: "file" | "subscription" | "none";
+  profileYaml: string;
+  mixinYaml: string;
+  uciState: RouterPullUciStateWire;
+  dhcpHosts: Array<{ name: string; ip: string; mac: string }>;
+}
+
+export interface RouterPushPayloadWire {
+  profileMode: "standalone" | "mixin";
+  profileFileName: string;
+  yamlContent: string;
+  deployScript: string;
+  applyUci: boolean;
+  applyStaticDhcp: boolean;
+  disableFlowOffload: boolean;
+  restartNikki: boolean;
+}
+
+export interface RouterPushVerificationWire {
+  nikkiStatus?: string;
+  nftSummary?: string;
+  overlayAvail?: string;
+  memAvailMb?: number | string;
+  appLogTail?: string;
+}
+
 export type DesktopOutboundMessage =
   | { type: "workspace-init" }
   | { type: "workspace-save"; json: string }
@@ -18,7 +107,42 @@ export type DesktopOutboundMessage =
   | { type: "export-init" }
   | { type: "export-pick"; fileName: string }
   | { type: "export-overwrite"; content: string; fileName: string }
-  | { type: "theme-change"; dark: boolean; mode: string; bg?: string };
+  | { type: "theme-change"; dark: boolean; mode: string; bg?: string }
+  | { type: "router-config-init" }
+  | { type: "router-config-save"; config: RouterConnConfigWire; clearSavedSecret?: boolean }
+  | { type: "router-pick-key" }
+  | {
+      type: "router-test";
+      requestId: string;
+      config: RouterConnConfigWire;
+      trustFingerprint?: string;
+    }
+  | {
+      type: "router-fetch-devices";
+      requestId: string;
+      config: RouterConnConfigWire;
+      trustFingerprint?: string;
+    }
+  | {
+      type: "router-pull-config";
+      requestId: string;
+      config: RouterConnConfigWire;
+      trustFingerprint?: string;
+    }
+  | {
+      type: "router-push-deploy";
+      requestId: string;
+      config: RouterConnConfigWire;
+      trustFingerprint?: string;
+      payload: RouterPushPayloadWire;
+    }
+  | {
+      type: "router-rollback";
+      requestId: string;
+      config: RouterConnConfigWire;
+      backupId: string;
+      trustFingerprint?: string;
+    };
 
 export interface SubscriptionUserinfo {
   upload?: number;
@@ -56,6 +180,64 @@ export type DesktopInboundMessage =
       bytes?: number;
       backupPath?: string;
       message?: string;
+    }
+  | { type: "router-config-loaded"; config?: Partial<RouterConnConfigWire> }
+  | { type: "router-key-path"; path?: string }
+  | {
+      type: "router-fingerprint-prompt";
+      requestId?: string;
+      host?: string;
+      port?: number;
+      fingerprint?: string;
+      previousFingerprint?: string;
+      keyType?: string;
+      action?: string;
+    }
+  | {
+      type: "router-test-result";
+      requestId?: string;
+      ok?: boolean;
+      error?: string;
+      health?: RouterHealthWire;
+    }
+  | {
+      type: "router-devices-result";
+      requestId?: string;
+      ok?: boolean;
+      error?: string;
+      devices?: RouterDeviceWire[];
+    }
+  | {
+      type: "router-pull-result";
+      requestId?: string;
+      ok?: boolean;
+      error?: string;
+      data?: RouterPullDataWire;
+    }
+  | {
+      type: "router-push-progress";
+      requestId?: string;
+      stage?: RouterPushStage;
+      status?: Exclude<RouterPushStageStatus, "idle">;
+      message?: string;
+    }
+  | {
+      type: "router-push-result";
+      requestId?: string;
+      ok?: boolean;
+      abortedAtPrecheck?: boolean;
+      backupId?: string;
+      error?: string;
+      log?: string;
+      verification?: RouterPushVerificationWire;
+    }
+  | {
+      type: "router-rollback-result";
+      requestId?: string;
+      ok?: boolean;
+      error?: string;
+      log?: string;
+      nikkiStatus?: string;
     };
 
 interface WebViewBridgeApi {

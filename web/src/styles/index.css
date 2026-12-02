@@ -10,6 +10,7 @@
   --color-surface-highest: var(--md-sys-color-surface-container-highest);
   --color-on-surface: var(--md-sys-color-on-surface);
   --color-on-surface-variant: var(--md-sys-color-on-surface-variant);
+  --color-muted: var(--mf-ink-muted);
 
   --color-primary: var(--md-sys-color-primary);
   --color-on-primary: var(--md-sys-color-on-primary);
@@ -42,51 +43,210 @@
   --color-warning-container: var(--mf-color-warning-container);
   --color-on-warning-container: var(--mf-color-on-warning-container);
 
-  --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 }
 
+/* Light Mode Defaults — Whisper Cool-Mist Canvas & Obsidian Monochrome */
 :root {
-  --md-sys-color-surface: #f7f9ff;
-  --md-sys-color-surface-dim: #d8dae3;
-  --md-sys-color-surface-container-lowest: #ffffff;
-  --md-sys-color-surface-container-low: #f1f4fb;
-  --md-sys-color-surface-container: #eaeef7;
-  --md-sys-color-surface-container-high: #e4e8f2;
-  --md-sys-color-surface-container-highest: #dee2ec;
-  --md-sys-color-on-surface: #181c23;
-  --md-sys-color-on-surface-variant: #444753;
+  --md-sys-color-surface: #F3F5F8;
+  --md-sys-color-surface-dim: #E2E6ED;
+  --md-sys-color-surface-container-lowest: #FFFFFF;
+  --md-sys-color-surface-container-low: #F7F9FC;
+  --md-sys-color-surface-container: #EEF1F6;
+  --md-sys-color-surface-container-high: #E6EAEF;
+  --md-sys-color-surface-container-highest: #DDE2EA;
+  --md-sys-color-on-surface: #141824;
+  --md-sys-color-on-surface-variant: #5C6574;
 
-  --md-sys-color-primary: #3b5be0;
-  --md-sys-color-on-primary: #ffffff;
-  --md-sys-color-primary-container: #dfe4ff;
-  --md-sys-color-on-primary-container: #001552;
+  --md-sys-color-primary: #141824;
+  --md-sys-color-on-primary: #FFFFFF;
+  --md-sys-color-primary-container: rgba(15, 23, 42, 0.068);
+  --md-sys-color-on-primary-container: #141824;
 
-  --md-sys-color-secondary: #585e72;
-  --md-sys-color-on-secondary: #ffffff;
-  --md-sys-color-secondary-container: #dce2f9;
-  --md-sys-color-on-secondary-container: #151b2c;
+  --md-sys-color-secondary: #5C6574;
+  --md-sys-color-on-secondary: #FFFFFF;
+  --md-sys-color-secondary-container: rgba(15, 23, 42, 0.05);
+  --md-sys-color-on-secondary-container: #141824;
 
-  --md-sys-color-tertiary: #735473;
-  --md-sys-color-on-tertiary: #ffffff;
-  --md-sys-color-tertiary-container: #fed6fa;
-  --md-sys-color-on-tertiary-container: #2b122d;
+  --md-sys-color-tertiary: #5C6574;
+  --md-sys-color-on-tertiary: #FFFFFF;
+  --md-sys-color-tertiary-container: rgba(15, 23, 42, 0.05);
+  --md-sys-color-on-tertiary-container: #141824;
 
-  --md-sys-color-outline: #747784;
-  --md-sys-color-outline-variant: #c4c6d5;
+  --md-sys-color-outline: rgba(15, 23, 42, 0.22);
+  --md-sys-color-outline-variant: rgba(15, 23, 42, 0.075);
 
-  --md-sys-color-error: #ba1a1a;
-  --md-sys-color-on-error: #ffffff;
-  --md-sys-color-error-container: #ffdad6;
-  --md-sys-color-on-error-container: #410002;
+  --md-sys-color-error: #EF4444;
+  --md-sys-color-on-error: #FFFFFF;
+  --md-sys-color-error-container: rgba(239, 68, 68, 0.08);
+  --md-sys-color-on-error-container: #B91C1C;
 
-  --mf-color-success: #146c43;
-  --mf-color-success-container: #d1fae5;
-  --mf-color-on-success-container: #064e3b;
+  --mf-color-success: #10B981;
+  --mf-color-success-container: rgba(16, 185, 129, 0.09);
+  --mf-color-on-success-container: #047857;
 
-  --mf-color-warning: #9a5b13;
-  --mf-color-warning-container: #fef3c7;
-  --mf-color-on-warning-container: #78350f;
+  --mf-color-warning: #D97706;
+  --mf-color-warning-container: rgba(217, 119, 6, 0.09);
+  --mf-color-on-warning-container: #92400E;
+
+  --mf-canvas-bg: #F3F5F8;
+  --mf-ink-primary: #141824;
+  --mf-ink-secondary: #5C6574;
+  --mf-ink-muted: #8E97A6;
+  --mf-divider: rgba(15, 23, 42, 0.065);
+
+  --mf-card-bg: rgba(255, 255, 255, 0.78);
+  --mf-card-bg-hover: rgba(255, 255, 255, 0.90);
+  --mf-card-border: rgba(255, 255, 255, 0.88);
+  --mf-card-hairline: rgba(15, 23, 42, 0.052);
+  --mf-card-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.052),
+    0 2px 10px rgba(15, 23, 42, 0.03),
+    0 1px 2px rgba(15, 23, 42, 0.018),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --mf-card-shadow-hover:
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 6px 20px rgba(15, 23, 42, 0.055),
+    0 1px 3px rgba(15, 23, 42, 0.025),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+
+  --mf-nav-active-bg: rgba(15, 23, 42, 0.068);
+  --mf-nav-active-border: rgba(255, 255, 255, 0.45);
+  --mf-nav-hover-bg: rgba(15, 23, 42, 0.036);
+  --mf-pill-bg: rgba(255, 255, 255, 0.72);
+  --mf-pill-subtle: rgba(15, 23, 42, 0.05);
+  --mf-track-bg: rgba(15, 23, 42, 0.09);
+  --mf-switch-off: #E2E5EB;
+  --mf-switch-on: #141824;
+  --mf-switch-knob: #FFFFFF;
+  --mf-focus-ring: rgba(20, 24, 36, 0.20);
+
+  /* Legacy aliases */
+  --mf-primary-rgb: 20, 24, 36;
+  --mf-btn-primary: #141824;
+  --mf-btn-primary-hover: #23293A;
+  --mf-btn-on-primary: #FFFFFF;
+  --mf-glass-outer: rgba(255, 255, 255, 0.78);
+  --mf-glass-inner: rgba(255, 255, 255, 0.62);
+  --mf-glass-solid: rgba(255, 255, 255, 0.92);
+  --mf-glass-hover: rgba(255, 255, 255, 0.90);
+  --mf-glass-divider: rgba(15, 23, 42, 0.065);
+  --mf-glass-line: rgba(15, 23, 42, 0.065);
+  --mf-glass-drawer-bg: rgba(255, 255, 255, 0.92);
+  --mf-glass-backdrop: rgba(15, 23, 42, 0.18);
+  --mf-glass-outer-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.052),
+    0 2px 10px rgba(15, 23, 42, 0.03),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --mf-glass-inner-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.025),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --mf-glass-pill-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.052),
+    0 1px 4px rgba(15, 23, 42, 0.03);
+  --mf-primary-halo: 0 1px 4px rgba(15, 23, 42, 0.14);
+
+  --mf-aura-top: radial-gradient(62% 58% at 14% 8%, rgba(255, 255, 255, 0.94) 0%, transparent 72%);
+  --mf-aura-bottom-left: radial-gradient(56% 52% at 88% 18%, rgba(226, 232, 240, 0.36) 0%, transparent 70%);
+  --mf-aura-bottom-right: radial-gradient(64% 58% at 72% 92%, rgba(226, 232, 240, 0.54) 0%, transparent 72%);
+}
+
+/* Dark Mode CSS Fallback — Clean Carbon Frosted Glass */
+[data-theme="dark"] {
+  --md-sys-color-surface: #0D1016;
+  --md-sys-color-surface-dim: #090B10;
+  --md-sys-color-surface-container-lowest: #11151D;
+  --md-sys-color-surface-container-low: #161B24;
+  --md-sys-color-surface-container: #1B212C;
+  --md-sys-color-surface-container-high: #222936;
+  --md-sys-color-surface-container-highest: #293242;
+  --md-sys-color-on-surface: #F1F4F9;
+  --md-sys-color-on-surface-variant: #AAB4C6;
+
+  --md-sys-color-primary: #F1F4F9;
+  --md-sys-color-on-primary: #0D1016;
+  --md-sys-color-primary-container: rgba(255, 255, 255, 0.09);
+  --md-sys-color-on-primary-container: #F1F4F9;
+
+  --md-sys-color-secondary: #AAB4C6;
+  --md-sys-color-on-secondary: #0D1016;
+  --md-sys-color-secondary-container: rgba(255, 255, 255, 0.068);
+  --md-sys-color-on-secondary-container: #F1F4F9;
+
+  --md-sys-color-tertiary: #AAB4C6;
+  --md-sys-color-on-tertiary: #0D1016;
+  --md-sys-color-tertiary-container: rgba(255, 255, 255, 0.068);
+  --md-sys-color-on-tertiary-container: #F1F4F9;
+
+  --md-sys-color-outline: rgba(255, 255, 255, 0.22);
+  --md-sys-color-outline-variant: rgba(255, 255, 255, 0.08);
+
+  --md-sys-color-error: #EF4444;
+  --md-sys-color-on-error: #FFFFFF;
+  --md-sys-color-error-container: rgba(239, 68, 68, 0.14);
+  --md-sys-color-on-error-container: #FCA5A5;
+
+  --mf-color-success: #10B981;
+  --mf-color-success-container: rgba(16, 185, 129, 0.14);
+  --mf-color-on-success-container: #6EE7B7;
+
+  --mf-color-warning: #D97706;
+  --mf-color-warning-container: rgba(217, 119, 6, 0.15);
+  --mf-color-on-warning-container: #FCD34D;
+
+  --mf-canvas-bg: #0D1016;
+  --mf-ink-primary: #F1F4F9;
+  --mf-ink-secondary: #AAB4C6;
+  --mf-ink-muted: #8B95A7;
+  --mf-divider: rgba(255, 255, 255, 0.075);
+
+  --mf-card-bg: rgba(24, 29, 38, 0.72);
+  --mf-card-bg-hover: rgba(30, 36, 47, 0.85);
+  --mf-card-border: rgba(255, 255, 255, 0.085);
+  --mf-card-hairline: rgba(0, 0, 0, 0.35);
+  --mf-card-shadow:
+    0 4px 18px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --mf-card-shadow-hover:
+    0 8px 26px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.13);
+
+  --mf-nav-active-bg: rgba(255, 255, 255, 0.09);
+  --mf-nav-active-border: rgba(255, 255, 255, 0.07);
+  --mf-nav-hover-bg: rgba(255, 255, 255, 0.045);
+  --mf-pill-bg: rgba(28, 34, 45, 0.78);
+  --mf-pill-subtle: rgba(255, 255, 255, 0.068);
+  --mf-track-bg: rgba(255, 255, 255, 0.11);
+  --mf-switch-off: rgba(255, 255, 255, 0.14);
+  --mf-switch-on: #F1F4F9;
+  --mf-switch-knob: #0D1016;
+  --mf-focus-ring: rgba(241, 244, 249, 0.25);
+
+  --mf-primary-rgb: 241, 244, 249;
+  --mf-btn-primary: #F1F4F9;
+  --mf-btn-primary-hover: #FFFFFF;
+  --mf-btn-on-primary: #0D1016;
+  --mf-glass-outer: rgba(24, 29, 38, 0.72);
+  --mf-glass-inner: rgba(255, 255, 255, 0.045);
+  --mf-glass-solid: rgba(24, 29, 38, 0.90);
+  --mf-glass-hover: rgba(30, 36, 47, 0.85);
+  --mf-glass-divider: rgba(255, 255, 255, 0.075);
+  --mf-glass-line: rgba(255, 255, 255, 0.085);
+  --mf-glass-drawer-bg: rgba(20, 25, 34, 0.92);
+  --mf-glass-backdrop: rgba(0, 0, 0, 0.52);
+  --mf-glass-outer-shadow:
+    0 4px 18px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --mf-glass-inner-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --mf-glass-pill-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --mf-primary-halo: 0 1px 6px rgba(0, 0, 0, 0.32);
+
+  --mf-aura-top: radial-gradient(62% 58% at 14% 8%, rgba(34, 42, 58, 0.55) 0%, transparent 72%);
+  --mf-aura-bottom-left: radial-gradient(56% 52% at 88% 18%, rgba(38, 46, 62, 0.25) 0%, transparent 70%);
+  --mf-aura-bottom-right: radial-gradient(64% 58% at 72% 92%, rgba(20, 26, 36, 0.45) 0%, transparent 72%);
 }
 
 html,
@@ -95,22 +255,189 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: var(--md-sys-color-surface);
+  background-color: var(--mf-canvas-bg);
   color: var(--md-sys-color-on-surface);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  transition: background-color 0.24s cubic-bezier(0.22, 1, 0.36, 1), color 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 细窄 M3 风格滚动条 */
+/* ============================================================================
+   Neutral Luminance Mist Canvas & Single-Layer Light Liquid Glass
+   WebView2 60fps Guard: Flat single-layer frosted cards only — NO Glass-in-Glass
+   nesting! Inner list rows and sub-wells use subtle hairline dividers/fills.
+   ============================================================================ */
+
+.mf-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-color: var(--mf-canvas-bg);
+  background-image: var(--mf-aura-top), var(--mf-aura-bottom-left), var(--mf-aura-bottom-right);
+  transform: translateZ(0);
+  will-change: transform;
+  transition: background-color 0.28s ease;
+}
+
+/* Keep class hook for compatibility without injecting color cast */
+.mf-backdrop.nikki-tint {
+  opacity: 1;
+}
+
+/* Primary single-layer frosted liquid glass card */
+.glass-card,
+.glass-outer {
+  background-color: var(--mf-card-bg);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid var(--mf-card-border);
+  box-shadow: var(--mf-card-shadow);
+}
+
+[data-theme="dark"] .glass-card,
+[data-theme="dark"] .glass-outer {
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+}
+
+/* Subtle non-blurred inner surface (safe inside .glass-card with zero double blur) */
+.glass-inner,
+.glass-surface-subtle {
+  background-color: var(--mf-pill-subtle);
+  border: 1px solid var(--mf-divider);
+  box-shadow: none;
+}
+
+/* Compact frosted pill surface (topbar pills, mode segments, status badges) */
+.glass-pill {
+  background-color: var(--mf-pill-bg);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid var(--mf-card-border);
+  box-shadow: var(--mf-glass-pill-shadow);
+}
+
+[data-theme="dark"] .glass-pill {
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+}
+
+/* Crisp elevated monochrome chip (active inline tab / segmented indicator) */
+.glass-white-chip {
+  background-color: var(--mf-card-bg-hover);
+  border: 1px solid var(--mf-card-border);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] .glass-white-chip {
+  background-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+/* Single-layer frosted shell for Dialog, Sheet, Popover, DropdownMenu */
+.glass-drawer-shell {
+  background-color: var(--mf-glass-drawer-bg);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid var(--mf-card-border);
+  box-shadow:
+    0 0 0 1px var(--mf-card-hairline),
+    0 14px 40px rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="dark"] .glass-drawer-shell {
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    0 18px 46px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.glass-interactive,
+.glass-card-interactive {
+  transition:
+    background-color 0.2s ease,
+    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glass-interactive:hover,
+.glass-card-interactive:hover {
+  background-color: var(--mf-card-bg-hover);
+  box-shadow: var(--mf-card-shadow-hover);
+  transform: translateY(-1px);
+}
+
+/* Monochrome solid primary action (Obsidian in light, Crisp Off-White in dark) */
+.btn-liquid-primary {
+  background-color: var(--mf-btn-primary);
+  color: var(--mf-btn-on-primary);
+  border: 1px solid transparent;
+  box-shadow: var(--mf-primary-halo);
+}
+
+.btn-liquid-primary:hover:not(:disabled) {
+  background-color: var(--mf-btn-primary-hover);
+  opacity: 0.92;
+}
+
+/* Calm monochrome nav indicator fallback */
+.nav-active-bar {
+  width: 3px;
+  border-radius: 999px;
+  background-color: var(--mf-ink-primary);
+}
+
+.tip-strip {
+  background: linear-gradient(
+    90deg,
+    var(--mf-pill-subtle) 0%,
+    transparent 100%
+  );
+}
+
+.tip-strip-danger {
+  background: linear-gradient(
+    90deg,
+    var(--md-sys-color-error-container) 0%,
+    transparent 100%
+  );
+}
+
+.tip-strip-success {
+  background: linear-gradient(
+    90deg,
+    var(--mf-color-success-container) 0%,
+    transparent 100%
+  );
+}
+
+@keyframes mfPulseDot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+.live-dot {
+  animation: mfPulseDot 2.4s ease-in-out infinite;
+}
+
+/* Minimal monochrome scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--md-sys-color-outline-variant) transparent;
+  scrollbar-color: var(--mf-divider) transparent;
 }
 
 *::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 5px;
+  height: 5px;
 }
 
 *::-webkit-scrollbar-track {
@@ -118,15 +445,15 @@ body,
 }
 
 *::-webkit-scrollbar-thumb {
-  background-color: color-mix(in srgb, var(--md-sys-color-outline) 35%, transparent);
+  background-color: var(--mf-divider);
   border-radius: 999px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background-color: color-mix(in srgb, var(--md-sys-color-outline) 60%, transparent);
+  background-color: var(--md-sys-color-outline);
 }
 
-/* View Transitions 圆形主题切换水波纹 */
+/* View Transitions circular theme switch ripple */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
@@ -141,7 +468,7 @@ body,
   z-index: 9999;
 }
 
-/* CodeMirror 容器圆角与字号调优 */
+/* CodeMirror integration */
 .cm-editor {
   height: 100%;
   font-family: var(--font-mono) !important;
@@ -155,9 +482,9 @@ body,
 
 .cm-gutters {
   background-color: transparent !important;
-  border-right: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent) !important;
-  color: var(--md-sys-color-on-surface-variant) !important;
-  opacity: 0.72;
+  border-right: 1px solid var(--mf-divider) !important;
+  color: var(--mf-ink-muted) !important;
+  opacity: 0.85;
 }
 
 @media (prefers-reduced-motion: reduce) {

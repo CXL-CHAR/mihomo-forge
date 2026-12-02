@@ -2,7 +2,13 @@ import React, { useEffect, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
-import { foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import {
+  foldGutter,
+  foldKeymap,
+  HighlightStyle,
+  StreamLanguage,
+  syntaxHighlighting
+} from "@codemirror/language";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { yaml } from "@codemirror/lang-yaml";
 import { javascript } from "@codemirror/lang-javascript";
@@ -12,11 +18,97 @@ import { cn } from "./utils";
 export interface CodeViewerProps {
   value: string;
   onChange?: (val: string) => void;
-  language?: "yaml" | "javascript" | "text";
+  language?: "yaml" | "javascript" | "shell" | "text";
   readOnly?: boolean;
   className?: string;
   minHeight?: string;
 }
+
+const SHELL_KEYWORDS = new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "fi",
+  "for",
+  "in",
+  "do",
+  "done",
+  "while",
+  "until",
+  "case",
+  "esac",
+  "function",
+  "return",
+  "exit",
+  "local",
+  "export",
+  "set",
+  "unset",
+  "echo",
+  "printf",
+  "true",
+  "false",
+  "uci",
+  "nft",
+  "grep",
+  "awk",
+  "sed",
+  "chmod",
+  "mkdir",
+  "cp",
+  "rm",
+  "cat"
+]);
+
+const shellLanguage = StreamLanguage.define({
+  token(stream) {
+    if (stream.eatSpace()) return null;
+    if (stream.peek() === "#") {
+      stream.skipToEnd();
+      return "comment";
+    }
+    const ch = stream.peek();
+    if (ch === '"' || ch === "'") {
+      const quote = stream.next();
+      let escaped = false;
+      while (!stream.eol()) {
+        const next = stream.next();
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (next === "\\" && quote === '"') {
+          escaped = true;
+          continue;
+        }
+        if (next === quote) break;
+      }
+      return "string";
+    }
+    if (ch === "$") {
+      stream.next();
+      if (stream.eat("{")) {
+        stream.eatWhile(/[^}]/);
+        stream.eat("}");
+      } else {
+        stream.eatWhile(/[A-Za-z0-9_@#?*$-]/);
+      }
+      return "propertyName";
+    }
+    if (stream.match(/^[0-9]+(?:\.[0-9]+)*/)) {
+      return "number";
+    }
+    if (stream.match(/^[A-Za-z_][A-Za-z0-9_-]*/)) {
+      const word = stream.current();
+      if (SHELL_KEYWORDS.has(word)) return "keyword";
+      if (stream.peek() === "=") return "propertyName";
+      return null;
+    }
+    stream.next();
+    return null;
+  }
+});
 
 const forgeHighlight = HighlightStyle.define([
   { tag: tags.comment, color: "var(--md-sys-color-on-surface-variant)", fontStyle: "italic" },
@@ -49,9 +141,10 @@ const baseTheme = EditorView.theme({
   }
 });
 
-function langExtension(language: "yaml" | "javascript" | "text") {
+function langExtension(language: "yaml" | "javascript" | "shell" | "text") {
   if (language === "yaml") return yaml();
   if (language === "javascript") return javascript();
+  if (language === "shell") return shellLanguage;
   return [];
 }
 
@@ -136,7 +229,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
       ref={containerRef}
       style={{ minHeight }}
       className={cn(
-        "w-full overflow-hidden rounded-2xl border border-outline-variant/60 bg-surface-lowest",
+        "w-full overflow-hidden rounded-[14px] border border-[var(--mf-divider)] bg-[var(--mf-glass-solid)]",
         className
       )}
     />

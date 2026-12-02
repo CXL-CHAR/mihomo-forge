@@ -6,7 +6,10 @@ import {
   CUSTOM_GROUP_LB_STRATEGY_DEFAULT, CUSTOM_GROUP_INTERVAL, CUSTOM_GROUP_TOLERANCE,
   DEFAULT_FULL_CONFIG_PORT, DEFAULT_DNS_CN, DEFAULT_DNS_FOREIGN,
   DEFAULT_RULE_SOURCE, BUILTIN_RULE_PROVIDER_IDS, RULE_PROVIDER_INTERVAL,
-  BASE_RULES, MATCH_RULE, RULE_SOURCES
+  BASE_RULES, MATCH_RULE, RULE_SOURCES,
+  NIKKI_PROFILE_MODES, NIKKI_PROXY_MODES, NIKKI_MEMBER_GROUP_PRESETS,
+  NIKKI_MEMBER_RULE_PRESETS, NIKKI_FALLBACK_ACTIONS,
+  DEFAULT_NIKKI_DNS_PORT, DEFAULT_NIKKI_PROFILE_FILE, DEFAULT_NIKKI_CONFIG
 } from "./01-constants.mjs";
 import {
   dedupe, hasOwn, normalizeInterval, normalizeRegionOrder, normalizeRuleSource,
@@ -365,9 +368,152 @@ function normalizeImportedRules(value, extraTargets) {
   return { rules, ruleProviders, warnings };
 }
 
+function normalizeMac(value) {
+  const s = value == null ? "" : String(value).trim();
+  if (!s) return "";
+  if (/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(s)) {
+    return s.replace(/-/g, ":").toLowerCase();
+  }
+  return s;
+}
+
+function normalizeNikkiDevice(raw) {
+  const d = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return {
+    name: d.name == null ? "" : String(d.name).trim(),
+    ip: d.ip == null ? "" : String(d.ip).trim(),
+    mac: normalizeMac(d.mac),
+    staticDhcp: d.staticDhcp === true
+  };
+}
+
+function normalizeNikkiMember(raw) {
+  const m = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const role = m.role === "owner" ? "owner" : "member";
+  const id = m.id === undefined || m.id === null
+    ? (role === "owner" ? "me" : "")
+    : String(m.id).trim();
+  const name = m.name === undefined || m.name === null
+    ? (role === "owner" ? "我" : "")
+    : String(m.name).trim();
+  const devices = Array.isArray(m.devices)
+    ? m.devices
+        .filter((item) => item && typeof item === "object" && !Array.isArray(item))
+        .map((item) => normalizeNikkiDevice(item))
+    : [];
+  const providers = Array.isArray(m.providers)
+    ? dedupe(m.providers.map((v) => (v == null ? "" : String(v).trim())).filter((v) => v !== ""))
+    : [];
+  const rawGroupPreset = m.groupPreset == null ? "" : String(m.groupPreset).trim();
+  const rawRulePreset = m.rulePreset == null ? "" : String(m.rulePreset).trim();
+  const groupPreset = role === "owner"
+    ? "owner-full"
+    : (NIKKI_MEMBER_GROUP_PRESETS.indexOf(rawGroupPreset) >= 0 ? rawGroupPreset : "simple");
+  const rulePreset = role === "owner"
+    ? "owner-full"
+    : (NIKKI_MEMBER_RULE_PRESETS.indexOf(rawRulePreset) >= 0 ? rawRulePreset : "cn-direct");
+  const out = {
+    id,
+    name,
+    role,
+    enabled: m.enabled !== false,
+    devices,
+    providers,
+    groupPreset,
+    rulePreset,
+    includeDirectToggle: m.includeDirectToggle !== false
+  };
+  if (typeof m.sourceProfileId === "string" && m.sourceProfileId.trim() !== "") {
+    out.sourceProfileId = m.sourceProfileId.trim();
+  }
+  if (typeof m.sourceProfileName === "string" && m.sourceProfileName.trim() !== "") {
+    out.sourceProfileName = m.sourceProfileName.trim();
+  }
+  const rawImportMode = m.importMode == null ? "" : String(m.importMode).trim();
+  if (m.importedProject && typeof m.importedProject === "object" && !Array.isArray(m.importedProject)) {
+    // 强制剥离嵌套 nikki 字段防止递归
+    const stripped = Object.assign({}, m.importedProject);
+    delete stripped.nikki;
+    out.importedProject = normalizeProject(stripped);
+    out.importMode = rawImportMode === "providers-only" ? "providers-only" : "full";
+  } else if (rawImportMode === "full" || rawImportMode === "providers-only") {
+    out.importMode = rawImportMode;
+  }
+  return out;
+}
+
+export function normalizeNikkiConfig(value, context) {
+  const raw = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const ctx = context && typeof context === "object" ? context : {};
+  const enabled = raw.enabled === true;
+  const rawProfileMode = raw.profileMode == null ? "" : String(raw.profileMode).trim();
+  const rawProxyMode = raw.proxyMode == null ? "" : String(raw.proxyMode).trim();
+  const rawFallback = raw.fallbackAction == null ? "" : String(raw.fallbackAction).trim();
+  const rawPort = raw.dnsListenPort;
+  const parsedPort = rawPort === undefined || rawPort === null || rawPort === "" ? DEFAULT_NIKKI_DNS_PORT : Number(rawPort);
+  const dnsListenPort = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
+    ? parsedPort
+    : DEFAULT_NIKKI_DNS_PORT;
+  const rawFile = raw.profileFileName == null ? "" : String(raw.profileFileName).trim();
+
+  const members = Array.isArray(raw.members)
+    ? raw.members
+        .filter((item) => item && typeof item === "object" && !Array.isArray(item))
+        .map((item) => normalizeNikkiMember(item))
+    : [];
+
+  if (enabled && !members.some((m) => m.role === "owner")) {
+    const ownerProviders = [];
+    if (Array.isArray(ctx.providers)) {
+      for (const prov of ctx.providers) {
+        if (prov && prov.id) ownerProviders.push(String(prov.id).trim());
+      }
+    }
+    if (Array.isArray(ctx.customNodes) && ctx.customNodes.length > 0) {
+      ownerProviders.push("p_custom");
+    }
+    const usedIds = new Set(members.map((m) => m.id).filter(Boolean));
+    let ownerId = "me";
+    if (usedIds.has(ownerId)) {
+      ownerId = "owner";
+      let seq = 1;
+      while (usedIds.has(ownerId)) {
+        ownerId = "owner_" + seq;
+        seq += 1;
+      }
+    }
+    members.unshift({
+      id: ownerId,
+      name: "我",
+      role: "owner",
+      enabled: true,
+      devices: [],
+      providers: dedupe(ownerProviders.filter(Boolean)),
+      groupPreset: "owner-full",
+      rulePreset: "owner-full",
+      includeDirectToggle: true
+    });
+  }
+
+  return {
+    enabled,
+    profileMode: NIKKI_PROFILE_MODES.indexOf(rawProfileMode) >= 0 ? rawProfileMode : DEFAULT_NIKKI_CONFIG.profileMode,
+    proxyMode: NIKKI_PROXY_MODES.indexOf(rawProxyMode) >= 0 ? rawProxyMode : DEFAULT_NIKKI_CONFIG.proxyMode,
+    dnsListenPort,
+    ipv6: raw.ipv6 === true,
+    routerProxy: raw.routerProxy === true,
+    disableFlowOffload: raw.disableFlowOffload !== false,
+    lowMemory: raw.lowMemory !== false,
+    fallbackAction: NIKKI_FALLBACK_ACTIONS.indexOf(rawFallback) >= 0 ? rawFallback : DEFAULT_NIKKI_CONFIG.fallbackAction,
+    profileFileName: rawFile || DEFAULT_NIKKI_PROFILE_FILE,
+    members
+  };
+}
+
 export function normalizeProject(input) {
   const raw = input && typeof input === "object" && !Array.isArray(input) ? input : {};
   const providers = Array.isArray(raw.providers) ? raw.providers.map((p, i) => normalizeProvider(p, i)) : [];
+  const customNodes = normalizeCustomNodes(raw.customNodes);
   const customGroups = normalizeCustomGroups(raw.customGroups);
   // 先规范化自定义组，再把组名作为旧版导入规则的额外合法目标（v0.7 迁移用）
   const extraTargets = customGroups.map((group) => group.name).filter((name) => name !== "");
@@ -378,7 +524,7 @@ export function normalizeProject(input) {
   const out = {
     version: VERSION,
     providers,
-    customNodes: normalizeCustomNodes(raw.customNodes),
+    customNodes,
     customGroups,
     builtinRuleProviders: normalizeBuiltinRuleProviders(raw.builtinRuleProviders),
     customRuleProviders: normalizeCustomRuleProviders(raw.customRuleProviders),
@@ -391,5 +537,8 @@ export function normalizeProject(input) {
   };
   if (carrierProvider) out.carrierProvider = carrierProvider;
   if (customOrder) out.regionOrder = regionOrder;
+  if (raw.nikki !== undefined && raw.nikki !== null) {
+    out.nikki = normalizeNikkiConfig(raw.nikki, { providers, customNodes });
+  }
   return out;
 }

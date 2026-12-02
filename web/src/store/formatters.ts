@@ -1,13 +1,33 @@
 import type { SubscriptionUserinfo } from "../bridge/desktop";
 import type { OutputTabKey, UiProjectState } from "./types";
-import { ENTRY_GROUP_LABEL, INFO_GROUP_LABEL, OTHER_GROUP_LABEL, REGIONS } from "@engine";
+import {
+  DEFAULT_NIKKI_PROFILE_FILE,
+  ENTRY_GROUP_LABEL,
+  INFO_GROUP_LABEL,
+  OTHER_GROUP_LABEL,
+  REGIONS
+} from "@engine";
 
 export const OUTPUT_FILE_NAMES: Record<OutputTabKey, string> = {
   full: "forge-config.yaml",
   override: "forge-override.js",
   merge: "forge-merge.yaml",
-  script: "forge-script.js"
+  script: "forge-script.js",
+  nikki: DEFAULT_NIKKI_PROFILE_FILE,
+  nikkiDeploy: "nikki-deploy.sh"
 };
+
+export function resolveOutputFileName(
+  tab: OutputTabKey,
+  nikki?: Pick<UiProjectState["nikki"], "profileMode" | "profileFileName">
+): string {
+  if (tab === "nikki") {
+    if (nikki?.profileMode === "mixin") return "nikki-mixin.yaml";
+    const custom = String(nikki?.profileFileName || "").trim();
+    return custom || DEFAULT_NIKKI_PROFILE_FILE;
+  }
+  return OUTPUT_FILE_NAMES[tab] || "forge-config.yaml";
+}
 
 export function byteLength(s: string): number {
   try {

@@ -1,6 +1,6 @@
 {
   "name": "mihomo-forge",
-  "version": "1.1.0",
+  "version": "1.3.1",
   "private": true,
   "type": "module",
   "description": "Mihomo Forge — Clash Verge / FlClash 原生多订阅配置工作台（支持 YAML/JSON 订阅、AnyTLS 与专属 DoH 共存）",

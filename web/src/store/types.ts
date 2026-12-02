@@ -1,4 +1,13 @@
-import type { SubscriptionUserinfo } from "../bridge/desktop";
+import type {
+  RouterAuthMode,
+  RouterDeviceWire,
+  RouterHealthWire,
+  RouterPullDataWire,
+  RouterPushStage,
+  RouterPushStageStatus,
+  RouterPushVerificationWire,
+  SubscriptionUserinfo
+} from "../bridge/desktop";
 
 export type ExtraHostsMap = Record<string, string | string[]>;
 export type ExtraProxyDnsMap = Record<string, string[]>;
@@ -82,6 +91,65 @@ export interface UiRuleItem {
   disabled?: boolean;
 }
 
+export interface UiRuleSource {
+  base: "fastly" | "jsdelivr" | "github" | "custom";
+  custom: string;
+}
+
+export type NikkiProfileMode = "standalone" | "mixin";
+export type NikkiProxyMode = "tproxy" | "redirect-tun";
+export type NikkiMemberRole = "owner" | "member";
+export type NikkiMemberGroupPreset = "owner-full" | "simple" | "regions";
+export type NikkiMemberRulePreset = "owner-full" | "cn-direct" | "global" | "gfw" | "direct";
+export type NikkiMemberImportMode = "full" | "providers-only";
+export type NikkiFallbackAction = "DIRECT" | "REJECT";
+export type AppMode = "standard" | "nikki";
+
+export interface UiNikkiDevice {
+  name: string;
+  ip: string;
+  mac: string;
+  staticDhcp: boolean;
+}
+
+export interface UiNikkiMember {
+  id: string;
+  name: string;
+  role: NikkiMemberRole;
+  enabled: boolean;
+  devices: UiNikkiDevice[];
+  providers: string[];
+  groupPreset: NikkiMemberGroupPreset;
+  rulePreset: NikkiMemberRulePreset;
+  includeDirectToggle: boolean;
+  sourceProfileId?: string;
+  sourceProfileName?: string;
+  importMode?: NikkiMemberImportMode;
+  importedProject?: Record<string, unknown> | null;
+}
+
+export interface UiNikkiConfig {
+  enabled: boolean;
+  profileMode: NikkiProfileMode;
+  proxyMode: NikkiProxyMode;
+  dnsListenPort: string;
+  ipv6: boolean;
+  routerProxy: boolean;
+  disableFlowOffload: boolean;
+  lowMemory: boolean;
+  fallbackAction: NikkiFallbackAction;
+  profileFileName: string;
+  members: UiNikkiMember[];
+}
+
+export interface CarrierYamlCache {
+  source: "file" | "fetched";
+  name: string;
+  providerId?: string;
+  content: string;
+  updatedAt: string;
+}
+
 export interface UiProjectState {
   providers: UiProvider[];
   carrierProvider: string;
@@ -91,6 +159,7 @@ export interface UiProjectState {
   regionOrder: string[];
   builtinRuleProviders: Record<string, boolean>;
   customRuleProviders: UiCustomRuleProvider[];
+  ruleSource: UiRuleSource;
   ruleItems: UiRuleItem[];
   ruleProviders: string;
   importText: string;
@@ -103,6 +172,7 @@ export interface UiProjectState {
   fullEnhancedMode: "fake-ip" | "redir-host";
   fullDnsCn: string;
   fullDnsForeign: string;
+  nikki: UiNikkiConfig;
   savedAt?: string;
 }
 
@@ -152,19 +222,26 @@ export interface FetchSettings {
   proxyUrl: string;
 }
 
-export type NavSection = "sources" | "nodes" | "groups" | "rules" | "export";
-export type OutputTabKey = "full" | "override" | "merge" | "script";
+export type StandardNavSection = "sources" | "nodes" | "groups" | "rules" | "export";
+export type NikkiNavSection = "nikki-members" | "nikki-devices" | "nikki-network" | "nikki-export";
+export type NavSection = StandardNavSection | NikkiNavSection;
+export type OutputTabKey = "full" | "override" | "merge" | "script" | "nikki" | "nikkiDeploy";
 
 export interface GeneratedArtifacts {
   full: string;
   merge: string;
   script: string;
   override: string;
+  nikki?: string;
+  nikkiDeploy?: string;
+  nikkiFileName?: string;
   meta: {
     providers: number;
     groups: number;
     rules: number;
     carrierProvider: string;
+    nikkiEnabled?: boolean;
+    nikkiProfileMode?: NikkiProfileMode;
   };
   generatedAt: string;
 }
@@ -176,4 +253,69 @@ export interface ToastItem {
   detail?: string;
   actionLabel?: string;
   onAction?: () => void;
+}
+
+export interface RouterConnConfig {
+  host: string;
+  port: number;
+  username: string;
+  authMode: RouterAuthMode;
+  keyPath: string;
+  rememberSecret: boolean;
+  hasSavedSecret: boolean;
+  trustedFingerprint: string;
+}
+
+export interface RouterEphemeralSecret {
+  password: string;
+  keyPassphrase: string;
+}
+
+export type RouterHealthInfo = RouterHealthWire;
+export type RouterDeviceEntry = RouterDeviceWire;
+export type RouterPullPayload = RouterPullDataWire;
+export type RouterPushVerification = RouterPushVerificationWire;
+
+export interface RouterPushProgress {
+  stage: RouterPushStage;
+  status: RouterPushStageStatus;
+  message: string;
+}
+
+export interface RouterFingerprintPrompt {
+  requestId: string;
+  host: string;
+  port: number;
+  fingerprint: string;
+  previousFingerprint: string;
+  keyType: string;
+  action: string;
+}
+
+export interface RouterPushOptions {
+  applyUci: boolean;
+  applyStaticDhcp: boolean;
+  disableFlowOffload: boolean;
+  restartNikki: boolean;
+}
+
+export interface RouterPushState {
+  inFlight: boolean;
+  stages: Record<RouterPushStage, { status: RouterPushStageStatus; message: string }>;
+  result: {
+    ok: boolean;
+    abortedAtPrecheck?: boolean;
+    backupId?: string;
+    error?: string;
+    log?: string;
+    verification?: RouterPushVerification;
+  } | null;
+  lastBackupId: string;
+  rollingBack: boolean;
+  rollbackResult: {
+    ok: boolean;
+    error?: string;
+    log?: string;
+    nikkiStatus?: string;
+  } | null;
 }

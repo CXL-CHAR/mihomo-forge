@@ -2,22 +2,15 @@ import React, { useState } from "react";
 import { ArrowLeft, ArrowRight, RotateCcw, Sparkles } from "lucide-react";
 import { REGION_ORDER, REGIONS } from "@engine";
 import { defaultRegionRegex, useForge } from "../../store/useForgeStore";
-import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
 import { Input } from "../../components/ui/Input";
 import { Switch } from "../../components/ui/Switch";
+import { FlagIcon, stripFlagEmoji } from "../../components/ui/FlagIcon";
 import { cn } from "../../components/ui/utils";
 
 export const RegionsTab: React.FC = () => {
-  const {
-    ui,
-    liveNodePool,
-    regionLiveCounts,
-    otherLiveCount,
-    updateUi,
-    openRegex
-  } = useForge();
+  const { ui, liveNodePool, regionLiveCounts, otherLiveCount, updateUi, openRegex } = useForge();
   const [showRegexEditor, setShowRegexEditor] = useState(false);
 
   const isCustomOrder =
@@ -36,26 +29,28 @@ export const RegionsTab: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs text-on-surface-variant">
-          勾选的地区将生成对应策略组并加入 <code className="font-mono">🚀 节点选择</code>；未匹配任何已选地区的节点自动归入「🌐 其他地区」。
-        </div>
-        <div className="flex items-center gap-2">
+        <p className="text-xs text-[var(--mf-ink-secondary)] leading-relaxed">
+          勾选地区生成对应策略组并加入 <code className="font-mono">🚀 节点选择</code>；未匹配节点自动归入「🌐 其他地区」。
+        </p>
+        <div className="flex items-center gap-1.5 shrink-0">
           {isCustomOrder && (
             <Button
               variant="outlined"
               size="sm"
               onClick={() => updateUi((prev) => ({ ...prev, regionOrder: REGION_ORDER.slice() }))}
+              className="rounded-[9px]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               恢复默认顺序
             </Button>
           )}
           <Button
-            variant={showRegexEditor ? "tonal" : "outlined"}
+            variant={showRegexEditor ? "filled" : "outlined"}
             size="sm"
             onClick={() => setShowRegexEditor((v) => !v)}
+            className="rounded-[9px]"
           >
             <Sparkles className="h-3.5 w-3.5" />
             {showRegexEditor ? "收起地区正则" : "查看 / 修改地区匹配正则"}
@@ -71,46 +66,57 @@ export const RegionsTab: React.FC = () => {
             override: false
           };
           const liveHit = liveNodePool.length > 0 ? regionLiveCounts[code] : undefined;
+          const rawLabel = REGIONS[code]?.label || code;
+          const cleanLabel = stripFlagEmoji(rawLabel) || rawLabel;
           return (
-            <Card
+            <div
               key={code}
-              tone={r.checked ? "low" : "container"}
               className={cn(
-                "p-3.5 flex flex-col justify-between gap-3 transition-opacity",
-                !r.checked && "opacity-65"
+                "glass-card rounded-[18px] p-3.5 flex flex-col justify-between gap-3 transition-colors"
               )}
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-semibold text-sm text-on-surface truncate">
-                    {REGIONS[code]?.label || code}
+              <div className="flex items-start justify-between gap-2">
+                <div className={cn("min-w-0 transition-opacity", !r.checked && "opacity-60")}>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FlagIcon code={code} size="md" className="shrink-0" />
+                    <span
+                      className="font-semibold text-[13.5px] text-on-surface truncate"
+                      aria-hidden="true"
+                    >
+                      {cleanLabel}
+                    </span>
+                    <span className="sr-only">{rawLabel}</span>
                   </div>
-                  <div className="mt-1 flex items-center gap-1.5">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     {typeof liveHit === "number" && (
                       <Badge variant={liveHit > 0 ? "primary" : "default"}>
                         {liveHit} 个节点
                       </Badge>
                     )}
-                    {r.override && <Badge variant="tertiary">自定义正则</Badge>}
+                    {r.override && <Badge variant="outline">自定义正则</Badge>}
                   </div>
                 </div>
                 <Switch
                   aria-label={`启用 ${REGIONS[code]?.label || code}`}
-                  checked={r.checked}
+                  className="justify-start"
+                  checked={Boolean(r.checked)}
                   onCheckedChange={(v) =>
-                    updateUi((prev) => ({
-                      ...prev,
-                      regions: {
-                        ...prev.regions,
-                        [code]: { ...r, checked: v }
-                      }
-                    }))
+                    updateUi((prev) => {
+                      const current = prev.regions[code] || r;
+                      return {
+                        ...prev,
+                        regions: {
+                          ...prev.regions,
+                          [code]: { ...current, checked: Boolean(v) }
+                        }
+                      };
+                    })
                   }
                 />
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-outline-variant/30">
-                <div className="flex items-center gap-1">
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--mf-divider)]">
+                <div className="flex items-center gap-0.5">
                   <Button
                     variant="text"
                     size="icon"
@@ -146,42 +152,58 @@ export const RegionsTab: React.FC = () => {
                       defaultBase: defaultRegionRegex(code)
                     })
                   }
+                  className="h-7 px-2 text-xs rounded-[8px]"
                 >
-                  <Sparkles className="h-3 w-3 text-primary" />
+                  <Sparkles className="h-3 w-3" />
                   助手
                 </Button>
               </div>
-            </Card>
+            </div>
           );
         })}
 
         {/* 其他地区自动兜底卡 */}
-        <Card tone="container" className="p-3.5 flex flex-col justify-between gap-2 border-dashed">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-sm text-on-surface">🌐 其他地区</span>
+        <div className="glass-card rounded-[18px] p-3.5 flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 min-w-0">
+              <FlagIcon code={null} size="md" className="shrink-0" />
+              <span className="font-semibold text-[13.5px] text-on-surface truncate" aria-hidden="true">
+                其他地区
+              </span>
+              <span className="sr-only">🌐 其他地区</span>
+            </span>
             <Badge variant="outline">自动兜底</Badge>
           </div>
-          <div className="text-xs text-on-surface-variant">
+          <div className="text-xs text-[var(--mf-ink-muted)] leading-relaxed">
             {typeof otherLiveCount === "number"
               ? `当前命中 ${otherLiveCount} 个其余节点`
               : "自动排除已勾选地区与信息节点"}
           </div>
-        </Card>
+        </div>
       </div>
 
       {showRegexEditor && (
-        <Card tone="lowest" className="p-4 space-y-3">
+        <section className="glass-card rounded-[18px] p-4 space-y-2.5">
           <div className="text-xs font-semibold text-on-surface">
             地区匹配正则明细（Go RE2）
           </div>
-          <div className="space-y-2">
+          <div className="divide-y divide-[var(--mf-divider)]">
             {ui.regionOrder.map((code) => {
               const r = ui.regions[code];
               if (!r) return null;
+              const rawLabel = REGIONS[code]?.label || code;
+              const cleanLabel = stripFlagEmoji(rawLabel) || rawLabel;
               return (
-                <div key={code} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                  <span className="w-28 shrink-0 text-xs font-medium text-on-surface truncate">
-                    {REGIONS[code]?.label || code}
+                <div
+                  key={code}
+                  className="flex flex-wrap sm:flex-nowrap items-center gap-2 py-2 first:pt-1 last:pb-0"
+                >
+                  <span className="w-28 shrink-0 flex items-center gap-1.5 text-xs font-medium text-on-surface min-w-0">
+                    <FlagIcon code={code} size="sm" className="shrink-0" />
+                    <span className="truncate" aria-hidden="true">
+                      {cleanLabel}
+                    </span>
+                    <span className="sr-only">{rawLabel}</span>
                   </span>
                   <Input
                     mono
@@ -200,7 +222,7 @@ export const RegionsTab: React.FC = () => {
                         }
                       }));
                     }}
-                    className="flex-1"
+                    className="flex-1 h-8 text-xs"
                   />
                   <Button
                     variant="outlined"
@@ -215,8 +237,9 @@ export const RegionsTab: React.FC = () => {
                         defaultBase: defaultRegionRegex(code)
                       })
                     }
+                    className="h-8 px-2.5 rounded-[8px]"
                   >
-                    <Sparkles className="h-3.5 w-3.5" />
+                    <Sparkles className="h-3 w-3" />
                     助手
                   </Button>
                   <Button
@@ -236,6 +259,7 @@ export const RegionsTab: React.FC = () => {
                         }
                       }))
                     }
+                    className="h-8 px-2 rounded-[8px]"
                   >
                     默认
                   </Button>
@@ -243,7 +267,7 @@ export const RegionsTab: React.FC = () => {
               );
             })}
           </div>
-        </Card>
+        </section>
       )}
     </div>
   );
