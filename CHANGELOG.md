@@ -2,6 +2,21 @@
 
 版本规则（遵循语义化版本）：**破坏性变更升 major，功能新增升 minor，修复与调优升 patch**。技术架构与工程规范详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
+## [1.3.2] — 2026-12-02
+
+修复 **Nikki Mixin 叠层模式**配合远程主订阅（含自定义 `hosts` 与回环 DNS 端口）时，其余外部订阅命中 Fake-IP 或失效回环端口导致测速超时的问题，并在桌面端推送预检与一键回滚链路补齐完整闭环。
+
+### 修复与增强
+
+- **Nikki Mixin 动态 `hosts` / 回环 DNS 分流（`src/engine/08-nikki.mjs`）**：
+  - `buildNikkiMixin()` 显式输出国内真实 DoH 的 `dns.proxy-server-nameserver` 与 `default-nameserver`，在 `yq` 叠合时立即覆盖远程主订阅残留的回环地址（如 `udp://127.0.0.1:7874`），防止其余订阅节点域名撞上 Fake-IP 或失效端口；`verifyNikkiConfig()` 同步增加 Mixin 顶层 `proxy-server-nameserver` 强断言。
+  - `buildNikkiDeployScript()` 修复 `mixin_file_content` 未自动同步的问题（`mixin` 模式自动设 `'1'` 并补齐 `dns_proxy_server_nameserver_policy='0'` 保护项，`standalone` 模式自动设 `'0'`）。
+  - `mixin` 模式自动安装幂等动态 Hook（`/etc/nikki/scripts/forge-mixin-hook.sh`）并安全挂接至 `/etc/init.d/nikki`（写入前均通过 `sh -n` 语法检查 + 同文件系统原子替换）：每次 Nikki 启动或远程主订阅自动更新时，实时读取当前 `dns.listen` 端口、自动将最新主订阅 `.hosts` 全部非 IP 域名写入 `dns.proxy-server-nameserver-policy` 指向本机监听端口（完整保留已有专属 DoH 策略），并自动保护 CNAME 目标不撞 Fake-IP，无需修改远程主订阅文件。
+- **桌面端 SSH 预检与回滚闭环（`desktop/RouterSshService.cs`）**：
+  - Mixin 模式远端 `mihomo -t` 预检同步执行动态 `hosts`/DNS `yq` 归一化后再验签，确保预检产物与线上运行时一致。
+  - 推送前 `/tmp` 备份与一键回滚同步覆盖 `/etc/init.d/nikki` 与 `/etc/nikki/scripts/forge-mixin-hook.sh`。
+- **版本同步**：全仓库版本同步至 `v1.3.2`。
+
 ## [1.3.1] — 2026-12-02
 
 基于**极简黑白灰轻液态玻璃**设计语言全面重构前端工作台，新增**节点 Bento 卡片与 61 国/地区离线矢量国旗**、**规则集编辑与一键更换镜像源**、**曜石轻液态玻璃新应用图标**，彻底清理独立单网页版残留并统一以 Windows 桌面单文件 `MihomoForge.exe` 交付。

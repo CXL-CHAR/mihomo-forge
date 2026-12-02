@@ -16,6 +16,7 @@ import {
   OTHER_GROUP_LABEL,
   INFO_GROUP_LABEL,
   DEFAULT_DNS_CN,
+  DEFAULT_BOOTSTRAP_DNS,
   NIKKI_PROFILE_MODES,
   NIKKI_PROXY_MODES,
   NIKKI_MEMBER_GROUP_PRESETS,
@@ -241,8 +242,8 @@ function makeSyntheticCarrierYaml() {
 // 1. 常量、版本号与 v1.1.0 向后兼容
 // ============================================================
 
-test("v1.3.1 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
-  assert.equal(VERSION, "1.3.1");
+test("v1.3.2 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
+  assert.equal(VERSION, "1.3.2");
   assert.deepEqual(NIKKI_PROFILE_MODES, ["standalone", "mixin"]);
   assert.deepEqual(NIKKI_PROXY_MODES, ["tproxy", "redirect-tun"]);
   assert.deepEqual(NIKKI_MEMBER_GROUP_PRESETS, ["simple", "regions"]);
@@ -274,7 +275,7 @@ test("v1.3.1 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
   const artifacts = buildArtifacts(legacy, { now: FIXED_NOW });
   assert.equal(Object.prototype.hasOwnProperty.call(artifacts, "nikki"), false);
   assert.equal(Object.prototype.hasOwnProperty.call(artifacts, "nikkiDeploy"), false);
-  assert.ok(artifacts.merge.includes("Mihomo Forge v1.3.1"));
+  assert.ok(artifacts.merge.includes("Mihomo Forge v1.3.2"));
 });
 
 // ============================================================
@@ -635,10 +636,16 @@ test("buildNikkiMixin 与 buildArtifacts：正确输出 /etc/nikki/mixin.yaml �
   assert.equal(doc.dns.listen, "[::]:1053");
   assert.equal(doc.dns.ipv6, false);
   assert.equal(doc.dns["use-hosts"], true);
+  assert.deepEqual(doc.dns["default-nameserver"], DEFAULT_BOOTSTRAP_DNS);
+  assert.deepEqual(doc.dns["proxy-server-nameserver"], DEFAULT_DNS_CN, "Mixin 必须覆盖国内 DoH，防止继承远程主订阅回环端口");
   assert.equal(doc.hosts["edge.extra.example"], "cname.edge.example.net");
   assert.deepEqual(doc.dns["proxy-server-nameserver-policy"]["edge.extra.example"], ["udp://127.0.0.1:1053"]);
   assert.equal(doc["proxy-providers"]["01_carrier"], undefined, "mixin 不重复挂载主载体");
   assert.deepEqual(Object.keys(doc["proxy-providers"]), ["02_owner_extra", "03_roommate_a", "04_roommate_b", "p_custom"]);
+
+  // verifyNikkiConfig 拦截缺少 proxy-server-nameserver 的 Mixin 叠层
+  const missingPsnMixin = mixinYaml.replace(/  proxy-server-nameserver:\n(?:    - .*\n)+/, "");
+  assert.throws(() => verifyNikkiConfig(missingPsnMixin, proj), /Mixin 叠层必须声明顶层 dns\.proxy-server-nameserver/);
 
   const ownerHk = doc["proxy-groups"].find((g) => g.name === "🇭🇰 香港");
   assert.equal(ownerHk["include-all-proxies"], true);
@@ -725,15 +732,18 @@ test("buildNikkiDeployScript：幂等静态 DHCP、关硬件卸载、纯白名�
   assert.ok(sh1.includes("uci set firewall.@defaults[0].flow_offloading='0'"));
   assert.ok(sh1.includes("uci set firewall.@defaults[0].flow_offloading_hw='0'"));
   assert.ok(sh1.includes("uci set nikki.config.profile=\"file:${PROFILE_FILE}\""));
+  assert.ok(sh1.includes("uci set nikki.mixin.mixin_file_content='0'"), "standalone 模式必须关闭 mixin_file_content");
+  assert.ok(!sh1.includes("forge-mixin-hook.sh"), "standalone 模式不安装动态 Mixin Hook");
   assert.ok(sh1.includes("uci set nikki.proxy.tcp_mode='tproxy'"));
   assert.ok(sh1.includes("uci set nikki.proxy.udp_mode='tproxy'"));
   assert.ok(sh1.includes("GEOIP_MMDB_URL='https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb'"));
 
-  // 8 项防覆盖 Mixin 保护标志
+  // 8+1 项防覆盖 Mixin 保护标志
   for (const key of [
     "hosts='0'",
     "dns_nameserver='0'",
     "proxy_server_nameserver_policy='0'",
+    "dns_proxy_server_nameserver_policy='0'",
     "dns_nameserver_policy='0'",
     "fake_ip_filter='0'",
     "sniffer_sniff='0'",
@@ -751,7 +761,7 @@ test("buildNikkiDeployScript：幂等静态 DHCP、关硬件卸载、纯白名�
   assert.ok(sh1.includes("/etc/init.d/nikki restart"));
   assert.ok(sh1.includes("nft list table inet nikki"));
 
-  // redirect-tun + mixin + disableFlowOffload=false
+  // redirect-tun + mixin + disableFlowOffload=false（验证动态 hosts/DNS Hook 写入与幂等挂接）
   proj.nikki.profileMode = "mixin";
   proj.nikki.proxyMode = "redirect-tun";
   proj.nikki.disableFlowOffload = false;
@@ -759,6 +769,11 @@ test("buildNikkiDeployScript：幂等静态 DHCP、关硬件卸载、纯白名�
   const shMixin = buildNikkiDeployScript(proj, { now: FIXED_NOW });
   assert.ok(!shMixin.includes("uci set firewall.@defaults[0].flow_offloading='0'"));
   assert.ok(!shMixin.includes('uci set nikki.config.profile="file:'));
+  assert.ok(shMixin.includes("uci set nikki.mixin.mixin_file_content='1'"), "mixin 模式必须开启 mixin_file_content");
+  assert.ok(shMixin.includes("/etc/nikki/scripts/forge-mixin-hook.sh"), "mixin 模式必须安装动态 hosts/DNS Hook");
+  assert.ok(shMixin.includes("mihomo-forge-mixin-hook"), "mixin 模式必须在 /etc/init.d/nikki 幂等挂接 Hook 标记");
+  assert.ok(shMixin.includes('sh -n "$_mf_hook_tmp"') && shMixin.includes('sh -n "$_mf_init_tmp"'), "安装 Hook 与修改 init 脚本前必须经过 sh -n 语法校验");
+  assert.ok(shMixin.includes('.dns."proxy-server-nameserver-policy"') && shMixin.includes('.dns."fake-ip-filter"'), "Hook 必须动态同步 hosts 策略并保护 CNAME 目标");
   assert.ok(shMixin.includes("uci set nikki.proxy.tcp_mode='redirect'"));
   assert.ok(shMixin.includes("uci set nikki.proxy.udp_mode='tun'"));
   assert.ok(shMixin.includes("uci set nikki.proxy.router_proxy='1'"));

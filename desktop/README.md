@@ -6,7 +6,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| `MihomoForge.Desktop.csproj` | `.NET 10` WinForms + WebView2 + `SSH.NET` 项目文件（产品版本 `1.3.1`） |
+| `MihomoForge.Desktop.csproj` | `.NET 10` WinForms + WebView2 + `SSH.NET` 项目文件（产品版本 `1.3.2`） |
 | `Program.cs` | 入口：解析 `--smoke`、检测 WebView2 Runtime、启动主窗体与退出码处理 |
 | `AppHost.cs` | 解包内嵌 HTML 到 `%LOCALAPPDATA%\MihomoForge\app-<version>\`（失败回退 `%TEMP%`）并映射到 `https://app.local/` |
 | `MainForm.cs` | WebView2 初始化、前后端消息路由（含 `_routerLock` 保护的 `router-*` SSH 分发）、窗体底色与 Win11 `DWMWA_CAPTION_COLOR` 标题栏融色 |
@@ -50,7 +50,7 @@ dotnet publish desktop/MihomoForge.Desktop.csproj -c Release -r win-x64 --self-c
 pwsh -File desktop/smoke.ps1
 ```
 
-正常桌面会话下将隐藏启动窗口、映射 `https://app.local/index.html`、读取 `#app-version`（`v1.3.1`）并退出 `0`。若在部分无交互桌面权限的隔离终端/容器环境中运行，`CoreWebView2` 创建 HWND 可能触发 `0x80070578`，请在普通 Windows 桌面会话运行自检或直接双击启动。
+正常桌面会话下将隐藏启动窗口、映射 `https://app.local/index.html`、读取 `#app-version`（`v1.3.2`）并退出 `0`。若在部分无交互桌面权限的隔离终端/容器环境中运行，`CoreWebView2` 创建 HWND 可能触发 `0x80070578`，请在普通 Windows 桌面会话运行自检或直接双击启动。
 
 ## 本机数据位置与安全行为
 

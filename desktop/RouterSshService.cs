@@ -625,12 +625,20 @@ if [ -f "$TARGET_FILE" ]; then
   cp -p "$TARGET_FILE" "$BACKUP_DIR/target.yaml"
   TARGET_EXISTED=1
 fi
+HOOK_EXISTED=0
+if [ -f /etc/nikki/scripts/forge-mixin-hook.sh ]; then
+  cp -p /etc/nikki/scripts/forge-mixin-hook.sh "$BACKUP_DIR/forge-mixin-hook.sh"
+  HOOK_EXISTED=1
+fi
+if [ -f /etc/init.d/nikki ]; then
+  cp -p /etc/init.d/nikki "$BACKUP_DIR/init-nikki"
+fi
 for _cfg in nikki dhcp firewall; do
   if [ -f "/etc/config/$_cfg" ]; then
     cp -p "/etc/config/$_cfg" "$BACKUP_DIR/config-$_cfg"
   fi
 done
-printf 'TARGET_FILE=%s\nPROFILE_MODE=%s\nTARGET_EXISTED=%s\n' "$TARGET_FILE" {ShQuote(profileMode)} "$TARGET_EXISTED" > "$BACKUP_DIR/meta.env"
+printf 'TARGET_FILE=%s\nPROFILE_MODE=%s\nTARGET_EXISTED=%s\nHOOK_EXISTED=%s\n' "$TARGET_FILE" {ShQuote(profileMode)} "$TARGET_EXISTED" "$HOOK_EXISTED" > "$BACKUP_DIR/meta.env"
 echo "BACKUP_OK:$BACKUP_DIR:EXISTED=$TARGET_EXISTED"
 """;
             var backupRes = await RunCommandAsync(session.Client, backupCmd, StandardCommandTimeout, cancellationToken).ConfigureAwait(false);
@@ -741,6 +749,56 @@ if ! yq eval-all '... comments="" | . as $item ireduce ({}; . * $item) | .proxie
     yq -M ". * load(\"{{stagingFile}}\")" "$ACTIVE_FILE" > {{ShQuote(mergedFile)}} 2>&1
   fi
 fi
+_LISTEN_RAW=$(yq -r '.dns.listen // ""' {{ShQuote(mergedFile)}} 2>/dev/null || true)
+_DNS_PORT=$(printf '%s\n' "$_LISTEN_RAW" | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' | head -n 1)
+[ -n "$_DNS_PORT" ] || _DNS_PORT="1053"
+_LOOPBACK="udp://127.0.0.1:${_DNS_PORT}"
+LOOPBACK="$_LOOPBACK" yq -M -i '
+  .dns."proxy-server-nameserver" = (
+    (.dns."proxy-server-nameserver" // [])
+    | map(select(test("(?i)(127\\.|localhost|0\\.0\\.0\\.0|\\[::1\\])") | not))
+  ) |
+  if (.dns."proxy-server-nameserver" | length) == 0 then
+    .dns."proxy-server-nameserver" = ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"]
+  else . end |
+  if ((.dns."default-nameserver" // []) | length) == 0 then
+    .dns."default-nameserver" = ["223.5.5.5", "119.29.29.29"]
+  else . end |
+  if ((.dns."proxy-server-nameserver-policy" // {}) | length) > 0 then
+    .dns."proxy-server-nameserver-policy" |= with_entries(
+      .value = (
+        [.value] | flatten
+        | map(if test("(?i)^((udp|tcp)://)?(127\\.[0-9.]+|localhost|0\\.0\\.0\\.0|\\[::1\\]):[0-9]+$") then strenv(LOOPBACK) else . end)
+        | unique
+      )
+    )
+  else . end |
+  if ((.hosts // {}) | length) > 0 then
+    .dns."use-hosts" = true |
+    .dns."proxy-server-nameserver-policy" = (
+      (.dns."proxy-server-nameserver-policy" // {}) as $existing |
+      (
+        (.hosts // {})
+        | to_entries
+        | map(select(.key | test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$|:") | not))
+        | map({"key": .key, "value": [strenv(LOOPBACK)]})
+        | from_entries
+      ) * $existing
+    )
+  else . end |
+  if ((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") and (((.hosts // {}) | length) > 0) then
+    .dns."fake-ip-filter" = (
+      ((.dns."fake-ip-filter" // []) + (
+        (.hosts // {})
+        | to_entries
+        | map(.value)
+        | flatten
+        | map(select(tag == "!!str"))
+        | map(select(test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$|:") | not))
+      )) | unique
+    )
+  else . end
+' {{ShQuote(mergedFile)}} 2>&1 || true
 rm -rf -- "$TEST_DIR" && mkdir -p -- "$TEST_DIR"
 for _f in geoip.metadb Country.mmdb country.mmdb geoip.dat geosite.dat ASN.mmdb providers ruleset; do
   if [ -e "/etc/nikki/run/$_f" ]; then ln -s "/etc/nikki/run/$_f" "$TEST_DIR/$_f"; fi
@@ -1013,6 +1071,7 @@ if [ ! -d "$BACKUP_DIR" ]; then
 fi
 TARGET_FILE=$(sed -n 's/^TARGET_FILE=//p' "$BACKUP_DIR/meta.env" 2>/dev/null | head -n 1 || true)
 TARGET_EXISTED=$(sed -n 's/^TARGET_EXISTED=//p' "$BACKUP_DIR/meta.env" 2>/dev/null | head -n 1 || true)
+HOOK_EXISTED=$(sed -n 's/^HOOK_EXISTED=//p' "$BACKUP_DIR/meta.env" 2>/dev/null | head -n 1 || true)
 case "$TARGET_FILE" in
   /etc/nikki/*)
     case "$TARGET_FILE" in
@@ -1031,6 +1090,21 @@ case "$TARGET_FILE" in
     fi
     ;;
 esac
+if [ -f "$BACKUP_DIR/init-nikki" ]; then
+  cp -p "$BACKUP_DIR/init-nikki" "/etc/init.d/.nikki.mf-rb"
+  chmod 755 "/etc/init.d/.nikki.mf-rb"
+  mv -f "/etc/init.d/.nikki.mf-rb" /etc/init.d/nikki
+  echo "[rollback] 已恢复 /etc/init.d/nikki"
+fi
+if [ "$HOOK_EXISTED" = "1" ] && [ -f "$BACKUP_DIR/forge-mixin-hook.sh" ]; then
+  mkdir -p /etc/nikki/scripts
+  cp -p "$BACKUP_DIR/forge-mixin-hook.sh" "/etc/nikki/scripts/.forge-mixin-hook.sh.mf-rb"
+  chmod 755 "/etc/nikki/scripts/.forge-mixin-hook.sh.mf-rb"
+  mv -f "/etc/nikki/scripts/.forge-mixin-hook.sh.mf-rb" /etc/nikki/scripts/forge-mixin-hook.sh
+  echo "[rollback] 已恢复 /etc/nikki/scripts/forge-mixin-hook.sh"
+elif [ "$HOOK_EXISTED" = "0" ]; then
+  rm -f -- /etc/nikki/scripts/forge-mixin-hook.sh
+fi
 for _cfg in nikki dhcp firewall; do
   if [ -f "$BACKUP_DIR/config-$_cfg" ]; then
     cp -p "$BACKUP_DIR/config-$_cfg" "/etc/config/${_cfg}.mf-rb"

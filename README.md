@@ -2,7 +2,7 @@
 
 面向 **mihomo 内核**（兼容 **Clash Verge Rev** 与 **FlClash**）的 Windows 原生多订阅配置工作台。基于 **.NET 10 WinForms + WebView2** 与 **React 19 + TypeScript + Tailwind CSS v4 + 极简黑白灰轻液态玻璃设计系统**构建，将多份 YAML/JSON 代理订阅（含自定义 `hosts` 与节点专属 DoH 订阅）及 9 种协议自建节点聚合到一个配置面板中，输出可校验、可覆写的完整配置或扩展脚本。
 
-> **当前版本：v1.3.1** · 技术架构与工程规范见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · 用户指南见 [docs/使用说明.md](docs/使用说明.md) · 更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本：v1.3.2** · 技术架构与工程规范见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · 用户指南见 [docs/使用说明.md](docs/使用说明.md) · 更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 

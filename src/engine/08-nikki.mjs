@@ -1823,6 +1823,10 @@ export function buildNikkiMixin(project, options = {}) {
   const dnsPort = nikki.dnsListenPort;
   const loopbackTarget = "udp://127.0.0.1:" + dnsPort;
   const ipv6Flag = nikki.ipv6 === true ? "true" : "false";
+  const fc = p.fullConfig || {};
+  const rawDnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
+  const cleanDnsCn = dedupe(rawDnsCn.filter((s) => typeof s === "string" && s.trim() && !isLoopbackDnsServer(s)));
+  const proxyServerNameservers = cleanDnsCn.length > 0 ? cleanDnsCn : DEFAULT_DNS_CN.slice();
 
   const extraHosts = compiled.extraHosts;
   const mergedPolicy = {};
@@ -1880,12 +1884,16 @@ export function buildNikkiMixin(project, options = {}) {
   if (hostLines.length > 0) {
     dnsLines.push("  use-hosts: true");
   }
+  if (hasDomainDnsServer(mergedPolicy, proxyServerNameservers)) {
+    dnsLines.push("  default-nameserver:");
+    for (const addr of DEFAULT_BOOTSTRAP_DNS) dnsLines.push("    - " + renderDnsEntry(addr, false));
+  }
+  // 显式覆盖远程主订阅可能携带的回环 proxy-server-nameserver（如 udp://127.0.0.1:7874），
+  // 避免其余订阅节点域名命中 Fake-IP 或死端口；主订阅自身 hosts 由部署 Hook 动态按实测端口分流。
+  dnsLines.push("  proxy-server-nameserver:");
+  for (const addr of proxyServerNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
   const policyLines = renderPolicyLines(mergedPolicy);
   if (policyLines.length > 0) {
-    if (hasDomainDnsServer(mergedPolicy, [])) {
-      dnsLines.push("  default-nameserver:");
-      for (const addr of DEFAULT_BOOTSTRAP_DNS) dnsLines.push("    - " + renderDnsEntry(addr, false));
-    }
     dnsLines.push.apply(dnsLines, policyLines);
   }
   baseLines.push.apply(baseLines, dnsLines);
@@ -1925,6 +1933,90 @@ function stripHostCidr32(ip) {
   return s.endsWith("/32") ? s.slice(0, -3) : s;
 }
 
+function buildMixinHostsDnsHookLines(proxyServerNameservers) {
+  const safeDns = dedupe(
+    (Array.isArray(proxyServerNameservers) ? proxyServerNameservers : [])
+      .map((s) => String(s == null ? "" : s).trim().replace(/'/g, ""))
+      .filter((s) => s && !isLoopbackDnsServer(s))
+  );
+  const fallbackDnsJson = JSON.stringify(safeDns.length > 0 ? safeDns : DEFAULT_DNS_CN);
+  const bootstrapDnsJson = JSON.stringify(DEFAULT_BOOTSTRAP_DNS);
+
+  return [
+    "#!/bin/sh",
+    "# Mihomo Forge — Nikki Mixin 动态 hosts / 回环 DNS 分流 Hook",
+    "# 每次 Nikki 启动或自动更新远程主订阅并合并 /etc/nikki/mixin.yaml 后自动执行：",
+    "#   1) 读取合并后生效的 dns.listen 端口（兼容 1053 / 7874 等任意端口）",
+    "#   2) 剥离顶层 dns.proxy-server-nameserver 中的回环地址（清空时补国内 DoH），避免其余订阅撞 Fake-IP 或死端口",
+    "#   3) 重写 proxy-server-nameserver-policy 中旧回环端口，并将最新主订阅 .hosts 全部非 IP 域名动态分流至本机端口（保留已有专属 DoH）",
+    "#   4) 在 fake-ip 黑名单模式下将 .hosts 的非 IP CNAME 目标补入 dns.fake-ip-filter 防回环撞 Fake-IP",
+    "set -eu",
+    "",
+    'CFG="${1:-/etc/nikki/run/config.yaml}"',
+    '[ -f "$CFG" ] || exit 0',
+    "command -v yq >/dev/null 2>&1 || exit 0",
+    "",
+    "LISTEN_RAW=$(yq -r '.dns.listen // \"\"' \"$CFG\" 2>/dev/null || true)",
+    "DNS_PORT=$(printf '%s\\n' \"$LISTEN_RAW\" | sed -n 's/.*:\\([0-9][0-9]*\\)$/\\1/p' | head -n 1)",
+    '[ -n "$DNS_PORT" ] || DNS_PORT="1053"',
+    'LOOPBACK="udp://127.0.0.1:${DNS_PORT}"',
+    "",
+    'HAS_HOSTS=$(yq -r \'((.hosts // {}) | length) > 0\' "$CFG" 2>/dev/null || echo "false")',
+    'HAS_LOOP_PSN=$(yq -r \'((.dns."proxy-server-nameserver" // []) | any_c(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])")))\' "$CFG" 2>/dev/null || echo "false")',
+    'HAS_LOOP_POL=$(yq -r \'((.dns."proxy-server-nameserver-policy" // {}) | to_entries | map(.value) | flatten | any_c(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])")))\' "$CFG" 2>/dev/null || echo "false")',
+    'if [ "$HAS_HOSTS" != "true" ] && [ "$HAS_LOOP_PSN" != "true" ] && [ "$HAS_LOOP_POL" != "true" ]; then',
+    "  exit 0",
+    "fi",
+    "",
+    'LOOPBACK="$LOOPBACK" yq -M -i \'',
+    '  .dns."proxy-server-nameserver" = (',
+    '    (.dns."proxy-server-nameserver" // [])',
+    '    | map(select(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])") | not))',
+    "  ) |",
+    '  if (.dns."proxy-server-nameserver" | length) == 0 then',
+    '    .dns."proxy-server-nameserver" = ' + fallbackDnsJson,
+    "  else . end |",
+    '  if ((.dns."default-nameserver" // []) | length) == 0 then',
+    '    .dns."default-nameserver" = ' + bootstrapDnsJson,
+    "  else . end |",
+    '  if ((.dns."proxy-server-nameserver-policy" // {}) | length) > 0 then',
+    '    .dns."proxy-server-nameserver-policy" |= with_entries(',
+    "      .value = (",
+    "        [.value] | flatten",
+    '        | map(if test("(?i)^((udp|tcp)://)?(127\\\\.[0-9.]+|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\]):[0-9]+$") then strenv(LOOPBACK) else . end)',
+    "        | unique",
+    "      )",
+    "    )",
+    "  else . end |",
+    "  if ((.hosts // {}) | length) > 0 then",
+    '    .dns."use-hosts" = true |',
+    '    .dns."proxy-server-nameserver-policy" = (',
+    '      (.dns."proxy-server-nameserver-policy" // {}) as $existing |',
+    "      (",
+    "        (.hosts // {})",
+    "        | to_entries",
+    '        | map(select(.key | test("^([0-9]{1,3}\\\\.){3}[0-9]{1,3}$|:") | not))',
+    '        | map({"key": .key, "value": [strenv(LOOPBACK)]})',
+    "        | from_entries",
+    "      ) * $existing",
+    "    )",
+    "  else . end |",
+    '  if ((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") and (((.hosts // {}) | length) > 0) then',
+    '    .dns."fake-ip-filter" = (',
+    '      ((.dns."fake-ip-filter" // []) + (',
+    "        (.hosts // {})",
+    "        | to_entries",
+    "        | map(.value)",
+    "        | flatten",
+    '        | map(select(tag == "!!str"))',
+    '        | map(select(test("^([0-9]{1,3}\\\\.){3}[0-9]{1,3}$|:") | not))',
+    "      )) | unique",
+    "    )",
+    "  else . end",
+    '\' "$CFG"'
+  ];
+}
+
 export function buildNikkiDeployScript(project, options = {}) {
   const p = normalizeProject(project);
   const opts = options && typeof options === "object" ? options : {};
@@ -1938,6 +2030,10 @@ export function buildNikkiDeployScript(project, options = {}) {
   const routerProxyInt = nikki.routerProxy === true ? "1" : "0";
   const profileFileName = nikki.profileFileName || "forge-nikki.yaml";
   const geoipMmdbUrl = geoxBaseUrl(p.ruleSource) + "country.mmdb";
+  const fc = p.fullConfig || {};
+  const rawDnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
+  const cleanDnsCn = dedupe(rawDnsCn.filter((s) => typeof s === "string" && s.trim() && !isLoopbackDnsServer(s)));
+  const hookFallbackDns = cleanDnsCn.length > 0 ? cleanDnsCn : DEFAULT_DNS_CN.slice();
 
   const staticDhcpEntries = [];
   const memberWhitelists = [];
@@ -2076,7 +2172,8 @@ export function buildNikkiDeployScript(project, options = {}) {
       '    echo "[forge-nikki] 提示：尚未检测到 /etc/nikki/profiles/${PROFILE_FILE}，请记得上传配置文件后再启动"',
       "  fi",
       '  uci set nikki.config.profile="file:${PROFILE_FILE}"',
-      "  uci set nikki.config.mixin='1'"
+      "  uci set nikki.config.mixin='1'",
+      "  uci set nikki.mixin.mixin_file_content='0'"
     );
   } else {
     lines.push(
@@ -2084,7 +2181,43 @@ export function buildNikkiDeployScript(project, options = {}) {
       '    echo "[forge-nikki] 提示：尚未检测到 /etc/nikki/mixin.yaml，请记得上传 Mixin 叠层文件"',
       "  fi",
       "  # Mixin 模式保留现有远程主订阅，启用 /etc/nikki/mixin.yaml 叠加",
-      "  uci set nikki.config.mixin='1'"
+      "  uci set nikki.config.mixin='1'",
+      "  uci set nikki.mixin.mixin_file_content='1'",
+      "",
+      "  # 安装/更新 Mihomo Forge 动态 hosts/DNS 分流 Hook（主订阅自动更新后自动同步 .hosts -> 本机 DNS 端口）",
+      "  mkdir -p /etc/nikki/scripts",
+      "  _mf_hook_tmp=\"/etc/nikki/scripts/forge-mixin-hook.sh.mf-tmp.$$\"",
+      "  cat << 'MF_HOOK_EOF' > \"$_mf_hook_tmp\""
+    );
+    lines.push.apply(lines, buildMixinHostsDnsHookLines(hookFallbackDns));
+    lines.push(
+      "MF_HOOK_EOF",
+      '  if sh -n "$_mf_hook_tmp" 2>/dev/null; then',
+      '    chmod 755 "$_mf_hook_tmp"',
+      '    mv -f "$_mf_hook_tmp" /etc/nikki/scripts/forge-mixin-hook.sh',
+      '    echo "[forge-nikki] 已更新动态 hosts/DNS Hook：/etc/nikki/scripts/forge-mixin-hook.sh"',
+      "  else",
+      '    rm -f -- "$_mf_hook_tmp"',
+      '    echo "[forge-nikki] 警告：动态 Hook 语法检查未通过，已跳过写入" >&2',
+      "  fi",
+      '  if [ -f /etc/init.d/nikki ] && ! grep -q "mihomo-forge-mixin-hook" /etc/init.d/nikki; then',
+      '    _mf_init_tmp="/etc/init.d/.nikki.mf-tmp.$$"',
+      "    awk '",
+      "      { print }",
+      '      !done && index($0, "$MIXIN_FILE_PATH") > 0 && index($0, "yq") > 0 {',
+      '        print "\\t\\t\\t[ -x /etc/nikki/scripts/forge-mixin-hook.sh ] && /etc/nikki/scripts/forge-mixin-hook.sh \\"$RUN_PROFILE_PATH\\" # mihomo-forge-mixin-hook"',
+      "        done = 1",
+      "      }",
+      '    \' /etc/init.d/nikki > "$_mf_init_tmp"',
+      '    if grep -q "mihomo-forge-mixin-hook" "$_mf_init_tmp" && sh -n "$_mf_init_tmp" 2>/dev/null; then',
+      '      chmod 755 "$_mf_init_tmp"',
+      '      mv -f "$_mf_init_tmp" /etc/init.d/nikki',
+      '      echo "[forge-nikki] 已在 /etc/init.d/nikki 挂接动态 hosts/DNS Hook（主订阅自动更新后自动生效）"',
+      "    else",
+      '      rm -f -- "$_mf_init_tmp"',
+      '      echo "[forge-nikki] 提示：未在 /etc/init.d/nikki 匹配到标准 Mixin 合并行，跳过 Hook 挂接"',
+      "    fi",
+      "  fi"
     );
   }
 
@@ -2117,6 +2250,7 @@ export function buildNikkiDeployScript(project, options = {}) {
     "  uci set nikki.mixin.hosts='0'",
     "  uci set nikki.mixin.dns_nameserver='0'",
     "  uci set nikki.mixin.proxy_server_nameserver_policy='0'",
+    "  uci set nikki.mixin.dns_proxy_server_nameserver_policy='0'",
     "  uci set nikki.mixin.dns_nameserver_policy='0'",
     "  uci set nikki.mixin.fake_ip_filter='0'",
     "  uci set nikki.mixin.sniffer_sniff='0'",
@@ -2280,6 +2414,9 @@ export function verifyNikkiConfig(yamlText, project) {
   }
 
   const topPsn = toStringArray(dnsMap["proxy-server-nameserver"]);
+  if (isMixin && topPsn.length === 0) {
+    throw new Error("Nikki 配置自检失败：Mixin 叠层必须声明顶层 dns.proxy-server-nameserver（避免残留远程主订阅回环端口）");
+  }
   for (const srv of topPsn) {
     if (isLoopbackDnsServer(srv)) {
       throw new Error("Nikki 配置自检失败：顶层 dns.proxy-server-nameserver 不应残留回环地址 " + JSON.stringify(srv));
