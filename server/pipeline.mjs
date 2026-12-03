@@ -261,6 +261,7 @@ async function executeBuildOnce(config, hooks = {}) {
 
         let nikkiYaml = buildFlattenedNikkiConfig(nikkiLoaded.project, nikkiAssembled.bundle, {
           logLevel: config.logLevel,
+          topProxyDomains: config.nikkiTopProxyDomains,
           now
         });
         const bytes = Buffer.byteLength(nikkiYaml, "utf8");

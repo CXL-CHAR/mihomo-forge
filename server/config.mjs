@@ -47,6 +47,13 @@ export function loadServerConfig(env = process.env) {
       .filter((s) => ["mihomo", "nikki"].includes(s))
   ));
 
+  const nikkiTopProxyDomains = Array.from(new Set(
+    String(env.NIKKI_TOP_PROXY_DOMAINS || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  ));
+
   return {
     host: String(env.HOST || "0.0.0.0").trim(),
     port: parsePositiveInt(env.PORT, 8080),
@@ -79,6 +86,7 @@ export function loadServerConfig(env = process.env) {
     subFileName: String(env.SUB_FILENAME || "mihomo-forge.yaml").trim(),
     nikkiSubFileName: String(env.NIKKI_SUB_FILENAME || "mihomo-forge-nikki.yaml").trim(),
     subPublicOrigin: String(env.SUB_PUBLIC_ORIGIN || "").trim().replace(/\/+$/, ""),
+    nikkiTopProxyDomains,
     targets: targets.length > 0 ? targets : ["mihomo", "nikki"]
   };
 }

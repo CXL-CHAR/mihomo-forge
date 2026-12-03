@@ -340,3 +340,85 @@ test("buildFlattenedNikkiConfig：v1.3.4 扁平化多人隔离（含 importedPro
   assert.deepEqual(doc.dns["proxy-server-nameserver-policy"]["alias.alpha.test"], ["udp://127.0.0.1:1053"]);
   assert.ok(doc.dns["fake-ip-filter"].includes("real-entry.alpha.test"));
 });
+
+test("buildFlattenedNikkiConfig：topProxyDomains 自动匹配日本节点组（按成员顺延，无则回退首个成员自动选择组）", () => {
+  const domains = ["sync.example.test", "admin.example.test"];
+
+  // 场景 1：第一个成员有带节点的日本组 -> 优先选第一个成员的日本组
+  const p1 = makeSampleProject();
+  p1.regions = ["HK", "JP"];
+  p1.nikki = {
+    enabled: true,
+    proxyMode: "tproxy",
+    dnsListenPort: 1053,
+    members: [
+      { id: "m1", name: "成员一", role: "owner", enabled: true, devices: [{ ip: "192.168.10.1" }], providers: ["01_alpha"], groupPreset: "owner-full", rulePreset: "owner-full" },
+      { id: "m2", name: "成员二", role: "member", enabled: true, devices: [{ ip: "192.168.10.2" }], providers: ["02_beta"], groupPreset: "regions", rulePreset: "cn-direct" }
+    ]
+  };
+  const b1 = {
+    nodes: [
+      { providerId: "01_alpha", proxy: { name: "[Alpha] 日本 01", type: "ss", server: "jp1.test", port: 443, cipher: "aes-128-gcm", password: "pw" } },
+      { providerId: "02_beta", proxy: { name: "[Beta] 日本 02", type: "ss", server: "jp2.test", port: 443, cipher: "aes-128-gcm", password: "pw" } }
+    ]
+  };
+  const doc1 = yaml.parse(buildFlattenedNikkiConfig(p1, b1, { topProxyDomains: domains }));
+  assert.equal(doc1.rules[0], "DOMAIN,sync.example.test,[成员一] 🇯🇵 日本");
+  assert.equal(doc1.rules[1], "DOMAIN,admin.example.test,[成员一] 🇯🇵 日本");
+
+  // 场景 2：第一个成员没有日本节点组，第二个成员（导入工程）有日本节点组 -> 顺延选第二个成员的日本组
+  const m2Proj = defaultProject();
+  m2Proj.providers = [{ id: "01_rm", name: "RM", url: "https://sub.example.com/rm", prefix: "[RM] " }];
+  m2Proj.regions = ["HK", "JP"];
+  const p2 = makeSampleProject();
+  p2.regions = ["HK", "US"];
+  p2.customGroups = [];
+  p2.nikki = {
+    enabled: true,
+    proxyMode: "tproxy",
+    dnsListenPort: 1053,
+    members: [
+      { id: "m1", name: "成员一", role: "owner", enabled: true, devices: [{ ip: "192.168.10.1" }], providers: ["01_alpha"], groupPreset: "owner-full", rulePreset: "owner-full" },
+      { id: "m2", name: "成员二", role: "member", enabled: true, devices: [{ ip: "192.168.10.2" }], providers: [], groupPreset: "owner-full", rulePreset: "owner-full", importMode: "full", importedProject: m2Proj }
+    ]
+  };
+  const b2 = {
+    nodes: [
+      { providerId: "01_alpha", proxy: { name: "[Alpha] 香港 01", type: "ss", server: "hk1.test", port: 443, cipher: "aes-128-gcm", password: "pw" } },
+      { providerId: "u_m2__01_rm", proxy: { name: "[RM] 日本东京 01", type: "ss", server: "jp2.test", port: 443, cipher: "aes-128-gcm", password: "pw" } }
+    ]
+  };
+  const doc2 = yaml.parse(buildFlattenedNikkiConfig(p2, b2, { topProxyDomains: domains }));
+  assert.equal(doc2.rules[0], "DOMAIN,sync.example.test,[成员二] 🇯🇵 日本");
+  assert.equal(doc2.rules[1], "DOMAIN,admin.example.test,[成员二] 🇯🇵 日本");
+
+  // 场景 3：全员都没有日本节点组，第一个成员有 url-test 自动选择组 -> 回退到首个成员自动选择组
+  const p3 = makeSampleProject();
+  p3.regions = ["HK", "US"];
+  p3.customGroups = [{ name: "⚡ 自动选择", type: "url-test", filter: "香港|美国" }];
+  p3.nikki = {
+    enabled: true,
+    proxyMode: "tproxy",
+    dnsListenPort: 1053,
+    members: [
+      { id: "m1", name: "成员一", role: "owner", enabled: true, devices: [{ ip: "192.168.10.1" }], providers: ["01_alpha"], groupPreset: "owner-full", rulePreset: "owner-full" }
+    ]
+  };
+  const b3 = {
+    nodes: [
+      { providerId: "01_alpha", proxy: { name: "[Alpha] 香港 01", type: "ss", server: "hk1.test", port: 443, cipher: "aes-128-gcm", password: "pw" } }
+    ]
+  };
+  const doc3 = yaml.parse(buildFlattenedNikkiConfig(p3, b3, { topProxyDomains: domains }));
+  assert.equal(doc3.rules[0], "DOMAIN,sync.example.test,[成员一] ⚡ 自动选择");
+  assert.equal(doc3.rules[1], "DOMAIN,admin.example.test,[成员一] ⚡ 自动选择");
+
+  // 场景 4：全员既无日本节点组也无自定义自动选择组 -> 回退到首个成员入口选择组
+  const p4 = makeSampleProject();
+  p4.regions = ["HK"];
+  p4.customGroups = [];
+  p4.nikki = p3.nikki;
+  const doc4 = yaml.parse(buildFlattenedNikkiConfig(p4, b3, { topProxyDomains: domains }));
+  assert.equal(doc4.rules[0], "DOMAIN,sync.example.test,[成员一] " + ENTRY_GROUP_LABEL);
+  assert.equal(doc4.rules[1], "DOMAIN,admin.example.test,[成员一] " + ENTRY_GROUP_LABEL);
+});

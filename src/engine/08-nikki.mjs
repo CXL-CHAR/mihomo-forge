@@ -1093,6 +1093,11 @@ function renderPresetMemberGroups(rootProject, plan, usedGroupNames) {
   const entryName = prefix + ENTRY_GROUP_LABEL;
   usedGroupNames.add(entryName);
   plan.presetEntryName = entryName;
+  plan.entryGroupName = entryName;
+  plan.jpGroupName = "";
+  plan.jpGroupHasNodes = false;
+  plan.customJpGroupName = "";
+  plan.autoSelectGroupName = "";
 
   const codes = selectedRegionCodes(rootProject);
   const useRegions = member.groupPreset === "regions" && codes.length > 0;
@@ -1432,15 +1437,28 @@ function buildMemberSubRuleLines(rootProject, plan, hoistedDirectDomains) {
   return rules;
 }
 
-function renderTopRulesAndSubRules(rootProject, nikki, compiledPlan, carrierDohHosts) {
+function renderTopRulesAndSubRules(rootProject, nikki, compiledPlan, carrierDohHosts, extraTopRules) {
   const topDohHosts = dedupe(
     (compiledPlan.dohDirectHosts || []).concat(Array.isArray(carrierDohHosts) ? carrierDohHosts : [])
   );
   const hoistedSet = new Set(topDohHosts);
 
   const topRules = [];
+  const seenTopRules = new Set();
   for (const host of topDohHosts) {
-    topRules.push("DOMAIN," + host + ",DIRECT");
+    const line = "DOMAIN," + host + ",DIRECT";
+    if (!seenTopRules.has(line)) {
+      seenTopRules.add(line);
+      topRules.push(line);
+    }
+  }
+  if (Array.isArray(extraTopRules)) {
+    for (const rawRule of extraTopRules) {
+      const line = String(rawRule == null ? "" : rawRule).trim();
+      if (!line || seenTopRules.has(line)) continue;
+      seenTopRules.add(line);
+      topRules.push(line);
+    }
   }
 
   const seenSubRuleLines = new Set();
@@ -1985,6 +2003,11 @@ function renderFlattenedFullProfileGroups(srcProj, plan, memberEntries, usedGrou
 
   // 1) 入口组
   const entryName = groupNameMap.get(ENTRY_GROUP_LABEL);
+  plan.entryGroupName = entryName;
+  plan.jpGroupName = "";
+  plan.jpGroupHasNodes = false;
+  plan.customJpGroupName = "";
+  plan.autoSelectGroupName = "";
   const entry = ["  - name: " + q(entryName), "    type: select", "    proxies:"];
   for (const code of codes) entry.push("      - " + q(groupNameMap.get(REGIONS[code].label)));
   if (codes.length > 0) entry.push("      - " + q(groupNameMap.get(OTHER_GROUP_LABEL)));
@@ -2007,8 +2030,13 @@ function renderFlattenedFullProfileGroups(srcProj, plan, memberEntries, usedGrou
       }
     }
     const members = matched.length > 0 ? matched : ["DIRECT"];
+    const regionGroupName = groupNameMap.get(REGIONS[code].label);
+    if (code === "JP") {
+      plan.jpGroupName = regionGroupName;
+      plan.jpGroupHasNodes = matched.length > 0;
+    }
     const lines = [
-      "  - name: " + q(groupNameMap.get(REGIONS[code].label)),
+      "  - name: " + q(regionGroupName),
       "    type: select",
       "    url: " + TEST_URL,
       "    interval: 300",
@@ -2045,11 +2073,18 @@ function renderFlattenedFullProfileGroups(srcProj, plan, memberEntries, usedGrou
   if (codes.length > 0) allowedOrigRefs.add(OTHER_GROUP_LABEL);
   for (const item of groups) allowedOrigRefs.add(item.name);
   for (const item of groups) {
+    const mappedCustomName = groupNameMap.get(item.name);
+    if (!plan.customJpGroupName && /(?:日本|japan|\bjp\b)/i.test(item.name)) {
+      plan.customJpGroupName = mappedCustomName;
+    }
+    if (!plan.autoSelectGroupName && (/(?:自动选择|自动测速|\bauto\b)/i.test(item.name) || item.group.type === "url-test")) {
+      plan.autoSelectGroupName = mappedCustomName;
+    }
     blocks.push(
       renderFlattenedScopedCustomGroup(
         item.group,
         item.name,
-        groupNameMap.get(item.name),
+        mappedCustomName,
         allowedOrigRefs,
         groupNameMap,
         plan.origToNs,
@@ -2090,6 +2125,11 @@ function renderFlattenedPresetMemberGroups(rootProject, plan, memberEntries, use
   const entryName = prefix + ENTRY_GROUP_LABEL;
   usedGroupNames.add(entryName);
   plan.presetEntryName = entryName;
+  plan.entryGroupName = entryName;
+  plan.jpGroupName = "";
+  plan.jpGroupHasNodes = false;
+  plan.customJpGroupName = "";
+  plan.autoSelectGroupName = "";
 
   const codes = selectedRegionCodes(rootProject);
   const useRegions = member.groupPreset === "regions" && codes.length > 0;
@@ -2141,8 +2181,13 @@ function renderFlattenedPresetMemberGroups(rootProject, plan, memberEntries, use
       }
     }
     const members = matched.length > 0 ? matched : ["DIRECT"];
+    const regionGroupName = prefix + REGIONS[code].label;
+    if (code === "JP") {
+      plan.jpGroupName = regionGroupName;
+      plan.jpGroupHasNodes = matched.length > 0;
+    }
     const lines = [
-      "  - name: " + q(prefix + REGIONS[code].label),
+      "  - name: " + q(regionGroupName),
       "    type: select",
       "    url: " + TEST_URL,
       "    interval: 300",
@@ -2171,6 +2216,36 @@ function renderFlattenedPresetMemberGroups(rootProject, plan, memberEntries, use
   blocks.push(otherLines.join("\n"));
 
   return blocks;
+}
+
+/**
+ * 为 Nikki 顶层代理域名自动选择目标策略组：
+ * 1. 按成员顺序优先选择带真实节点的「🇯🇵 日本」地区组；
+ * 2. 若无，再按成员顺序匹配自定义日本组（名称含 日本 / Japan / JP）；
+ * 3. 若无，再按成员顺序回退至任意「🇯🇵 日本」地区组；
+ * 4. 若全部成员均无日本节点组，则归入第一个成员的自动选择组（或入口节点选择组）。
+ */
+function resolveNikkiTopProxyTarget(compiledPlan) {
+  const plans = compiledPlan && Array.isArray(compiledPlan.memberPlans) ? compiledPlan.memberPlans : [];
+  for (const plan of plans) {
+    if (plan.jpGroupName && plan.jpGroupHasNodes) return plan.jpGroupName;
+  }
+  for (const plan of plans) {
+    if (plan.customJpGroupName) return plan.customJpGroupName;
+  }
+  for (const plan of plans) {
+    if (plan.jpGroupName) return plan.jpGroupName;
+  }
+  const first = plans[0];
+  if (first) {
+    if (first.autoSelectGroupName) return first.autoSelectGroupName;
+    if (first.entryGroupName) return first.entryGroupName;
+  }
+  for (const plan of plans) {
+    if (plan.autoSelectGroupName) return plan.autoSelectGroupName;
+    if (plan.entryGroupName) return plan.entryGroupName;
+  }
+  return "DIRECT";
 }
 
 export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
@@ -2416,9 +2491,21 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
   // 6) rule-providers（全员去重共享）
   if (compiled.ruleProvidersPart) parts.push(compiled.ruleProvidersPart);
 
-  // 7) rules 与 sub-rules（自动注入 DoH 防回环直连规则）
+  // 7) rules 与 sub-rules（自动注入 DoH 防回环直连规则 + 可选顶层域名代理规则）
   const extraDohHosts = collectDirectHostsFromPolicy(mergedPolicy, b.proxyDnsDirectDomains);
-  const { rulesPart, subRulesPart } = renderTopRulesAndSubRules(p, nikki, compiled, extraDohHosts);
+  const topProxyDomains = dedupe(
+    (Array.isArray(opts.topProxyDomains) ? opts.topProxyDomains : [])
+      .map((d) => String(d == null ? "" : d).trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const extraTopRules = [];
+  if (topProxyDomains.length > 0) {
+    const targetGroup = resolveNikkiTopProxyTarget(compiled);
+    for (const domain of topProxyDomains) {
+      extraTopRules.push("DOMAIN," + domain + "," + targetGroup);
+    }
+  }
+  const { rulesPart, subRulesPart } = renderTopRulesAndSubRules(p, nikki, compiled, extraDohHosts, extraTopRules);
   parts.push(rulesPart, subRulesPart);
 
   const output = parts.join("\n\n") + "\n";
