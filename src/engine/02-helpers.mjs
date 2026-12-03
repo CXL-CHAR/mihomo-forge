@@ -387,7 +387,10 @@ function isPlainSafeString(s) {
   if (s === "") return false;
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(s)) return false;
   if (RESERVED_YAML_WORDS.test(s)) return false;
-  if (/^\d+$/.test(s)) return false; // 纯数字字符串必须加引号，避免被 YAML 当数字
+  // 任何可能被 YAML 1.1/1.2 解析为数字（整数/小数/科学计数法/进制数）或日期的字符串都必须加引号
+  if (/^\d[\d_]*(\.[\d_]*)?([eE][+-]?\d[\d_]*)?$/.test(s)) return false;
+  if (/^0[xXoObB][0-9A-Fa-f_]+$/.test(s)) return false;
+  if (/^\d{4}-\d{1,2}-\d{1,2}/.test(s)) return false;
   return true;
 }
 

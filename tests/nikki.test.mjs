@@ -243,8 +243,8 @@ function makeSyntheticCarrierYaml() {
 // 1. 常量、版本号与 v1.1.0 向后兼容
 // ============================================================
 
-test("v1.3.4 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
-  assert.equal(VERSION, "1.3.4");
+test("v1.3.5 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
+  assert.equal(VERSION, "1.3.5");
   assert.deepEqual(NIKKI_PROFILE_MODES, ["standalone", "mixin"]);
   assert.deepEqual(NIKKI_PROXY_MODES, ["tproxy", "redirect-tun"]);
   assert.deepEqual(NIKKI_MEMBER_GROUP_PRESETS, ["simple", "regions"]);
@@ -276,7 +276,7 @@ test("v1.3.4 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
   const artifacts = buildArtifacts(legacy, { now: FIXED_NOW });
   assert.equal(Object.prototype.hasOwnProperty.call(artifacts, "nikki"), false);
   assert.equal(Object.prototype.hasOwnProperty.call(artifacts, "nikkiDeploy"), false);
-  assert.ok(artifacts.merge.includes("Mihomo Forge v1.3.4"));
+  assert.ok(artifacts.merge.includes("Mihomo Forge v1.3.5"));
 });
 
 // ============================================================

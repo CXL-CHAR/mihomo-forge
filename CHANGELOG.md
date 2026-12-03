@@ -2,6 +2,24 @@
 
 版本规则（遵循语义化版本）：**破坏性变更升 major，功能新增升 minor，修复与调优升 patch**。技术架构与工程规范详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
+## [1.3.5] — 2026-12-03
+
+正式合入**低内存全量扁平化聚合服务端（Mihomo Forge Server）**，并新增面向 OpenWrt 路由器的 **`nikki` 独立输出类型**与 **v1.3.4 Nikki 专用工程文件导入流水线**，支持客户端 (`mihomo.yaml`) 与路由器 (`nikki.yaml`) 彻底解耦管理、共享单轮上游拉取并经 `mihomo -t` 真机校验原子发布。
+
+### 新增与改进
+
+- **服务端扁平化聚合引擎与 Nikki 扁平化渲染（`src/engine/02-helpers.mjs`、`06-render.mjs`、`08-nikki.mjs`、`src/engine.mjs`）**：
+  - 新增 `buildFlattenedFullConfig()`：在服务端完成节点扁平化与分组预分类（不含 `proxy-providers:`），自动合并并安全展开 `hosts` 域名别名（保留 TLS `sni`/`servername`）、注入回环 DNS 策略与 DoH 防回环直连规则，并支持自定义 `logLevel`（服务端默认 `error`）。
+  - 新增 `collectNikkiFetchSources()` 与 `buildFlattenedNikkiConfig()`：支持从 Nikki 专用工程（含根订阅与各启用成员的 `importedProject`）收集命名空间隔离的上游源，渲染零 `proxy-providers:`、严格多人节点池隔离、沿用 `[<用户名>] ` 前缀与重名消歧、默认开启 `geodata-loader: memconservative` 与 `dns.listen: "[::]:1053"` 的单文件 `nikki.yaml`。
+  - 修复 `isPlainSafeString()` 对科学计数法/十六进制/日期字符串（如 REALITY `short-id: "25e9"`）未加引号导致 Go YAML 解析为浮点数的隐患。
+- **服务端独立 Nikki 工程导入、双目标构建与 Web 控制台（`server/`、`Dockerfile`、`docker-compose.yml`、`docs/SERVER_DEPLOY.md`）**：
+  - 新增 `server/nikki-project.mjs`：完整兼容 v1.3.4 单文件 `mihomo-forge-nikki.json` 与独立 `nikki-workspace.json`（含 `pulled-snapshot` UI 草稿快照还原与 `profile-ref` 自动合并服务端 `project.json`），导入后自动校正主用户 `providers` 并独立持久化至 `data/nikki-project.json`。
+  - 精简构建目标为 `mihomo,nikki`（移除冗余 `verge`/`tun`）；单轮构建内置跨目标 URL+UA 内存去重缓存（共用机场仅拉取一次）、单源 Last-Known-Good 快照降级、`mihomo -t` 真机预检门禁（`GOMEMLIMIT=256MiB`）与流式 `.gz` 预压缩原子发布；未导入 Nikki 工程时优雅跳过 `nikki.yaml` 不影响 `mihomo.yaml`。
+  - 扩展管理接口 `GET / PUT / DELETE /admin/nikki-project` 与订阅路由 `GET /sub/:token/nikki.yaml`；Web 控制台（`server/public/admin.html`）新增「策略组与自建节点」`customGroups` 可视化编辑器与「Nikki 路由器工程」专属管理页（状态/成员/设备表格、导入/导出/保存/清除）。
+  - 新增 `scripts/sync-fetch-proxy.mjs`（轻量本地代理池同步脚本，适配受限地域拉取上游订阅）。
+- **测试与版本同步**：
+  - 新增 `tests/flattened.test.mjs` 与 `tests/server-pipeline.test.mjs` 完整覆盖扁平化客户端/Nikki 渲染、v1.3.4 三类 Nikki 工程导入、跨目标 URL 去重与 HTTP 鉴权闭环；全仓库同步至 `v1.3.5`。
+
 ## [1.3.4] — 2026-12-03
 
 工程文件导出细分为**客户端工程**与 **Nikki 完整单文件工程**两种类型（Nikki 导出自动应用当前客户端配置生成完整单文件），同时在 Nikki 模式下为**所有成员（含主用户）的每个节点分组统一自动加上 `[用户名] ` 前缀**，彻底消除多用户分组混淆。

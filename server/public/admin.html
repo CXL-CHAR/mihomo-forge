@@ -1,0 +1,1391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mihomo Forge · 服务端控制台</title>
+  <style>
+    :root {
+      --bg: #f6f7f8;
+      --surface: #ffffff;
+      --surface-2: #f0f2f4;
+      --border: #e2e5e9;
+      --text: #111317;
+      --muted: #5d6470;
+      --accent: #111317;
+      --accent-fg: #ffffff;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --err: #b91c1c;
+      --err-bg: #fee2e2;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    [data-theme="dark"] {
+      --bg: #0c0d0f;
+      --surface: #15171b;
+      --surface-2: #1d2026;
+      --border: #2a2e37;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #f3f4f6;
+      --accent-fg: #111317;
+      --ok: #4ade80;
+      --ok-bg: rgba(34, 197, 94, 0.14);
+      --warn: #fbbf24;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --err: #f87171;
+      --err-bg: rgba(239, 68, 68, 0.14);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .container { max-width: 1120px; margin: 0 auto; padding: 20px 16px 48px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .between { justify-content: space-between; }
+    .grow { flex: 1 1 200px; }
+    h1, h2, h3 { margin: 0; font-weight: 600; }
+    h1 { font-size: 19px; letter-spacing: -0.02em; }
+    h2 { font-size: 15px; margin-bottom: 12px; }
+    .muted { color: var(--muted); font-size: 12.5px; }
+    input, select, textarea {
+      width: 100%;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: inherit;
+      font-size: 13.5px;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--text); }
+    textarea { font-family: var(--mono); font-size: 12.5px; resize: vertical; }
+    button {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 13px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.86; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+    button.danger { color: var(--err); border-color: var(--err-bg); background: var(--err-bg); }
+    button.sm { padding: 5px 10px; font-size: 12px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .badge.ok { background: var(--ok-bg); color: var(--ok); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); }
+    .badge.err { background: var(--err-bg); color: var(--err); }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 16px; overflow-x: auto; }
+    .tab {
+      border: none;
+      background: transparent;
+      border-radius: 8px 8px 0 0;
+      padding: 9px 14px;
+      color: var(--muted);
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+    }
+    .tab.active { color: var(--text); border-bottom-color: var(--text); font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .stat { background: var(--surface-2); border-radius: 10px; padding: 12px 14px; }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-val { font-size: 20px; font-weight: 600; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; }
+    .code-line {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--surface-2);
+      padding: 6px 10px;
+      border-radius: 6px;
+      word-break: break-all;
+    }
+    .provider-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+      background: var(--surface-2);
+    }
+    .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-top: 8px; }
+    .field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      cursor: pointer;
+      user-select: none;
+      font-size: 13px;
+    }
+    .chip input { width: auto; margin: 0; }
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      max-width: 380px;
+      padding: 11px 15px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+      display: none;
+      z-index: 999;
+    }
+    .login-box { max-width: 420px; margin: 14vh auto 0; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <!-- 登录界面 -->
+  <div id="loginView" class="container">
+    <div class="card login-box">
+      <div class="row between" style="margin-bottom: 10px;">
+        <h1>Mihomo Forge 控制台</h1>
+        <button id="themeBtnLogin" class="sm" type="button">深/浅色</button>
+      </div>
+      <p class="muted" style="margin: 0 0 14px;">请输入服务端 `.env` 中配置的 <code>ADMIN_TOKEN</code> 以管理订阅源与分流规则。</p>
+      <div class="field" style="margin-bottom: 12px;">
+        <label for="tokenInput">ADMIN_TOKEN</label>
+        <input id="tokenInput" type="password" placeholder="粘贴 ADMIN_TOKEN" autocomplete="current-password" />
+      </div>
+      <label class="row" style="gap: 6px; margin-bottom: 14px; font-size: 12.5px; color: var(--muted); cursor: pointer;">
+        <input id="rememberToken" type="checkbox" style="width: auto;" checked />
+        在此浏览器记住登录状态
+      </label>
+      <div class="row between">
+        <span id="loginErr" class="muted" style="color: var(--err);"></span>
+        <button id="loginBtn" class="primary" type="button">登录控制台</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主控制台 -->
+  <div id="appView" class="container hidden">
+    <div class="row between" style="margin-bottom: 16px;">
+      <div>
+        <h1>Mihomo Forge · 服务端控制台</h1>
+        <div id="subHeader" class="muted">加载中...</div>
+      </div>
+      <div class="row">
+        <button id="saveBtn" type="button">仅保存配置</button>
+        <button id="saveRefreshBtn" class="primary" type="button">保存并立即更新订阅</button>
+        <button id="refreshOnlyBtn" type="button">重新拉取订阅</button>
+        <button id="themeBtn" class="sm" type="button">主题</button>
+        <button id="logoutBtn" class="sm" type="button">退出</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="overview">概览与订阅链接</button>
+      <button class="tab" data-tab="providers">订阅源管理</button>
+      <button class="tab" data-tab="rules">分流规则与规则集</button>
+      <button class="tab" data-tab="regions">策略组与自建节点</button>
+      <button class="tab" data-tab="nikki">Nikki 路由器工程</button>
+      <button class="tab" data-tab="raw">原始 JSON / 导入导出</button>
+    </div>
+
+    <!-- Tab 1: 概览 -->
+    <section id="tab-overview">
+      <div class="card">
+        <h2>运行状态与资源占用</h2>
+        <div class="grid" id="statsGrid"></div>
+      </div>
+
+      <div class="card">
+        <h2>终端订阅链接（点击复制）</h2>
+        <div id="subLinksList" class="row" style="flex-direction: column; align-items: stretch;"></div>
+      </div>
+
+      <div class="card">
+        <h2>上游订阅拉取状态</h2>
+        <div style="overflow-x: auto;">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>名称</th><th>状态</th><th>节点数</th><th>解析器</th><th>上次拉取</th><th>备注</th></tr>
+            </thead>
+            <tbody id="providerStatusBody"></tbody>
+          </table>
+        </div>
+        <div id="warningsBox" style="margin-top: 12px;"></div>
+      </div>
+
+      <div class="card hidden" id="nikkiProvidersCard">
+        <h2>Nikki 专用工程订阅拉取状态</h2>
+        <div style="overflow-x: auto;">
+          <table>
+            <thead>
+              <tr><th>命名空间 ID</th><th>名称</th><th>状态</th><th>节点数</th><th>解析器</th><th>上次拉取</th><th>备注</th></tr>
+            </thead>
+            <tbody id="nikkiProviderStatusBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: 订阅源 -->
+    <section id="tab-providers" class="hidden">
+      <div class="card">
+        <div class="row between" style="margin-bottom: 12px;">
+          <div>
+            <h2 style="margin-bottom: 2px;">上游订阅列表（providers）</h2>
+            <div class="muted">服务端每日定时拉取全部订阅并扁平化整合，自动汇总 hosts 与节点专属 DoH。</div>
+          </div>
+          <button id="addProviderBtn" class="primary sm" type="button">+ 新增订阅源</button>
+        </div>
+        <div id="providersEditor"></div>
+      </div>
+    </section>
+
+    <!-- Tab 3: 分流规则与规则集 -->
+    <section id="tab-rules" class="hidden">
+      <div class="card">
+        <h2>规则集镜像源与内置规则集</h2>
+        <div class="field-grid" style="margin-bottom: 12px;">
+          <div class="field">
+            <label for="ruleSourceBase">内置规则集镜像源</label>
+            <select id="ruleSourceBase">
+              <option value="fastly">fastly (jsDelivr Fastly)</option>
+              <option value="gcore">gcore (jsDelivr Gcore)</option>
+              <option value="ghproxy">ghproxy (GitHub 代理镜像)</option>
+              <option value="github">github (GitHub Raw 直连)</option>
+              <option value="custom">custom (自定义前缀)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ruleSourceCustom">自定义镜像前缀（仅 custom 时生效）</label>
+            <input id="ruleSourceCustom" placeholder="https://example.com/" />
+          </div>
+        </div>
+        <div class="chip-wrap" id="builtinRpWrap"></div>
+      </div>
+
+      <div class="card">
+        <div class="row between" style="margin-bottom: 10px;">
+          <div>
+            <h2 style="margin-bottom: 2px;">自定义远程规则集（customRuleProviders）</h2>
+            <div class="muted">支持 YAML / MRS / Text 远程规则集，在下方规则中用 RULE-SET,名称,策略组 引用。</div>
+          </div>
+          <button id="addCustomRpBtn" class="sm" type="button">+ 新增规则集</button>
+        </div>
+        <div id="customRpEditor"></div>
+      </div>
+
+      <div class="card">
+        <div class="row between" style="margin-bottom: 10px;">
+          <div>
+            <h2 style="margin-bottom: 2px;">分流规则列表（每行一条，按顺序匹配）</h2>
+            <div class="muted">自动过滤空行与 # 注释，末尾自动保留 MATCH 兜底规则。</div>
+          </div>
+          <button id="addSelfDirectBtn" class="sm" type="button">+ 顶部加入本域名直连规则</button>
+        </div>
+        <div id="ruleTargetsHint" class="chip-wrap" style="margin-bottom: 10px;"></div>
+        <textarea id="rulesTextarea" rows="16" spellcheck="false"></textarea>
+      </div>
+    </section>
+
+    <!-- Tab 4: 地区与自建节点 -->
+    <section id="tab-regions" class="hidden">
+      <div class="card">
+        <h2>启用的地区策略组</h2>
+        <div class="chip-wrap" id="regionsWrap" style="margin-bottom: 14px;"></div>
+        <label class="chip">
+          <input id="infoGroupToggle" type="checkbox" />
+          启用「机场信息」收纳组（过滤流量/到期信息节点）
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="row between" style="margin-bottom: 10px;">
+          <div>
+            <h2 style="margin-bottom: 2px;">自建策略组（customGroups）</h2>
+            <div class="muted">支持按正则/订阅源动态筛选节点，或直接指定固定成员（其他策略组 / DIRECT / REJECT）。</div>
+          </div>
+          <button id="addCustomGroupBtn" class="sm" type="button">+ 新增策略组</button>
+        </div>
+        <div id="customGroupsEditor"></div>
+      </div>
+
+      <div class="card">
+        <h2>自建节点（customNodes JSON 数组）</h2>
+        <p class="muted" style="margin: 0 0 8px;">支持 ss / vmess / vless / trojan / hysteria2 / tuic / anytls / socks5 / http，直接编辑 JSON 数组即可。</p>
+        <textarea id="customNodesTextarea" rows="12" spellcheck="false"></textarea>
+      </div>
+    </section>
+
+    <!-- Tab 5: Nikki 路由器专用工程 -->
+    <section id="tab-nikki" class="hidden">
+      <div class="card">
+        <div class="row between" style="margin-bottom: 10px;">
+          <div>
+            <h2 style="margin-bottom: 2px;">Nikki 路由器专用工程状态（nikki.yaml）</h2>
+            <div class="muted">与客户端 project.json 独立存储；服务端按 v1.3.4 规则扁平化全部节点并生成严格多人隔离的 OpenWrt Nikki 配置。</div>
+          </div>
+          <span id="nikkiStateBadge" class="badge warn">未配置</span>
+        </div>
+        <div id="nikkiSummaryBox"></div>
+        <div id="nikkiMembersTableWrap" class="hidden" style="margin-top: 14px; overflow-x: auto;">
+          <table>
+            <thead>
+              <tr><th>成员</th><th>角色</th><th>状态</th><th>绑定设备 / IP</th><th>节点池来源</th><th>分组 / 规则预设</th></tr>
+            </thead>
+            <tbody id="nikkiMembersBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row between" style="margin-bottom: 10px;">
+          <div>
+            <h2 style="margin-bottom: 2px;">Nikki 工程文件导入与编辑（nikki-project.json）</h2>
+            <div class="muted">支持直接导入 Mihomo Forge v1.3.4 导出的「Nikki 完整工程」(mihomo-forge-nikki.json) 或独立 nikki-workspace.json。</div>
+          </div>
+          <div class="row">
+            <input id="importNikkiFileInput" type="file" accept=".json,application/json" class="hidden" />
+            <button id="importNikkiJsonBtn" class="sm" type="button">导入 Nikki 工程 JSON</button>
+            <button id="exportNikkiJsonBtn" class="sm" type="button">导出 Nikki 工程 JSON</button>
+            <button id="saveNikkiBtn" class="sm" type="button">仅保存 Nikki 工程</button>
+            <button id="saveNikkiRefreshBtn" class="sm primary" type="button">保存 Nikki 并立即更新订阅</button>
+            <button id="deleteNikkiBtn" class="sm danger" type="button">清除 Nikki 工程</button>
+          </div>
+        </div>
+        <textarea id="nikkiRawJsonTextarea" rows="22" spellcheck="false" placeholder="尚未导入 Nikki 专用工程文件。请点击上方「导入 Nikki 工程 JSON」选择桌面端 v1.3.4 导出的 mihomo-forge-nikki.json。"></textarea>
+      </div>
+    </section>
+
+    <!-- Tab 6: 原始 JSON -->
+    <section id="tab-raw" class="hidden">
+      <div class="card">
+        <div class="row between" style="margin-bottom: 10px;">
+          <div>
+            <h2 style="margin-bottom: 2px;">完整 project.json（支持导入桌面端工程文件）</h2>
+            <div class="muted">可直接导入 Mihomo Forge 桌面端导出的 .json 工程文件，或在下方直接修改后保存。</div>
+          </div>
+          <div class="row">
+            <input id="importFileInput" type="file" accept=".json,application/json" class="hidden" />
+            <button id="importJsonBtn" class="sm" type="button">导入本地 JSON</button>
+            <button id="exportJsonBtn" class="sm" type="button">导出备份 JSON</button>
+            <button id="applyRawJsonBtn" class="sm primary" type="button">应用下方 JSON 到表单</button>
+          </div>
+        </div>
+        <textarea id="rawJsonTextarea" rows="22" spellcheck="false"></textarea>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const REGION_LABELS = [
+      ["HK", "🇭🇰 香港"], ["TW", "🇹🇼 台湾"], ["JP", "🇯🇵 日本"], ["SG", "🇸🇬 新加坡"],
+      ["US", "🇺🇸 美国"], ["KR", "🇰🇷 韩国"], ["GB", "🇬🇧 英国"], ["DE", "🇩🇪 德国"],
+      ["FR", "🇫🇷 法国"], ["NL", "🇳🇱 荷兰"], ["CA", "🇨🇦 加拿大"], ["AU", "🇦🇺 澳大利亚"],
+      ["IN", "🇮🇳 印度"], ["TR", "🇹🇷 土耳其"], ["RU", "🇷🇺 俄罗斯"]
+    ];
+    const BUILTIN_RPS = ["private", "reject", "direct", "proxy"];
+
+    let adminToken = "";
+    let statusData = null;
+    let projectData = null;
+    let nikkiProjectData = null;
+    let nikkiSummaryData = null;
+    let nikkiExists = false;
+    let currentTab = "overview";
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg, isError = false) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.style.background = isError ? "var(--err)" : "var(--accent)";
+      el.style.color = isError ? "#fff" : "var(--accent-fg)";
+      el.style.display = "block";
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => { el.style.display = "none"; }, 3600);
+    }
+
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      localStorage.setItem("mf_theme", theme);
+    }
+    function toggleTheme() {
+      const cur = document.documentElement.getAttribute("data-theme") || "light";
+      applyTheme(cur === "dark" ? "light" : "dark");
+    }
+    applyTheme(localStorage.getItem("mf_theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ Authorization: `Bearer ${adminToken}` }, opts.headers || {});
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      if (!res.ok) {
+        const errMsg = data.errors && data.errors.length ? `${data.error}: ${data.errors.join("; ")}` : (data.error || `HTTP ${res.status}`);
+        throw new Error(errMsg);
+      }
+      return data;
+    }
+
+    async function loadAll() {
+      const [st, pr, nk] = await Promise.all([
+        api("/admin/status"),
+        api("/admin/project"),
+        api("/admin/nikki-project")
+      ]);
+      statusData = st;
+      projectData = pr.project;
+      nikkiExists = Boolean(nk && nk.exists);
+      nikkiProjectData = nk ? nk.project : null;
+      nikkiSummaryData = nk ? nk.summary : null;
+      renderAll();
+    }
+
+    function renderOverview() {
+      const st = statusData || {};
+      const meta = st.meta || null;
+      $("subHeader").textContent = `每日定时更新：${st.scheduleTime || "04:00"} (${st.tz || "Asia/Shanghai"}) · 目标：${(st.targets || []).join(", ")} · 日志等级：${st.logLevel || "error"}`;
+
+      const stats = [
+        ["服务状态", st.building ? "构建中..." : (meta ? "运行正常" : "待首次构建")],
+        ["客户端节点", meta ? String(meta.totalNodes || 0) : "0"],
+        ["Nikki 节点", nikkiExists ? String((meta && meta.nikkiTotalNodes) || 0) : "未导入"],
+        ["常驻内存 (RSS)", st.memoryMb ? `${st.memoryMb.rss} MB` : "-"],
+        ["上次构建时间", meta && meta.builtAt ? new Date(meta.builtAt).toLocaleString() : "尚未构建"],
+        ["Hosts / DoH", meta ? `${meta.hostsCount || 0} / ${meta.proxyDnsCount || 0}` : "0 / 0"]
+      ];
+      $("statsGrid").innerHTML = stats.map(([k, v]) => `
+        <div class="stat">
+          <div class="stat-label">${k}</div>
+          <div class="stat-val" style="font-size:${v.length > 12 ? "14px" : "20px"}">${v}</div>
+        </div>
+      `).join("");
+
+      const subPaths = st.subPaths || {};
+      const origin = (st.subOrigin && st.subOrigin.trim()) ? st.subOrigin.trim().replace(/\/+$/, "") : window.location.origin;
+      const entries = Object.entries(subPaths);
+      const targetsMeta = (meta && meta.targets) || {};
+      if (entries.length === 0) {
+        $("subLinksList").innerHTML = `<div class="muted">未配置 SUB_TOKEN，无法生成订阅链接。</div>`;
+      } else {
+        $("subLinksList").innerHTML = entries.map(([target, rel]) => {
+          const full = origin + rel;
+          const tm = targetsMeta[target];
+          const isSkipped = Boolean(tm && tm.skipped) || (target === "nikki" && !nikkiExists);
+          const statusTag = isSkipped
+            ? `<span class="badge warn" style="margin-right: 6px;">待导入 Nikki 工程</span>`
+            : (tm && tm.bytes ? `<span class="badge ok" style="margin-right: 6px;">${Math.round(tm.bytes / 1024)} KB · ${tm.nodeCount ?? "-"} 节点</span>` : "");
+          return `
+            <div class="row between" style="gap: 8px;">
+              <div class="grow">
+                <span class="badge" style="margin-right: 6px;">${escapeHtml(target)}</span>
+                ${statusTag}
+                <span class="code-line">${escapeHtml(full)}</span>
+              </div>
+              <button class="sm" type="button" onclick="copyText('${full.replace(/'/g, "\\'")}')">复制链接</button>
+            </div>
+          `;
+        }).join("");
+      }
+
+      const tbody = $("providerStatusBody");
+      const list = (meta && Array.isArray(meta.providers)) ? meta.providers : [];
+      if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="muted">暂无构建记录，请在「订阅源管理」添加订阅后点击「保存并立即更新订阅」。</td></tr>`;
+      } else {
+        tbody.innerHTML = list.map((p) => {
+          const cls = p.status === "fresh" ? "ok" : (p.status === "stale" ? "warn" : "err");
+          const label = p.status === "fresh" ? "正常" : (p.status === "stale" ? "快照降级" : "失败");
+          return `
+            <tr>
+              <td><code>${escapeHtml(p.providerId)}</code></td>
+              <td>${escapeHtml(p.name || "")}</td>
+              <td><span class="badge ${cls}">${label}</span></td>
+              <td>${p.nodeCount ?? 0}</td>
+              <td>${escapeHtml(p.parser || "-")}</td>
+              <td>${p.fetchedAt ? new Date(p.fetchedAt).toLocaleString() : "-"}</td>
+              <td class="muted">${escapeHtml(p.error || "-")}</td>
+            </tr>
+          `;
+        }).join("");
+      }
+
+      const warnings = (meta && Array.isArray(meta.warnings)) ? meta.warnings : [];
+      $("warningsBox").innerHTML = warnings.length
+        ? `<div class="badge warn" style="margin-bottom:6px;">构建告警 (${warnings.length})</div>` +
+          warnings.map((w) => `<div class="muted">• ${escapeHtml(w)}</div>`).join("")
+        : "";
+
+      const nkCard = $("nikkiProvidersCard");
+      const nkList = (meta && Array.isArray(meta.nikkiProviders)) ? meta.nikkiProviders : [];
+      if (nkList.length === 0) {
+        nkCard.classList.add("hidden");
+      } else {
+        nkCard.classList.remove("hidden");
+        $("nikkiProviderStatusBody").innerHTML = nkList.map((p) => {
+          const cls = p.status === "fresh" ? "ok" : (p.status === "stale" ? "warn" : "err");
+          const label = p.status === "fresh" ? "正常" : (p.status === "stale" ? "快照降级" : "失败");
+          return `
+            <tr>
+              <td><code>${escapeHtml(p.providerId)}</code></td>
+              <td>${escapeHtml(p.name || "")}</td>
+              <td><span class="badge ${cls}">${label}</span></td>
+              <td>${p.nodeCount ?? 0}</td>
+              <td>${escapeHtml(p.parser || "-")}</td>
+              <td>${p.fetchedAt ? new Date(p.fetchedAt).toLocaleString() : "-"}</td>
+              <td class="muted">${escapeHtml(p.error || "-")}</td>
+            </tr>
+          `;
+        }).join("");
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function renderProviders() {
+      const list = Array.isArray(projectData.providers) ? projectData.providers : [];
+      if (list.length === 0) {
+        $("providersEditor").innerHTML = `<div class="muted">暂无订阅源，点击右上角「+ 新增订阅源」开始添加。</div>`;
+        return;
+      }
+      $("providersEditor").innerHTML = list.map((p, idx) => `
+        <div class="provider-item" data-pidx="${idx}">
+          <div class="row between">
+            <strong>#${idx + 1} ${escapeHtml(p.name || p.id || "未命名订阅")}</strong>
+            <button class="sm danger" type="button" onclick="removeProvider(${idx})">删除</button>
+          </div>
+          <div class="field-grid">
+            <div class="field"><label>ID（唯一英文/数字）</label><input data-field="id" value="${escapeHtml(p.id || "")}" /></div>
+            <div class="field"><label>显示名称</label><input data-field="name" value="${escapeHtml(p.name || "")}" /></div>
+            <div class="field"><label>节点前缀</label><input data-field="prefix" value="${escapeHtml(p.prefix || "")}" placeholder="[机场A] " /></div>
+            <div class="field"><label>排除正则（可选）</label><input data-field="excludeFilter" value="${escapeHtml(p.excludeFilter || "")}" placeholder="倍率|过期" /></div>
+          </div>
+          <div class="field" style="margin-top: 8px;">
+            <label>订阅链接 URL（http/https）</label>
+            <input data-field="url" value="${escapeHtml(p.url || "")}" placeholder="https://..." />
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderRules() {
+      const rs = projectData.ruleSource || {};
+      $("ruleSourceBase").value = rs.base || "fastly";
+      $("ruleSourceCustom").value = rs.custom || "";
+
+      const brp = projectData.builtinRuleProviders || {};
+      $("builtinRpWrap").innerHTML = BUILTIN_RPS.map((id) => `
+        <label class="chip">
+          <input type="checkbox" data-brp="${id}" ${brp[id] !== false ? "checked" : ""} />
+          内置规则集: ${id}
+        </label>
+      `).join("");
+
+      const crp = Array.isArray(projectData.customRuleProviders) ? projectData.customRuleProviders : [];
+      $("customRpEditor").innerHTML = crp.length === 0
+        ? `<div class="muted">暂无自定义远程规则集。</div>`
+        : crp.map((r, idx) => `
+          <div class="provider-item" data-rpidx="${idx}">
+            <div class="row between">
+              <strong>${escapeHtml(r.name || `规则集 #${idx + 1}`)}</strong>
+              <button class="sm danger" type="button" onclick="removeCustomRp(${idx})">删除</button>
+            </div>
+            <div class="field-grid">
+              <div class="field"><label>名称（供 RULE-SET 引用）</label><input data-rp="name" value="${escapeHtml(r.name || "")}" /></div>
+              <div class="field"><label>Behavior</label>
+                <select data-rp="behavior">
+                  ${["classical", "domain", "ipcidr"].map((b) => `<option value="${b}" ${r.behavior === b ? "selected" : ""}>${b}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field"><label>Format</label>
+                <select data-rp="format">
+                  ${["yaml", "mrs", "text"].map((f) => `<option value="${f}" ${r.format === f ? "selected" : ""}>${f}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="field" style="margin-top: 8px;">
+              <label>远程规则 URL</label>
+              <input data-rp="url" value="${escapeHtml(r.url || "")}" placeholder="https://..." />
+            </div>
+          </div>
+        `).join("");
+
+      const items = (projectData.rules && Array.isArray(projectData.rules.items)) ? projectData.rules.items : [];
+      $("rulesTextarea").value = items
+        .filter((it) => it && !it.disabled && it.raw)
+        .map((it) => it.raw)
+        .join("\n");
+    }
+
+    function renderRegions() {
+      const selected = new Set(Array.isArray(projectData.regions) ? projectData.regions : []);
+      $("regionsWrap").innerHTML = REGION_LABELS.map(([code, label]) => `
+        <label class="chip">
+          <input type="checkbox" data-region="${code}" ${selected.has(code) ? "checked" : ""} />
+          ${label} (${code})
+        </label>
+      `).join("");
+      $("infoGroupToggle").checked = projectData.infoGroup !== false;
+      renderCustomGroups();
+      $("customNodesTextarea").value = JSON.stringify(projectData.customNodes || [], null, 2);
+      renderRuleTargetsHint();
+    }
+
+    function getSelectableGroupNames(excludeName = "") {
+      const selectedRegions = new Set(Array.isArray(projectData.regions) ? projectData.regions : []);
+      const out = ["DIRECT", "REJECT", "🚀 节点选择"];
+      for (const [code, label] of REGION_LABELS) {
+        if (selectedRegions.has(code)) out.push(label);
+      }
+      out.push("🌐 其他地区");
+      for (const g of (Array.isArray(projectData.customGroups) ? projectData.customGroups : [])) {
+        const n = String((g && g.name) || "").trim();
+        if (n && n !== excludeName && !out.includes(n)) out.push(n);
+      }
+      return out;
+    }
+
+    function renderRuleTargetsHint() {
+      const box = $("ruleTargetsHint");
+      if (!box) return;
+      const names = getSelectableGroupNames();
+      box.innerHTML = '<span class="muted" style="line-height:28px;">可用策略组（点击复制）：</span>' + names.map((n) => (
+        '<button class="sm" type="button" style="font-weight:400;" onclick="copyText(' + escapeHtml(JSON.stringify(n)) + ')">' + escapeHtml(n) + '</button>'
+      )).join("");
+    }
+
+    function renderCustomGroups() {
+      const list = Array.isArray(projectData.customGroups) ? projectData.customGroups : [];
+      const editor = $("customGroupsEditor");
+      if (!editor) return;
+      if (list.length === 0) {
+        editor.innerHTML = '<div class="muted">暂无自建策略组，点击右上角「+ 新增策略组」开始创建。</div>';
+        return;
+      }
+      const allProviders = Array.isArray(projectData.providers) ? projectData.providers : [];
+      editor.innerHTML = list.map((g, idx) => {
+        const gType = g.type || "select";
+        const gProxies = Array.isArray(g.proxies) ? g.proxies : [];
+        const gProviders = Array.isArray(g.providers) ? g.providers : [];
+        const gProvSet = new Set(gProviders);
+        const modeLabel = gProxies.length > 0 && g.filter
+          ? "混合（成员+正则）"
+          : (gProxies.length > 0 ? "固定成员 (" + gProxies.length + ")" : "正则筛节点");
+
+        const knownIds = new Set(allProviders.map((p) => p && p.id).filter(Boolean));
+        const provOptions = allProviders
+          .filter((p) => p && p.id)
+          .map((p) => ({ id: p.id, label: p.name ? (p.name + " (" + p.id + ")") : p.id }));
+        for (const pid of gProviders) {
+          if (pid && !knownIds.has(pid)) provOptions.push({ id: pid, label: pid });
+        }
+
+        const quickMembers = getSelectableGroupNames(String(g.name || "").trim());
+
+        return `
+          <div class="provider-item" data-cgidx="${idx}">
+            <div class="row between" style="margin-bottom: 8px;">
+              <div class="row">
+                <strong>#${idx + 1} ${escapeHtml(g.name || "未命名分组")}</strong>
+                <span class="badge">${escapeHtml(gType)}</span>
+                <span class="badge">${escapeHtml(modeLabel)}</span>
+                ${g.includeInEntry ? '<span class="badge ok">已加入节点选择</span>' : ""}
+              </div>
+              <div class="row">
+                <button class="sm" type="button" ${idx === 0 ? "disabled" : ""} onclick="moveCustomGroup(${idx}, -1)">上移</button>
+                <button class="sm" type="button" ${idx === list.length - 1 ? "disabled" : ""} onclick="moveCustomGroup(${idx}, 1)">下移</button>
+                <button class="sm danger" type="button" onclick="removeCustomGroup(${idx})">删除</button>
+              </div>
+            </div>
+
+            <div class="field-grid">
+              <div class="field">
+                <label>分组名称</label>
+                <input data-cg="name" value="${escapeHtml(g.name || "")}" placeholder="例如：家宽 / 流媒体 / AI" />
+              </div>
+              <div class="field">
+                <label>策略组类型</label>
+                <select data-cg="type">
+                  ${["select", "url-test", "fallback", "load-balance"].map((t) => '<option value="' + t + '" ' + (gType === t ? "selected" : "") + '>' + t + '</option>').join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label>负载均衡策略（仅 load-balance）</label>
+                <select data-cg="strategy">
+                  <option value="" ${!g.strategy ? "selected" : ""}>默认（不指定）</option>
+                  <option value="consistent-hashing" ${g.strategy === "consistent-hashing" ? "selected" : ""}>consistent-hashing</option>
+                  <option value="round-robin" ${g.strategy === "round-robin" ? "selected" : ""}>round-robin</option>
+                </select>
+              </div>
+              <div class="field" style="justify-content: flex-end;">
+                <label class="chip" style="margin-top: 18px;">
+                  <input type="checkbox" data-cg="includeInEntry" ${g.includeInEntry ? "checked" : ""} />
+                  加入「🚀 节点选择」入口组
+                </label>
+              </div>
+            </div>
+
+            <div class="field-grid" style="margin-top: 8px;">
+              <div class="field">
+                <label>节点匹配正则（filter，可选）</label>
+                <input data-cg="filter" value="${escapeHtml(g.filter || "")}" placeholder="(?i)(家宽|住宅|Home)" />
+              </div>
+              <div class="field">
+                <label>节点排除正则（excludeFilter，可选）</label>
+                <input data-cg="excludeFilter" value="${escapeHtml(g.excludeFilter || "")}" placeholder="过期|官网" />
+              </div>
+            </div>
+
+            ${provOptions.length > 0 ? `
+              <div class="field" style="margin-top: 8px;">
+                <label>限定订阅源（providers，不勾选表示全部订阅源）</label>
+                <div class="chip-wrap">
+                  ${provOptions.map((po) => `
+                    <label class="chip">
+                      <input type="checkbox" data-cg-prov="${escapeHtml(po.id)}" ${gProvSet.has(po.id) ? "checked" : ""} />
+                      ${escapeHtml(po.label)}
+                    </label>
+                  `).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <div class="field" style="margin-top: 8px;">
+              <label>固定成员列表（proxies，每行一个；留空则仅按上方正则筛选节点）</label>
+              <textarea data-cg="proxies" rows="4" spellcheck="false" placeholder="DIRECT&#10;🚀 节点选择&#10;🇭🇰 香港">${escapeHtml(gProxies.join("\n"))}</textarea>
+              <div class="chip-wrap" style="margin-top: 6px;">
+                <span class="muted" style="line-height: 26px;">快速追加：</span>
+                ${quickMembers.map((m) => (
+                  '<button class="sm" type="button" style="font-weight:400;" onclick="appendCgProxy(' + idx + ', ' + escapeHtml(JSON.stringify(m)) + ')">+ ' + escapeHtml(m) + '</button>'
+                )).join("")}
+              </div>
+            </div>
+
+            <div class="field-grid" style="margin-top: 8px;">
+              <div class="field">
+                <label>测速 URL（url）</label>
+                <input data-cg="url" value="${escapeHtml(g.url || "https://www.gstatic.com/generate_204")}" />
+              </div>
+              <div class="field">
+                <label>测速间隔秒数（interval）</label>
+                <input data-cg="interval" type="number" value="${escapeHtml(g.interval == null ? 300 : g.interval)}" />
+              </div>
+              <div class="field">
+                <label>容差毫秒（tolerance）</label>
+                <input data-cg="tolerance" type="number" value="${escapeHtml(g.tolerance == null ? 50 : g.tolerance)}" />
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderNikki() {
+      const badge = $("nikkiStateBadge");
+      const box = $("nikkiSummaryBox");
+      const wrap = $("nikkiMembersTableWrap");
+      const tbody = $("nikkiMembersBody");
+      const st = statusData || {};
+      const origin = (st.subOrigin && st.subOrigin.trim()) ? st.subOrigin.trim().replace(/\/+$/, "") : window.location.origin;
+      const nikkiRel = st.subPaths && st.subPaths.nikki ? st.subPaths.nikki : "";
+      const nikkiUrl = nikkiRel ? (origin + nikkiRel) : "";
+
+      if (nikkiProjectData) {
+        $("nikkiRawJsonTextarea").value = JSON.stringify(nikkiProjectData, null, 2);
+      } else if (document.activeElement !== $("nikkiRawJsonTextarea")) {
+        $("nikkiRawJsonTextarea").value = "";
+      }
+
+      if (!nikkiExists || !nikkiSummaryData) {
+        badge.className = "badge warn";
+        badge.textContent = "未配置";
+        box.innerHTML = `
+          <div class="muted" style="line-height: 1.7;">
+            当前尚未导入 Nikki 专用工程文件（<code>nikki-project.json</code>）。<br/>
+            请打开 Mihomo Forge v1.3.4 桌面端 → <b>方案管理</b> → 切换到 <b>Nikki 完整工程</b> → 点击 <b>导出 Nikki 完整工程</b>（<code>mihomo-forge-nikki.json</code>），
+            然后在下方点击「导入 Nikki 工程 JSON」并保存即可启用 <code>nikki.yaml</code> 订阅输出。
+          </div>
+        `;
+        wrap.classList.add("hidden");
+        tbody.innerHTML = "";
+        return;
+      }
+
+      const s = nikkiSummaryData;
+      badge.className = "badge ok";
+      badge.textContent = `已启用 · ${s.enabledMemberCount}/${s.memberCount} 成员`;
+
+      const cards = [
+        ["代理模式", s.proxyMode || "tproxy"],
+        ["DNS 端口", String(s.dnsListenPort || 1053)],
+        ["成员 / 设备", `${s.enabledMemberCount} 人 / ${s.deviceCount} 台`],
+        ["低内存模式", s.lowMemory ? "已开启 (memconservative)" : "关闭"],
+        ["未匹配兜底", s.fallbackAction || "DIRECT"],
+        ["IPv6", s.ipv6 ? "开启" : "关闭"]
+      ];
+      const urlBlock = nikkiUrl ? `
+        <div class="row between" style="margin-top: 12px; gap: 8px;">
+          <div class="grow">
+            <span class="badge ok" style="margin-right: 6px;">nikki.yaml</span>
+            <span class="code-line">${escapeHtml(nikkiUrl)}</span>
+          </div>
+          <button class="sm" type="button" onclick="copyText('${nikkiUrl.replace(/'/g, "\\'")}')">复制 Nikki 订阅链接</button>
+        </div>
+      ` : `<div class="muted" style="margin-top: 10px;">提示：需在服务端 .env 的 BUILD_TARGETS 中包含 nikki 才会对外开放 nikki.yaml 订阅路由。</div>`;
+
+      box.innerHTML = `<div class="grid">${cards.map(([k, v]) => `
+        <div class="stat">
+          <div class="stat-label">${k}</div>
+          <div class="stat-val" style="font-size:${v.length > 12 ? "14px" : "18px"}">${escapeHtml(v)}</div>
+        </div>
+      `).join("")}</div>${urlBlock}`;
+
+      const members = Array.isArray(s.members) ? s.members : [];
+      if (members.length > 0) {
+        wrap.classList.remove("hidden");
+        tbody.innerHTML = members.map((m) => {
+          const ips = (m.deviceIps || []).length > 0 ? m.deviceIps.join(", ") : "无绑定设备";
+          const srcLabel = m.hasImportedProject
+            ? `独立导入工程 (${m.importMode}, ${m.providerCount} 源)`
+            : `共享根订阅池 (${m.providerCount} 源)`;
+          return `
+            <tr>
+              <td><b>${escapeHtml(m.name)}</b> <code class="muted">${escapeHtml(m.id)}</code></td>
+              <td><span class="badge">${m.role === "owner" ? "主用户" : "成员"}</span></td>
+              <td><span class="badge ${m.enabled ? "ok" : "warn"}">${m.enabled ? "启用" : "停用"}</span></td>
+              <td class="muted">${m.deviceCount} 台（${escapeHtml(ips)}）</td>
+              <td>${escapeHtml(srcLabel)}</td>
+              <td class="muted">${escapeHtml(m.groupPreset)} / ${escapeHtml(m.rulePreset)}</td>
+            </tr>
+          `;
+        }).join("");
+      } else {
+        wrap.classList.add("hidden");
+        tbody.innerHTML = "";
+      }
+    }
+
+    function renderRaw() {
+      $("rawJsonTextarea").value = JSON.stringify(projectData, null, 2);
+    }
+
+    function renderAll() {
+      renderOverview();
+      renderProviders();
+      renderRules();
+      renderRegions();
+      renderNikki();
+      renderRaw();
+    }
+
+    function syncFormToProject() {
+      if (currentTab === "raw") {
+        const parsed = JSON.parse($("rawJsonTextarea").value);
+        projectData = parsed;
+        return;
+      }
+
+      // Providers
+      const pEls = document.querySelectorAll("#providersEditor [data-pidx]");
+      if (pEls.length > 0 || (projectData.providers && projectData.providers.length === 0)) {
+        const oldList = Array.isArray(projectData.providers) ? projectData.providers : [];
+        const nextProviders = [];
+        pEls.forEach((box, idx) => {
+          const prev = oldList[idx] || {};
+          nextProviders.push(Object.assign({}, prev, {
+            id: box.querySelector('[data-field="id"]').value.trim(),
+            name: box.querySelector('[data-field="name"]').value.trim(),
+            prefix: box.querySelector('[data-field="prefix"]').value,
+            excludeFilter: box.querySelector('[data-field="excludeFilter"]').value.trim(),
+            url: box.querySelector('[data-field="url"]').value.trim()
+          }));
+        });
+        projectData.providers = nextProviders;
+      }
+
+      // Rule source & builtin rule providers
+      projectData.ruleSource = Object.assign({}, projectData.ruleSource || {}, {
+        base: $("ruleSourceBase").value,
+        custom: $("ruleSourceCustom").value.trim()
+      });
+      const brp = {};
+      document.querySelectorAll("#builtinRpWrap [data-brp]").forEach((cb) => {
+        brp[cb.getAttribute("data-brp")] = cb.checked;
+      });
+      projectData.builtinRuleProviders = brp;
+
+      // Custom rule providers
+      const rpEls = document.querySelectorAll("#customRpEditor [data-rpidx]");
+      const oldRp = Array.isArray(projectData.customRuleProviders) ? projectData.customRuleProviders : [];
+      const nextRp = [];
+      rpEls.forEach((box, idx) => {
+        const prev = oldRp[idx] || {};
+        nextRp.push(Object.assign({}, prev, {
+          name: box.querySelector('[data-rp="name"]').value.trim(),
+          behavior: box.querySelector('[data-rp="behavior"]').value,
+          format: box.querySelector('[data-rp="format"]').value,
+          url: box.querySelector('[data-rp="url"]').value.trim()
+        }));
+      });
+      projectData.customRuleProviders = nextRp;
+
+      // Rules lines
+      const lines = $("rulesTextarea").value
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s && !s.startsWith("#"));
+      projectData.rules = Object.assign({}, projectData.rules || {}, {
+        items: lines.map((raw) => ({ raw, source: "custom" }))
+      });
+
+      // Regions & customNodes
+      const nextRegions = [];
+      document.querySelectorAll("#regionsWrap [data-region]").forEach((cb) => {
+        if (cb.checked) nextRegions.push(cb.getAttribute("data-region"));
+      });
+      projectData.regions = nextRegions;
+      projectData.infoGroup = $("infoGroupToggle").checked;
+      // Custom groups
+      const cgEls = document.querySelectorAll("#customGroupsEditor [data-cgidx]");
+      const oldCg = Array.isArray(projectData.customGroups) ? projectData.customGroups : [];
+      const nextCg = [];
+      cgEls.forEach((box, idx) => {
+        const prev = oldCg[idx] || {};
+        const type = box.querySelector('[data-cg="type"]').value || "select";
+        const strategy = box.querySelector('[data-cg="strategy"]').value.trim();
+        const url = box.querySelector('[data-cg="url"]').value.trim() || "https://www.gstatic.com/generate_204";
+        const intervalRaw = box.querySelector('[data-cg="interval"]').value.trim();
+        const toleranceRaw = box.querySelector('[data-cg="tolerance"]').value.trim();
+        const proxies = box.querySelector('[data-cg="proxies"]').value
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const providers = [];
+        box.querySelectorAll("[data-cg-prov]").forEach((cb) => {
+          if (cb.checked) providers.push(cb.getAttribute("data-cg-prov"));
+        });
+        const item = Object.assign({}, prev, {
+          name: box.querySelector('[data-cg="name"]').value.trim(),
+          type,
+          filter: box.querySelector('[data-cg="filter"]').value,
+          excludeFilter: box.querySelector('[data-cg="excludeFilter"]').value.trim(),
+          includeInEntry: box.querySelector('[data-cg="includeInEntry"]').checked,
+          url,
+          interval: intervalRaw === "" ? 300 : Number(intervalRaw),
+          tolerance: toleranceRaw === "" ? 50 : Number(toleranceRaw)
+        });
+        if (proxies.length > 0) item.proxies = proxies;
+        else delete item.proxies;
+        if (providers.length > 0) item.providers = providers;
+        else delete item.providers;
+        if (strategy) item.strategy = strategy;
+        else if (type !== "load-balance") delete item.strategy;
+        nextCg.push(item);
+      });
+      projectData.customGroups = nextCg;
+
+      const customNodesRaw = $("customNodesTextarea").value.trim();
+      projectData.customNodes = customNodesRaw ? JSON.parse(customNodesRaw) : [];
+    }
+
+    window.removeProvider = (idx) => {
+      syncFormToProject();
+      projectData.providers.splice(idx, 1);
+      renderProviders();
+      renderRaw();
+    };
+
+    window.removeCustomRp = (idx) => {
+      syncFormToProject();
+      projectData.customRuleProviders.splice(idx, 1);
+      renderRules();
+      renderRaw();
+    };
+
+    window.removeCustomGroup = (idx) => {
+      syncFormToProject();
+      projectData.customGroups.splice(idx, 1);
+      renderCustomGroups();
+      renderRuleTargetsHint();
+      renderRaw();
+    };
+
+    window.moveCustomGroup = (idx, dir) => {
+      syncFormToProject();
+      const list = projectData.customGroups || [];
+      const target = idx + dir;
+      if (target < 0 || target >= list.length) return;
+      const tmp = list[idx];
+      list[idx] = list[target];
+      list[target] = tmp;
+      renderCustomGroups();
+      renderRuleTargetsHint();
+      renderRaw();
+    };
+
+    window.appendCgProxy = (idx, member) => {
+      const box = document.querySelector('#customGroupsEditor [data-cgidx="' + idx + '"] [data-cg="proxies"]');
+      if (!box) return;
+      const lines = box.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      if (!lines.includes(member)) {
+        lines.push(member);
+        box.value = lines.join("\n");
+      }
+    };
+
+    window.copyText = async (text) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("已复制到剪贴板");
+      } catch {
+        prompt("请手动复制以下订阅链接：", text);
+      }
+    };
+
+    async function saveProject(andRefresh) {
+      try {
+        syncFormToProject();
+      } catch (err) {
+        showToast(`JSON 格式有误：${err.message}`, true);
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await api(`/admin/project${andRefresh ? "?refresh=1" : ""}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project: projectData })
+        });
+        projectData = res.project;
+        if (res.meta) statusData = Object.assign({}, statusData || {}, { meta: res.meta });
+        await loadAll();
+        showToast(andRefresh ? `保存成功，已重新整合 ${res.meta ? res.meta.totalNodes : 0} 个节点` : "配置已保存");
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function triggerRefreshOnly() {
+      setBusy(true);
+      try {
+        const res = await api("/admin/refresh", { method: "POST" });
+        await loadAll();
+        showToast(`订阅刷新完成，共 ${res.meta ? res.meta.totalNodes : 0} 个节点`);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    function setBusy(flag) {
+      ["saveBtn", "saveRefreshBtn", "refreshOnlyBtn", "saveNikkiBtn", "saveNikkiRefreshBtn", "deleteNikkiBtn"].forEach((id) => {
+        if ($(id)) $(id).disabled = flag;
+      });
+    }
+
+    async function saveNikkiProject(andRefresh) {
+      const rawText = $("nikkiRawJsonTextarea").value.trim();
+      if (!rawText) {
+        showToast("请先导入或粘贴 Nikki 专用工程 JSON", true);
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (err) {
+        showToast(`Nikki JSON 格式有误：${err.message}`, true);
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await api(`/admin/nikki-project${andRefresh ? "?refresh=1" : ""}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project: parsed })
+        });
+        nikkiExists = true;
+        nikkiProjectData = res.project;
+        nikkiSummaryData = res.summary;
+        await loadAll();
+        const kindMap = {
+          "nikki-bundled": "Nikki 完整工程单文件",
+          "nikki-workspace-snapshot": "独立 Nikki 快照",
+          "nikki-workspace-ref": "独立 Nikki 配置（已自动合并服务端客户端方案）"
+        };
+        const kindLabel = kindMap[res.importKind] || "Nikki 工程";
+        showToast(
+          andRefresh
+            ? `已保存${kindLabel}并更新订阅（Nikki 共 ${res.meta ? res.meta.nikkiTotalNodes : 0} 个节点）`
+            : `已保存${kindLabel}`
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function deleteNikkiProject() {
+      if (!confirm("确认清除服务端保存的 Nikki 专用工程文件（nikki-project.json）并下线 nikki.yaml？")) {
+        return;
+      }
+      setBusy(true);
+      try {
+        await api("/admin/nikki-project?refresh=1", { method: "DELETE" });
+        nikkiExists = false;
+        nikkiProjectData = null;
+        nikkiSummaryData = null;
+        $("nikkiRawJsonTextarea").value = "";
+        await loadAll();
+        showToast("已清除 Nikki 专用工程并下线 nikki.yaml");
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    // Tab 切换
+    document.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (currentTab !== "nikki") {
+          try { syncFormToProject(); } catch { /* ignore while switching */ }
+        }
+        currentTab = btn.getAttribute("data-tab");
+        document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
+        ["overview", "providers", "rules", "regions", "nikki", "raw"].forEach((name) => {
+          $(`tab-${name}`).classList.toggle("hidden", name !== currentTab);
+        });
+        renderAll();
+      });
+    });
+
+    $("addProviderBtn").addEventListener("click", () => {
+      syncFormToProject();
+      const idx = (projectData.providers || []).length + 1;
+      const num = String(idx).padStart(2, "0");
+      projectData.providers.push({
+        id: `${num}_sub`,
+        name: `订阅 ${num}`,
+        url: "",
+        prefix: `[订阅${num}] `,
+        excludeFilter: ""
+      });
+      renderProviders();
+      renderRaw();
+    });
+
+    $("addCustomGroupBtn").addEventListener("click", () => {
+      syncFormToProject();
+      projectData.customGroups = projectData.customGroups || [];
+      projectData.customGroups.push({
+        name: "自建分组_" + (projectData.customGroups.length + 1),
+        type: "select",
+        filter: "",
+        excludeFilter: "",
+        includeInEntry: false,
+        url: "https://www.gstatic.com/generate_204",
+        interval: 300,
+        tolerance: 50
+      });
+      renderCustomGroups();
+      renderRuleTargetsHint();
+      renderRaw();
+    });
+
+    $("addCustomRpBtn").addEventListener("click", () => {
+      syncFormToProject();
+      projectData.customRuleProviders = projectData.customRuleProviders || [];
+      projectData.customRuleProviders.push({
+        name: `custom_rules_${projectData.customRuleProviders.length + 1}`,
+        behavior: "classical",
+        format: "yaml",
+        url: ""
+      });
+      renderRules();
+      renderRaw();
+    });
+
+    $("addSelfDirectBtn").addEventListener("click", () => {
+      const hosts = new Set();
+      if (window.location.hostname) hosts.add(window.location.hostname);
+      if (statusData && statusData.subOrigin) {
+        try { hosts.add(new URL(statusData.subOrigin).hostname); } catch {}
+      }
+      let cur = $("rulesTextarea").value;
+      const added = [];
+      for (const host of hosts) {
+        const rule = `DOMAIN,${host},DIRECT`;
+        if (!cur.includes(rule)) {
+          cur = rule + "\n" + cur;
+          added.push(host);
+        }
+      }
+      $("rulesTextarea").value = cur;
+      showToast(added.length ? `已插入直连规则：${added.join(", ")}` : "对应域名直连规则已存在");
+    });
+
+    $("importJsonBtn").addEventListener("click", () => $("importFileInput").click());
+    $("importFileInput").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const isStandaloneNikkiWs =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
+          parsed.nikki && typeof parsed.nikki === "object" &&
+          !Array.isArray(parsed.providers) && typeof parsed.version !== "string";
+        if (isStandaloneNikkiWs) {
+          showToast("检测到独立 nikki-workspace.json，请切换到「Nikki 路由器工程」标签页导入", true);
+          e.target.value = "";
+          return;
+        }
+        projectData = parsed;
+        renderAll();
+        showToast(`已导入 ${file.name}，请点击「保存并立即更新订阅」生效`);
+      } catch (err) {
+        showToast(`导入失败：${err.message}`, true);
+      }
+      e.target.value = "";
+    });
+
+    $("importNikkiJsonBtn").addEventListener("click", () => $("importNikkiFileInput").click());
+    $("importNikkiFileInput").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !parsed.nikki || typeof parsed.nikki !== "object") {
+          showToast("该文件不含 nikki 配置段，请在桌面端 v1.3.4 导出「Nikki 完整工程」(mihomo-forge-nikki.json)", true);
+          e.target.value = "";
+          return;
+        }
+        $("nikkiRawJsonTextarea").value = JSON.stringify(parsed, null, 2);
+        showToast(`已载入 ${file.name}，请点击「保存 Nikki 并立即更新订阅」生效`);
+      } catch (err) {
+        showToast(`Nikki 工程导入失败：${err.message}`, true);
+      }
+      e.target.value = "";
+    });
+
+    $("exportNikkiJsonBtn").addEventListener("click", () => {
+      const text = $("nikkiRawJsonTextarea").value.trim() || (nikkiProjectData ? JSON.stringify(nikkiProjectData, null, 2) : "");
+      if (!text) {
+        showToast("当前没有可导出的 Nikki 工程数据", true);
+        return;
+      }
+      const blob = new Blob([text + "\n"], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "mihomo-forge-nikki.json";
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+
+    $("saveNikkiBtn").addEventListener("click", () => saveNikkiProject(false));
+    $("saveNikkiRefreshBtn").addEventListener("click", () => saveNikkiProject(true));
+    $("deleteNikkiBtn").addEventListener("click", deleteNikkiProject);
+
+    $("exportJsonBtn").addEventListener("click", () => {
+      try { syncFormToProject(); } catch { /* ignore */ }
+      const blob = new Blob([JSON.stringify(projectData, null, 2) + "\n"], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "project.json";
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+
+    $("applyRawJsonBtn").addEventListener("click", () => {
+      try {
+        projectData = JSON.parse($("rawJsonTextarea").value);
+        renderAll();
+        showToast("已将原始 JSON 同步到表单");
+      } catch (err) {
+        showToast(`JSON 解析失败：${err.message}`, true);
+      }
+    });
+
+    $("saveBtn").addEventListener("click", () => saveProject(false));
+    $("saveRefreshBtn").addEventListener("click", () => saveProject(true));
+    $("refreshOnlyBtn").addEventListener("click", triggerRefreshOnly);
+    $("themeBtn").addEventListener("click", toggleTheme);
+    $("themeBtnLogin").addEventListener("click", toggleTheme);
+
+    async function doLogin(token, save) {
+      adminToken = token.trim();
+      if (!adminToken) return;
+      $("loginBtn").disabled = true;
+      $("loginErr").textContent = "";
+      try {
+        await loadAll();
+        if (save) localStorage.setItem("mf_admin_token", adminToken);
+        else sessionStorage.setItem("mf_admin_token", adminToken);
+        $("loginView").classList.add("hidden");
+        $("appView").classList.remove("hidden");
+      } catch (err) {
+        adminToken = "";
+        $("loginErr").textContent = `登录失败：${err.message}`;
+      } finally {
+        $("loginBtn").disabled = false;
+      }
+    }
+
+    $("loginBtn").addEventListener("click", () => doLogin($("tokenInput").value, $("rememberToken").checked));
+    $("tokenInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+    $("logoutBtn").addEventListener("click", () => {
+      localStorage.removeItem("mf_admin_token");
+      sessionStorage.removeItem("mf_admin_token");
+      adminToken = "";
+      $("appView").classList.add("hidden");
+      $("loginView").classList.remove("hidden");
+      $("tokenInput").value = "";
+    });
+
+    const saved = localStorage.getItem("mf_admin_token") || sessionStorage.getItem("mf_admin_token");
+    if (saved) doLogin(saved, Boolean(localStorage.getItem("mf_admin_token")));
+  </script>
+</body>
+</html>

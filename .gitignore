@@ -25,3 +25,7 @@ desktop/bin/
 desktop/obj/
 desktop/publish/
 desktop/.vs/
+
+# 服务端运行态密钥与数据目录
+.env
+data/

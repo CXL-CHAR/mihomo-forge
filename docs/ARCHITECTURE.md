@@ -1,4 +1,4 @@
-# Mihomo Forge 技术架构与项目规范（v1.3.4）
+# Mihomo Forge 技术架构与项目规范（v1.3.5）
 
 > 本文档定义 **Mihomo Forge** 的三层系统架构、核心数据模型、WebView2 通信契约与工程质量门禁。
 
@@ -80,7 +80,7 @@ flowchart TB
 
 | 字段 | 说明 |
 |---|---|
-| `version` | 模型版本号，当前 `1.3.4` |
+| `version` | 模型版本号，当前 `1.3.5` |
 | `providers[]` | 代理订阅源：`id`（建议 `01_名称`）、`name`、`url`、`ua`、`interval`、`prefix`、`excludeFilter`、`extraHosts`（多份自定义 `hosts` 订阅合并用域名映射）、`extraProxyDns`（节点专属 DoH/DoT `proxy-server-nameserver-policy` 映射） |
 | `carrierProvider` | 可选主订阅 `id`（启用主订阅覆写模式，自动输出 `forge-override.js`；Nikki 模式下最多归属 1 名成员） |
 | `customNodes[]` | 自建节点（9 协议 `ss`/`vmess`/`vless`/`trojan`/`hysteria2`/`tuic`/`anytls`/`socks5`/`http`），支持 `dialer-proxy` 与 `advanced` 扩展字段 |

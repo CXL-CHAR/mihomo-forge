@@ -12,7 +12,7 @@ import {
   q, yamlScalar, renderPort, renderInterval, utf8Length, dedupe, hasOwn,
   selectedRegionCodes, effectiveRegex, unionExcludeFilter, customGroupsOf,
   groupNameList, providerExcludeFilter, ruleProviderUrl, ruleProviderPath, parseRuleLine,
-  splitLines, indentOf, stripInlineComment, unquoteYaml, extractDnsServerHost
+  splitLines, indentOf, stripInlineComment, unquoteYaml, extractDnsServerHost, compileFilter
 } from "./02-helpers.mjs";
 import { normalizeProject, enabledBuiltinRuleProviders } from "./04-normalize.mjs";
 
@@ -587,7 +587,74 @@ function renderProxyDnsPolicyLines(policyMap) {
   return lines.length > 1 ? lines : [];
 }
 
-function renderMihomoBaseLines(fc, extraHosts, extraProxyDns) {
+const VALID_LOG_LEVELS = ["silent", "error", "warning", "info", "debug"];
+
+export function normalizeLogLevel(value, fallback = "warning") {
+  const s = String(value == null ? "" : value).trim().toLowerCase();
+  return VALID_LOG_LEVELS.includes(s) ? s : fallback;
+}
+
+function isIpHostTarget(val) {
+  const s = String(val == null ? "" : val).trim();
+  if (!s) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(s)) return true;
+  if (s.includes(":")) return true;
+  return false;
+}
+
+export function buildDomainAliasMap(hostsMap) {
+  const map = new Map();
+  if (!hostsMap || typeof hostsMap !== "object") return map;
+  for (const key of Object.keys(hostsMap)) {
+    const k = String(key || "").trim().toLowerCase();
+    if (!k) continue;
+    const rawVal = hostsMap[key];
+    const first = Array.isArray(rawVal) ? rawVal.find((x) => typeof x === "string" && x.trim()) : rawVal;
+    const v = typeof first === "string" ? first.trim().replace(/^domain:/i, "") : "";
+    if (!v || isIpHostTarget(v)) continue;
+    map.set(k, v);
+  }
+  return map;
+}
+
+function resolveDomainAliasFromHosts(server, aliasMap) {
+  let cur = String(server == null ? "" : server).trim();
+  if (!cur || !aliasMap || aliasMap.size === 0) return cur;
+  const visited = new Set([cur.toLowerCase()]);
+  for (let hop = 0; hop < 5; hop++) {
+    const next = aliasMap.get(cur.toLowerCase());
+    if (!next) break;
+    const nextLower = next.toLowerCase();
+    if (visited.has(nextLower)) break;
+    visited.add(nextLower);
+    cur = next;
+  }
+  return cur;
+}
+
+export function expandProxyServerFromHosts(proxyObj, aliasMap) {
+  if (!proxyObj || typeof proxyObj !== "object" || !aliasMap || aliasMap.size === 0) return proxyObj;
+  const origServer = String(proxyObj.server == null ? "" : proxyObj.server).trim();
+  if (!origServer) return proxyObj;
+  const resolved = resolveDomainAliasFromHosts(origServer, aliasMap);
+  if (!resolved || resolved === origServer) return proxyObj;
+  const next = Object.assign({}, proxyObj, { server: resolved });
+  const t = String(proxyObj.type == null ? "" : proxyObj.type).trim().toLowerCase();
+  const hasExplicitSni = Boolean(
+    (proxyObj.sni != null && String(proxyObj.sni).trim() !== "") ||
+    (proxyObj.servername != null && String(proxyObj.servername).trim() !== "")
+  );
+  if (!hasExplicitSni) {
+    if ((t === "vmess" || t === "vless") && proxyObj.tls === true) {
+      next.servername = origServer;
+    } else if (t === "trojan" || t === "hysteria2" || t === "hy2" || t === "tuic" || t === "anytls") {
+      next.sni = origServer;
+    }
+  }
+  return next;
+}
+
+function renderMihomoBaseLines(fc, extraHosts, extraProxyDns, logLevel = "warning") {
   const port = Number.isInteger(fc.mixedPort) && fc.mixedPort >= 1 && fc.mixedPort <= 65535
     ? fc.mixedPort
     : DEFAULT_FULL_CONFIG_PORT;
@@ -597,13 +664,22 @@ function renderMihomoBaseLines(fc, extraHosts, extraProxyDns) {
   const dnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
   const dnsForeign = Array.isArray(fc.dnsForeign) && fc.dnsForeign.length ? fc.dnsForeign : DEFAULT_DNS_FOREIGN;
   const hostLines = renderHostsSectionLines(extraHosts);
-  const policyLines = renderProxyDnsPolicyLines(extraProxyDns);
+  const effectiveProxyDns = Object.assign({}, extraProxyDns || {});
+  const domainAliases = buildDomainAliasMap(extraHosts);
+  for (const hostKey of Object.keys(extraHosts || {})) {
+    const k = String(hostKey || "").trim();
+    if (k && domainAliases.has(k.toLowerCase()) && !hasOwn(effectiveProxyDns, k)) {
+      effectiveProxyDns[k] = ["127.0.0.1:1053"];
+    }
+  }
+  const policyLines = renderProxyDnsPolicyLines(effectiveProxyDns);
+  const effectiveLogLevel = normalizeLogLevel(logLevel, "warning");
 
   const lines = [
     "mixed-port: " + port,
     "allow-lan: " + (allowLan ? "true" : "false"),
     "mode: rule",
-    "log-level: warning",
+    "log-level: " + effectiveLogLevel,
     "ipv6: " + (ipv6 ? "true" : "false"),
     "unified-delay: true",
     "tcp-concurrent: true",
@@ -625,7 +701,7 @@ function renderMihomoBaseLines(fc, extraHosts, extraProxyDns) {
     "  fake-ip-range: 198.18.0.1/16",
     "  respect-rules: true"
   ];
-  if (policyLines.length > 0 && hasDomainDnsServer(extraProxyDns)) {
+  if (policyLines.length > 0 && hasDomainDnsServer(effectiveProxyDns)) {
     lines.push("  default-nameserver:");
     for (const addr of DEFAULT_BOOTSTRAP_DNS) lines.push("    - " + renderDnsEntry(addr, false));
   }
@@ -676,9 +752,12 @@ function renderMihomoBaseLines(fc, extraHosts, extraProxyDns) {
   return lines;
 }
 
-function renderBaseSection(base, tun, fullConfig, extraHosts, extraProxyDns) {
+function renderBaseSection(base, tun, fullConfig, extraHosts, extraProxyDns, logLevel = "warning") {
   const fc = fullConfig && typeof fullConfig === "object" ? fullConfig : {};
-  const lines = base === "mihomo" ? renderMihomoBaseLines(fc, extraHosts, extraProxyDns) : VERGE_BASE_LINES.slice();
+  const effectiveLogLevel = normalizeLogLevel(logLevel, "warning");
+  const lines = base === "mihomo"
+    ? renderMihomoBaseLines(fc, extraHosts, extraProxyDns, effectiveLogLevel)
+    : VERGE_BASE_LINES.map((l) => (l.startsWith("log-level:") ? "log-level: " + effectiveLogLevel : l));
   if (base === "mihomo" && tun) lines.push.apply(lines, TUN_LINES);
   return lines.join("\n");
 }
@@ -769,7 +848,7 @@ function jsonLiteral(value) {
   return JSON.stringify(value, null, 2).replace(/<\//g, "<\\/");
 }
 
-function buildCustomNodeObject(node) {
+export function buildCustomNodeObject(node) {
   const out = {
     name: node.name == null ? "" : String(node.name),
     type: node.type == null ? "" : String(node.type),
@@ -1548,6 +1627,421 @@ export function buildOverrideScript(project, options) {
   ];
 
   return lines.join("\n") + "\n";
+}
+
+// ============================================================
+// §4.8 服务端扁平化完整配置渲染（顶层 proxies + 服务端预分类）
+// ============================================================
+
+function renderYamlKey(key) {
+  const s = String(key == null ? "" : key);
+  return /^[a-zA-Z0-9_-]+$/.test(s) ? s : q(s);
+}
+
+function renderYamlSequenceItemLines(item, indent) {
+  if (item === null || item === undefined) {
+    return [indent + "- null"];
+  }
+  if (Array.isArray(item)) {
+    if (item.length === 0) return [indent + "- []"];
+    const lines = [indent + "-"];
+    for (const sub of item) {
+      lines.push.apply(lines, renderYamlSequenceItemLines(sub, indent + "  "));
+    }
+    return lines;
+  }
+  if (typeof item === "object") {
+    const keys = Object.keys(item).filter((k) => item[k] !== undefined);
+    if (keys.length === 0) return [indent + "- {}"];
+    const lines = [];
+    keys.forEach((k, idx) => {
+      const subLines = renderYamlAnyFieldLines(k, item[k], indent + "  ");
+      if (idx === 0 && subLines.length > 0) {
+        lines.push(indent + "- " + subLines[0].slice(indent.length + 2));
+        for (let i = 1; i < subLines.length; i += 1) lines.push(subLines[i]);
+      } else {
+        lines.push.apply(lines, subLines);
+      }
+    });
+    return lines;
+  }
+  return [indent + "- " + yamlScalar(item)];
+}
+
+function renderYamlAnyFieldLines(key, value, indent) {
+  if (value === undefined) return [];
+  const k = renderYamlKey(key);
+  if (value === null) return [indent + k + ": null"];
+  if (Array.isArray(value)) {
+    if (value.length === 0) return [indent + k + ": []"];
+    const lines = [indent + k + ":"];
+    for (const item of value) {
+      lines.push.apply(lines, renderYamlSequenceItemLines(item, indent + "  "));
+    }
+    return lines;
+  }
+  if (typeof value === "object") {
+    const keys = Object.keys(value).filter((child) => value[child] !== undefined);
+    if (keys.length === 0) return [indent + k + ": {}"];
+    const lines = [indent + k + ":"];
+    for (const child of keys) {
+      lines.push.apply(lines, renderYamlAnyFieldLines(child, value[child], indent + "  "));
+    }
+    return lines;
+  }
+  return [indent + k + ": " + yamlScalar(value)];
+}
+
+export function renderFlattenedProxyBlock(proxyObj) {
+  const obj = proxyObj && typeof proxyObj === "object" ? proxyObj : {};
+  const lines = [
+    "  - name: " + yamlScalar(obj.name == null ? "" : String(obj.name)),
+    "    type: " + yamlScalar(obj.type == null ? "" : String(obj.type)),
+    "    server: " + yamlScalar(obj.server == null ? "" : String(obj.server)),
+    "    port: " + renderPort(obj.port)
+  ];
+  for (const key of Object.keys(obj)) {
+    if (key === "name" || key === "type" || key === "server" || key === "port") continue;
+    lines.push.apply(lines, renderYamlAnyFieldLines(key, obj[key], "    "));
+  }
+  return lines.join("\n");
+}
+
+function safeCompileRegex(pattern) {
+  if (!pattern || !String(pattern).trim()) return null;
+  try {
+    return compileFilter(String(pattern));
+  } catch {
+    return null;
+  }
+}
+
+export function mergeHostsMaps(primaryMap, secondaryMap) {
+  const out = {};
+  for (const src of [primaryMap, secondaryMap]) {
+    if (!src || typeof src !== "object" || Array.isArray(src)) continue;
+    for (const key of Object.keys(src)) {
+      const k = String(key || "").trim();
+      if (!k || hasOwn(out, k)) continue;
+      const val = src[key];
+      if (Array.isArray(val)) {
+        const arr = val.map((v) => String(v == null ? "" : v).trim()).filter(Boolean);
+        if (arr.length > 0) out[k] = arr;
+      } else {
+        const s = String(val == null ? "" : val).trim();
+        if (s) out[k] = s;
+      }
+    }
+  }
+  return out;
+}
+
+export function mergeProxyDnsMaps(primaryMap, secondaryMap) {
+  const out = {};
+  for (const src of [primaryMap, secondaryMap]) {
+    if (!src || typeof src !== "object" || Array.isArray(src)) continue;
+    for (const key of Object.keys(src)) {
+      const k = String(key || "").trim();
+      if (!k || hasOwn(out, k)) continue;
+      const val = src[key];
+      const servers = (Array.isArray(val) ? val : (typeof val === "string" ? [val] : []))
+        .map((s) => String(s == null ? "" : s).trim())
+        .filter(Boolean);
+      if (servers.length > 0) out[k] = servers;
+    }
+  }
+  return out;
+}
+
+export function collectDirectHostsFromPolicy(policyMap, extraDirectDomains) {
+  const hosts = [];
+  if (policyMap && typeof policyMap === "object") {
+    for (const key of Object.keys(policyMap)) {
+      const val = policyMap[key];
+      const servers = Array.isArray(val) ? val : (typeof val === "string" ? [val] : []);
+      for (const srv of servers) {
+        const h = extractDnsServerHost(srv);
+        if (h) hosts.push(h);
+      }
+    }
+  }
+  if (Array.isArray(extraDirectDomains)) {
+    for (const d of extraDirectDomains) {
+      const s = String(d == null ? "" : d).trim().toLowerCase();
+      if (s) hosts.push(s);
+    }
+  }
+  return dedupe(hosts);
+}
+
+function renderFlattenedGroupBlocks(project, entries) {
+  const codes = selectedRegionCodes(project);
+  const groups = customGroupsOf(project);
+  const blocks = [];
+  const infoRe = safeCompileRegex(INFO_FILTER);
+
+  // 1) 入口组
+  const entry = ["  - name: " + q(ENTRY_GROUP_LABEL), "    type: select", "    proxies:"];
+  for (const code of codes) entry.push("      - " + q(REGIONS[code].label));
+  if (codes.length > 0) entry.push("      - " + q(OTHER_GROUP_LABEL));
+  for (const item of groups) {
+    if (item.group.includeInEntry === true) entry.push("      - " + q(item.name));
+  }
+  entry.push("      - " + q("DIRECT"));
+  blocks.push(entry.join("\n"));
+
+  // 2) 地区组（服务端预分类，空组自动兜底 DIRECT）
+  for (const code of codes) {
+    const inc = safeCompileRegex(effectiveRegex(project, code));
+    const exc = project.infoGroup !== false ? infoRe : null;
+    const matched = [];
+    for (const item of entries) {
+      if (inc && inc.test(item.name) && !(exc && exc.test(item.name))) {
+        matched.push(item.name);
+      }
+    }
+    const members = matched.length > 0 ? matched : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(REGIONS[code].label),
+      "    type: select",
+      "    url: " + TEST_URL,
+      "    interval: 300",
+      "    lazy: true",
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    blocks.push(lines.join("\n"));
+  }
+
+  // 3) 其他地区组
+  if (codes.length > 0) {
+    const otherExc = safeCompileRegex(unionExcludeFilter(project));
+    const matched = [];
+    for (const item of entries) {
+      if (!(otherExc && otherExc.test(item.name))) matched.push(item.name);
+    }
+    const members = matched.length > 0 ? matched : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(OTHER_GROUP_LABEL),
+      "    type: select",
+      "    url: " + TEST_URL,
+      "    interval: 300",
+      "    lazy: true",
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    blocks.push(lines.join("\n"));
+  }
+
+  // 4) 自定义分组
+  const allowedRefs = new Set([ENTRY_GROUP_LABEL]);
+  for (const code of codes) allowedRefs.add(REGIONS[code].label);
+  if (codes.length > 0) allowedRefs.add(OTHER_GROUP_LABEL);
+  for (const item of groups) allowedRefs.add(item.name);
+  const allowedProviderIds = new Set(project.providers.map((prov) => prov.id).filter(Boolean));
+  if (project.customNodes.length > 0) allowedProviderIds.add("p_custom");
+  for (const item of entries) {
+    if (item.providerId) allowedProviderIds.add(item.providerId);
+  }
+
+  for (const item of groups) {
+    const g = item.group;
+    const name = item.name;
+    const type = CUSTOM_GROUP_TYPES.indexOf(g.type) >= 0 ? g.type : "select";
+    const isUrlTest = type === "url-test";
+    const isFallback = type === "fallback";
+    const isLoadBalance = type === "load-balance";
+    const isAuto = isUrlTest || isFallback || isLoadBalance;
+    const url = String(g.url == null ? "" : g.url).trim() || TEST_URL;
+    const intervalRaw = Number(g.interval);
+    const interval = Number.isFinite(intervalRaw) && intervalRaw > 0 ? Math.trunc(intervalRaw) : CUSTOM_GROUP_INTERVAL;
+    const toleranceRaw = Number(g.tolerance);
+    const tolerance = Number.isFinite(toleranceRaw) && toleranceRaw >= 0 ? Math.trunc(toleranceRaw) : CUSTOM_GROUP_TOLERANCE;
+    const strategy = CUSTOM_GROUP_LB_STRATEGIES.indexOf(g.strategy) >= 0 ? g.strategy : CUSTOM_GROUP_LB_STRATEGY_DEFAULT;
+
+    const refProxies = validCustomGroupProxies(g, name, allowedRefs);
+    const provScope = validCustomGroupProviders(g, allowedProviderIds);
+    const filter = String(g.filter == null ? "" : g.filter);
+    const exclude = String(g.excludeFilter == null ? "" : g.excludeFilter).trim();
+    const hasFilter = filter.trim() !== "";
+    const usesDynamic = hasFilter || provScope.length > 0;
+
+    const matchedNodes = [];
+    if (usesDynamic || refProxies.length === 0) {
+      const inc = hasFilter ? safeCompileRegex(filter) : null;
+      const exc = safeCompileRegex(exclude);
+      const scopeSet = provScope.length > 0 ? new Set(provScope) : null;
+      for (const nodeItem of entries) {
+        if (scopeSet && !scopeSet.has(nodeItem.providerId)) continue;
+        if (hasFilter && !(inc && inc.test(nodeItem.name))) continue;
+        if (exc && exc.test(nodeItem.name)) continue;
+        matchedNodes.push(nodeItem.name);
+      }
+    }
+
+    const combined = dedupe(refProxies.concat(matchedNodes));
+    const members = combined.length > 0 ? combined : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(name),
+      "    type: " + type,
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    if (isAuto || usesDynamic) {
+      lines.push("    url: " + q(url));
+      lines.push("    interval: " + (isAuto ? interval : CUSTOM_GROUP_INTERVAL));
+      if (isUrlTest) lines.push("    tolerance: " + tolerance);
+      if (isLoadBalance) lines.push("    strategy: " + strategy);
+      lines.push("    lazy: true");
+    }
+    blocks.push(lines.join("\n"));
+  }
+
+  // 5) 机场信息组
+  if (project.infoGroup !== false) {
+    const matched = [];
+    for (const item of entries) {
+      if (infoRe && infoRe.test(item.name)) matched.push(item.name);
+    }
+    const members = matched.length > 0 ? matched : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(INFO_GROUP_LABEL),
+      "    type: select",
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    blocks.push(lines.join("\n"));
+  }
+
+  return blocks;
+}
+
+function verifyFlattenedConfig(text) {
+  if (/(^|\n)proxy-providers:(\n|$)/.test(text)) {
+    throw new Error("扁平化配置自检失败：不应包含 proxy-providers 段");
+  }
+  if (!/(^|\n)proxies:(\n| \[\](\n|$))/.test(text)) {
+    throw new Error("扁平化配置自检失败：缺少 proxies 段");
+  }
+  if (!text.endsWith("\n")) {
+    throw new Error("扁平化配置自检失败：缺少结尾换行");
+  }
+  const trimmedLines = text.replace(/\s+$/, "").split("\n");
+  const lastLine = trimmedLines[trimmedLines.length - 1] || "";
+  if (!/^  - "MATCH,[^"]+"$/.test(lastLine)) {
+    throw new Error("扁平化配置自检失败：最后一条规则不是合法 MATCH 规则（实际：" + lastLine + "）");
+  }
+  return text;
+}
+
+export function buildFlattenedFullConfig(project, bundle = {}, options = {}) {
+  const p = normalizeProject(project);
+  const b = bundle && typeof bundle === "object" ? bundle : {};
+  const opts = options && typeof options === "object" ? options : {};
+  const now = resolveNow(opts.now);
+
+  const base = (opts.base === "verge" || opts.base === "mihomo") ? opts.base : p.fullConfig.base;
+  const tun = base === "mihomo"
+    ? (typeof opts.tun === "boolean" ? opts.tun : p.fullConfig.tun)
+    : false;
+  const logLevel = normalizeLogLevel(opts.logLevel, "warning");
+
+  // 1) 汇总所有扁平化节点（上游抓取节点 + 自建节点），确保全局名称唯一
+  const entries = [];
+  const usedNames = new Set();
+  const pushUniqueProxy = (rawProxy, providerId) => {
+    if (!rawProxy || typeof rawProxy !== "object") return;
+    const baseName = String(rawProxy.name == null ? "" : rawProxy.name).trim();
+    const type = String(rawProxy.type == null ? "" : rawProxy.type).trim();
+    const server = String(rawProxy.server == null ? "" : rawProxy.server).trim();
+    if (!baseName || !type || !server) return;
+    let finalName = baseName;
+    let seq = 2;
+    while (usedNames.has(finalName)) {
+      finalName = baseName + " #" + seq;
+      seq += 1;
+    }
+    usedNames.add(finalName);
+    const cloned = Object.assign({}, rawProxy, { name: finalName });
+    entries.push({ name: finalName, providerId: String(providerId || ""), proxy: cloned });
+  };
+
+  if (Array.isArray(b.nodes)) {
+    for (const item of b.nodes) {
+      if (!item || typeof item !== "object") continue;
+      const proxyObj = item.proxy && typeof item.proxy === "object" ? item.proxy : item;
+      pushUniqueProxy(proxyObj, item.providerId || "");
+    }
+  }
+  for (const node of p.customNodes) {
+    pushUniqueProxy(buildCustomNodeObject(node), "p_custom");
+  }
+
+  // 2) 自动合并手动配置与上游抓取到的 hosts / extraProxyDns
+  const allExtraHosts = mergeHostsMaps(collectExtraHostsMap(p, ""), b.extraHosts);
+  const allExtraProxyDns = mergeProxyDnsMaps(collectExtraProxyDnsMap(p, ""), b.extraProxyDns);
+  const baseHosts = base === "mihomo" ? allExtraHosts : null;
+  const baseProxyDns = base === "mihomo" ? allExtraProxyDns : null;
+
+  const header = [
+    "# " + "=".repeat(60),
+    "# Mihomo Forge v" + VERSION + " — 服务端全量整合配置（扁平化单文件）",
+    "# 生成时间: " + now.toISOString(),
+    "# 整合节点数: " + entries.length + "（不含 proxy-providers，所有节点与分组已由服务端预计算）",
+    "# 注意: 本文件含真实代理节点凭据，请勿公开分享",
+    "# " + "=".repeat(60)
+  ].join("\n");
+
+  const parts = [header, renderBaseSection(base, tun, p.fullConfig, baseHosts, baseProxyDns, logLevel)];
+
+  // 3) 顶层 proxies（自动安全展开 hosts 中的域名别名，确保任意 Mihomo 客户端都能直连真实入口）
+  const flattenedAliasMap = buildDomainAliasMap(allExtraHosts);
+  if (entries.length === 0) {
+    parts.push("proxies: []");
+  } else {
+    parts.push("proxies:\n" + entries.map((e) => renderFlattenedProxyBlock(expandProxyServerFromHosts(e.proxy, flattenedAliasMap))).join("\n\n"));
+  }
+
+  // 4) 预分类 proxy-groups
+  parts.push("proxy-groups:\n" + renderFlattenedGroupBlocks(p, entries).join("\n\n"));
+
+  // 5) rule-providers
+  const rpChunks = [];
+  const fixedRuleProviderText = renderFixedRuleProviderBlocks(p);
+  if (fixedRuleProviderText) rpChunks.push(fixedRuleProviderText);
+  const customRuleProviderText = renderCustomRuleProviderBlocks(p);
+  if (customRuleProviderText) rpChunks.push(customRuleProviderText);
+  if (typeof p.rules.ruleProviders === "string") {
+    const fragment = p.rules.ruleProviders.replace(/\s+$/, "");
+    if (fragment) rpChunks.push(fragment);
+  }
+  if (rpChunks.length > 0) {
+    parts.push("rule-providers:\n" + rpChunks.join("\n"));
+  }
+
+  // 6) rules（包含自动收割的 DoH 防回环直连规则）
+  let ruleLines = collectRuleLines(p);
+  const extraDirectHosts = collectDirectHostsFromPolicy(allExtraProxyDns, b.proxyDnsDirectDomains);
+  if (extraDirectHosts.length > 0) {
+    const coveredDomains = new Set();
+    for (const line of ruleLines) {
+      const parsed = parseRuleLine(line);
+      if (parsed && !parsed.error && parsed.type === "DOMAIN") {
+        coveredDomains.add(String(parsed.content || "").trim().toLowerCase());
+      }
+    }
+    const prepend = [];
+    for (const host of extraDirectHosts) {
+      if (!coveredDomains.has(host)) {
+        prepend.push("DOMAIN," + host + ",DIRECT");
+        coveredDomains.add(host);
+      }
+    }
+    if (prepend.length > 0) ruleLines = prepend.concat(ruleLines);
+  }
+  parts.push("rules:\n" + ruleLines.map((line) => "  - " + q(line)).join("\n"));
+
+  return verifyFlattenedConfig(parts.join("\n\n") + "\n");
 }
 
 // ============================================================

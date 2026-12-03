@@ -19,7 +19,17 @@ import {
   unquoteYaml, findTopLevelBlock, isIpLiteral, isLoopbackDnsServer, extractDnsServerHost
 } from "./02-helpers.mjs";
 import { normalizeProject, normalizeNikkiConfig, enabledBuiltinRuleProviders } from "./04-normalize.mjs";
-import { collectRuleLines } from "./06-render.mjs";
+import {
+  collectRuleLines,
+  normalizeLogLevel,
+  buildDomainAliasMap,
+  expandProxyServerFromHosts,
+  renderFlattenedProxyBlock,
+  mergeHostsMaps,
+  mergeProxyDnsMaps,
+  collectDirectHostsFromPolicy,
+  buildCustomNodeObject
+} from "./06-render.mjs";
 import { parseClashYamlNodes } from "./07-nodes.mjs";
 
 const DEFAULT_NIKKI_FAKE_IP_FILTER = [
@@ -1667,7 +1677,7 @@ export function buildNikkiConfig(project, options = {}) {
     "tproxy-port: 7892",
     "allow-lan: true",
     "mode: rule",
-    "log-level: warning",
+    "log-level: " + normalizeLogLevel(opts.logLevel, "warning"),
     "ipv6: " + ipv6Flag,
     'external-controller: "[::]:9090"',
     "external-ui: ui",
@@ -1792,6 +1802,629 @@ export function buildNikkiConfig(project, options = {}) {
   parts.push(rulesPart, subRulesPart);
 
   const output = parts.join("\n\n") + "\n";
+  verifyNikkiConfig(output, Object.assign({}, p, { nikki: Object.assign({}, nikki, { profileMode: "standalone" }) }));
+  return output;
+}
+
+// ============================================================
+// §8.5 服务端扁平化 Nikki 配置渲染（顶层 proxies + 严格多人隔离分组）
+// ============================================================
+
+function safeCompileNikkiRegex(pattern) {
+  if (!pattern || !String(pattern).trim()) return null;
+  try {
+    return compileFilter(String(pattern));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 收集 Nikki 工程中所有需要由服务端抓取的上游订阅源（根工程 + 启用成员的 importedProject），
+ * 并分配与 compileMultiProfilePlan 完全一致的隔离命名空间 ID。
+ */
+export function collectNikkiFetchSources(project) {
+  const p = normalizeProject(project);
+  const nikki = resolveEffectiveNikki(p);
+
+  const memberPlans = [];
+  for (const member of nikki.members) {
+    if (!member || member.enabled !== true) continue;
+    const hasImported = Boolean(member.importedProject && typeof member.importedProject === "object" && !Array.isArray(member.importedProject));
+    const sourceProj = hasImported ? normalizeProject(member.importedProject) : p;
+    memberPlans.push({ member, hasImported, sourceProj });
+  }
+
+  const emittedProviderIds = new Set();
+  function allocateProviderId(preferredId, memberId) {
+    if (!emittedProviderIds.has(preferredId)) return preferredId;
+    const base = "u_" + memberId + "__" + preferredId;
+    if (!emittedProviderIds.has(base)) return base;
+    let seq = 2;
+    while (emittedProviderIds.has(base + "_" + seq)) seq += 1;
+    return base + "_" + seq;
+  }
+
+  const anyImportedEnabled = memberPlans.some((mp) => mp.hasImported);
+  const anyNonImportedEnabled = memberPlans.some((mp) => !mp.hasImported);
+  const emitRootProviders = !anyImportedEnabled || anyNonImportedEnabled;
+
+  const sources = [];
+  if (emitRootProviders) {
+    for (const prov of p.providers) {
+      if (!prov || !prov.id) continue;
+      emittedProviderIds.add(prov.id);
+      sources.push({
+        namespaceId: prov.id,
+        origProviderId: prov.id,
+        memberId: "",
+        memberName: "",
+        isRoot: true,
+        sourceProject: p,
+        provider: prov
+      });
+    }
+    if (p.customNodes.length > 0) emittedProviderIds.add("p_custom");
+  }
+
+  for (const plan of memberPlans) {
+    if (!plan.hasImported) continue;
+    for (const prov of plan.sourceProj.providers) {
+      if (!prov || !prov.id) continue;
+      const nsId = allocateProviderId("u_" + plan.member.id + "__" + prov.id, plan.member.id);
+      emittedProviderIds.add(nsId);
+      sources.push({
+        namespaceId: nsId,
+        origProviderId: prov.id,
+        memberId: plan.member.id,
+        memberName: memberDisplayName(plan.member),
+        isRoot: false,
+        sourceProject: plan.sourceProj,
+        provider: prov
+      });
+    }
+    if (plan.sourceProj.customNodes.length > 0) {
+      const nsCustom = allocateProviderId("u_" + plan.member.id + "__custom", plan.member.id);
+      emittedProviderIds.add(nsCustom);
+    }
+  }
+
+  return sources;
+}
+
+function renderFlattenedScopedCustomGroup(group, origName, finalName, allowedOrigRefs, groupNameMap, origToNs, memberEntries) {
+  const type = CUSTOM_GROUP_TYPES.indexOf(group.type) >= 0 ? group.type : "select";
+  const isUrlTest = type === "url-test";
+  const isFallback = type === "fallback";
+  const isLoadBalance = type === "load-balance";
+  const isAuto = isUrlTest || isFallback || isLoadBalance;
+  const url = String(group.url == null ? "" : group.url).trim() || TEST_URL;
+  const intervalRaw = Number(group.interval);
+  const interval = Number.isFinite(intervalRaw) && intervalRaw > 0 ? Math.trunc(intervalRaw) : CUSTOM_GROUP_INTERVAL;
+  const toleranceRaw = Number(group.tolerance);
+  const tolerance = Number.isFinite(toleranceRaw) && toleranceRaw >= 0 ? Math.trunc(toleranceRaw) : CUSTOM_GROUP_TOLERANCE;
+  const strategy = CUSTOM_GROUP_LB_STRATEGIES.indexOf(group.strategy) >= 0 ? group.strategy : CUSTOM_GROUP_LB_STRATEGY_DEFAULT;
+
+  const origProxies = validCustomGroupProxies(group, origName, allowedOrigRefs);
+  const mappedProxies = origProxies.map((px) => (
+    CUSTOM_GROUP_BUILTIN_PROXIES.indexOf(px) >= 0 ? px : (groupNameMap.get(px) || px)
+  ));
+
+  const requestedProviders = Array.isArray(group.providers)
+    ? dedupe(group.providers.map((v) => String(v == null ? "" : v).trim()).filter(Boolean))
+    : [];
+  const hasExplicitProviders = requestedProviders.length > 0;
+  let scopeNsSet = null;
+  if (hasExplicitProviders) {
+    scopeNsSet = new Set();
+    for (const origPid of requestedProviders) {
+      if (origToNs.has(origPid)) scopeNsSet.add(origToNs.get(origPid));
+    }
+  }
+
+  const filter = String(group.filter == null ? "" : group.filter);
+  const exclude = String(group.excludeFilter == null ? "" : group.excludeFilter).trim();
+  const hasFilter = filter.trim() !== "";
+  const usesDynamic = hasFilter || hasExplicitProviders;
+
+  const matchedNodes = [];
+  if (usesDynamic || mappedProxies.length === 0) {
+    const inc = hasFilter ? safeCompileNikkiRegex(filter) : null;
+    const exc = safeCompileNikkiRegex(exclude);
+    for (const item of memberEntries) {
+      if (scopeNsSet && !scopeNsSet.has(item.providerId)) continue;
+      if (hasFilter && !(inc && inc.test(item.name))) continue;
+      if (exc && exc.test(item.name)) continue;
+      matchedNodes.push(item.name);
+    }
+  }
+
+  const combined = dedupe(mappedProxies.concat(matchedNodes));
+  const members = combined.length > 0 ? combined : ["DIRECT"];
+  const lines = [
+    "  - name: " + q(finalName),
+    "    type: " + type,
+    "    proxies:"
+  ];
+  for (const m of members) lines.push("      - " + q(m));
+  if (isAuto || usesDynamic) {
+    lines.push("    url: " + q(url));
+    lines.push("    interval: " + (isAuto ? interval : CUSTOM_GROUP_INTERVAL));
+    if (isUrlTest) lines.push("    tolerance: " + tolerance);
+    if (isLoadBalance) lines.push("    strategy: " + strategy);
+    lines.push("    lazy: true");
+  }
+  return lines.join("\n");
+}
+
+function renderFlattenedFullProfileGroups(srcProj, plan, memberEntries, usedGroupNames) {
+  const codes = selectedRegionCodes(srcProj);
+  const groups = customGroupsOf(srcProj);
+  const blocks = [];
+  const prefix = chooseGroupPrefix(plan.member, usedGroupNames);
+  const infoRe = safeCompileNikkiRegex(INFO_FILTER);
+
+  const origGroupNames = [ENTRY_GROUP_LABEL];
+  for (const code of codes) origGroupNames.push(REGIONS[code].label);
+  if (codes.length > 0) origGroupNames.push(OTHER_GROUP_LABEL);
+  for (const item of groups) origGroupNames.push(item.name);
+  if (srcProj.infoGroup !== false) origGroupNames.push(INFO_GROUP_LABEL);
+
+  const groupNameMap = new Map();
+  for (const orig of origGroupNames) {
+    let mapped = orig.startsWith(prefix) ? orig : (prefix + orig);
+    if (usedGroupNames.has(mapped)) {
+      let seq = 2;
+      while (usedGroupNames.has(mapped + " #" + seq)) seq += 1;
+      mapped = mapped + " #" + seq;
+    }
+    groupNameMap.set(orig, mapped);
+    usedGroupNames.add(mapped);
+  }
+  plan.groupNameMap = groupNameMap;
+
+  // 1) 入口组
+  const entryName = groupNameMap.get(ENTRY_GROUP_LABEL);
+  const entry = ["  - name: " + q(entryName), "    type: select", "    proxies:"];
+  for (const code of codes) entry.push("      - " + q(groupNameMap.get(REGIONS[code].label)));
+  if (codes.length > 0) entry.push("      - " + q(groupNameMap.get(OTHER_GROUP_LABEL)));
+  for (const item of groups) {
+    if (item.group.includeInEntry === true) entry.push("      - " + q(groupNameMap.get(item.name)));
+  }
+  if (plan.member.includeDirectToggle !== false || (codes.length === 0 && !groups.some((g) => g.group.includeInEntry === true))) {
+    entry.push("      - " + q("DIRECT"));
+  }
+  blocks.push(entry.join("\n"));
+
+  // 2) 地区组（严格限定在本成员允许的节点池内预分类）
+  for (const code of codes) {
+    const inc = safeCompileNikkiRegex(effectiveRegex(srcProj, code));
+    const exc = srcProj.infoGroup !== false ? infoRe : null;
+    const matched = [];
+    for (const item of memberEntries) {
+      if (inc && inc.test(item.name) && !(exc && exc.test(item.name))) {
+        matched.push(item.name);
+      }
+    }
+    const members = matched.length > 0 ? matched : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(groupNameMap.get(REGIONS[code].label)),
+      "    type: select",
+      "    url: " + TEST_URL,
+      "    interval: 300",
+      "    lazy: true",
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    blocks.push(lines.join("\n"));
+  }
+
+  // 3) 其他地区组
+  if (codes.length > 0) {
+    const otherExc = safeCompileNikkiRegex(unionExcludeFilter(srcProj));
+    const matched = [];
+    for (const item of memberEntries) {
+      if (!(otherExc && otherExc.test(item.name))) matched.push(item.name);
+    }
+    const members = matched.length > 0 ? matched : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(groupNameMap.get(OTHER_GROUP_LABEL)),
+      "    type: select",
+      "    url: " + TEST_URL,
+      "    interval: 300",
+      "    lazy: true",
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    blocks.push(lines.join("\n"));
+  }
+
+  // 4) 自定义分组
+  const allowedOrigRefs = new Set([ENTRY_GROUP_LABEL]);
+  for (const code of codes) allowedOrigRefs.add(REGIONS[code].label);
+  if (codes.length > 0) allowedOrigRefs.add(OTHER_GROUP_LABEL);
+  for (const item of groups) allowedOrigRefs.add(item.name);
+  for (const item of groups) {
+    blocks.push(
+      renderFlattenedScopedCustomGroup(
+        item.group,
+        item.name,
+        groupNameMap.get(item.name),
+        allowedOrigRefs,
+        groupNameMap,
+        plan.origToNs,
+        memberEntries
+      )
+    );
+  }
+
+  // 5) 机场信息组
+  if (srcProj.infoGroup !== false) {
+    const matched = [];
+    for (const item of memberEntries) {
+      if (infoRe && infoRe.test(item.name)) matched.push(item.name);
+    }
+    const members = matched.length > 0 ? matched : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(groupNameMap.get(INFO_GROUP_LABEL)),
+      "    type: select",
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    blocks.push(lines.join("\n"));
+  }
+
+  return blocks;
+}
+
+function renderFlattenedPresetMemberGroups(rootProject, plan, memberEntries, usedGroupNames) {
+  const member = plan.member;
+  const infoRe = safeCompileNikkiRegex(INFO_FILTER);
+  const hasSource = memberEntries.length > 0 || plan.nsProviderIds.length > 0;
+  if (member.rulePreset === "direct" && !hasSource) {
+    plan.presetEntryName = memberEntryGroupName(member);
+    return [];
+  }
+
+  const prefix = chooseGroupPrefix(member, usedGroupNames);
+  const entryName = prefix + ENTRY_GROUP_LABEL;
+  usedGroupNames.add(entryName);
+  plan.presetEntryName = entryName;
+
+  const codes = selectedRegionCodes(rootProject);
+  const useRegions = member.groupPreset === "regions" && codes.length > 0;
+  const blocks = [];
+
+  if (!useRegions) {
+    const list = [];
+    if (member.includeDirectToggle !== false) list.push("DIRECT");
+    for (const item of memberEntries) {
+      if (infoRe && infoRe.test(item.name)) continue;
+      list.push(item.name);
+    }
+    const members = list.length > 0 ? dedupe(list) : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(entryName),
+      "    type: select",
+      "    url: " + TEST_URL,
+      "    interval: 300",
+      "    lazy: true",
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    blocks.push(lines.join("\n"));
+    return blocks;
+  }
+
+  const entryLines = [
+    "  - name: " + q(entryName),
+    "    type: select",
+    "    proxies:"
+  ];
+  for (const code of codes) {
+    const rName = prefix + REGIONS[code].label;
+    usedGroupNames.add(rName);
+    entryLines.push("      - " + q(rName));
+  }
+  const otherName = prefix + OTHER_GROUP_LABEL;
+  usedGroupNames.add(otherName);
+  entryLines.push("      - " + q(otherName));
+  if (member.includeDirectToggle !== false) entryLines.push("      - " + q("DIRECT"));
+  blocks.push(entryLines.join("\n"));
+
+  for (const code of codes) {
+    const inc = safeCompileNikkiRegex(effectiveRegex(rootProject, code));
+    const matched = [];
+    for (const item of memberEntries) {
+      if (inc && inc.test(item.name) && !(infoRe && infoRe.test(item.name))) {
+        matched.push(item.name);
+      }
+    }
+    const members = matched.length > 0 ? matched : ["DIRECT"];
+    const lines = [
+      "  - name: " + q(prefix + REGIONS[code].label),
+      "    type: select",
+      "    url: " + TEST_URL,
+      "    interval: 300",
+      "    lazy: true",
+      "    proxies:"
+    ];
+    for (const m of members) lines.push("      - " + q(m));
+    blocks.push(lines.join("\n"));
+  }
+
+  const otherExc = safeCompileNikkiRegex(unionExcludeFilter(rootProject));
+  const otherMatched = [];
+  for (const item of memberEntries) {
+    if (!(otherExc && otherExc.test(item.name))) otherMatched.push(item.name);
+  }
+  const otherMembers = otherMatched.length > 0 ? otherMatched : ["DIRECT"];
+  const otherLines = [
+    "  - name: " + q(otherName),
+    "    type: select",
+    "    url: " + TEST_URL,
+    "    interval: 300",
+    "    lazy: true",
+    "    proxies:"
+  ];
+  for (const m of otherMembers) otherLines.push("      - " + q(m));
+  blocks.push(otherLines.join("\n"));
+
+  return blocks;
+}
+
+export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
+  const p = normalizeProject(project);
+  const b = bundle && typeof bundle === "object" ? bundle : {};
+  const opts = options && typeof options === "object" ? options : {};
+  const now = resolveNow(opts.now);
+  const nikki = resolveEffectiveNikki(p);
+
+  const dnsPort = nikki.dnsListenPort;
+  const loopbackTarget = "udp://127.0.0.1:" + dnsPort;
+  const fc = p.fullConfig || {};
+  const dnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
+  const dnsForeign = Array.isArray(fc.dnsForeign) && fc.dnsForeign.length ? fc.dnsForeign : DEFAULT_DNS_FOREIGN;
+  const enhancedMode = fc.enhancedMode === "redir-host" ? "redir-host" : "fake-ip";
+  const effectiveLogLevel = normalizeLogLevel(opts.logLevel, "warning");
+
+  // 复用多人隔离编译结果（命名空间分配、rule-providers 跨方案去重、extraHosts/extraProxyDns 聚合）
+  const compiled = compileMultiProfilePlan(p, nikki, {
+    inlineCarrierActive: false,
+    mixinCarrierActive: false
+  });
+
+  // 1) 汇总全部扁平化节点（上游抓取节点 + 根自建节点 + 各成员导入工程自建节点）
+  const entries = [];
+  const usedNames = new Set();
+  const pushUniqueProxy = (rawProxy, providerId) => {
+    if (!rawProxy || typeof rawProxy !== "object") return;
+    const baseName = String(rawProxy.name == null ? "" : rawProxy.name).trim();
+    const type = String(rawProxy.type == null ? "" : rawProxy.type).trim();
+    const server = String(rawProxy.server == null ? "" : rawProxy.server).trim();
+    if (!baseName || !type || !server) return;
+    let finalName = baseName;
+    let seq = 2;
+    while (usedNames.has(finalName)) {
+      finalName = baseName + " #" + seq;
+      seq += 1;
+    }
+    usedNames.add(finalName);
+    const cloned = Object.assign({}, rawProxy, { name: finalName });
+    entries.push({ name: finalName, providerId: String(providerId || ""), proxy: cloned });
+  };
+
+  if (Array.isArray(b.nodes)) {
+    for (const item of b.nodes) {
+      if (!item || typeof item !== "object") continue;
+      const proxyObj = item.proxy && typeof item.proxy === "object" ? item.proxy : item;
+      pushUniqueProxy(proxyObj, item.providerId || "");
+    }
+  }
+
+  const anyImportedEnabled = compiled.memberPlans.some((mp) => mp.hasImported);
+  const anyNonImportedEnabled = compiled.memberPlans.some((mp) => !mp.hasImported);
+  const emitRootProviders = !anyImportedEnabled || anyNonImportedEnabled;
+  if (emitRootProviders) {
+    for (const node of p.customNodes) {
+      pushUniqueProxy(buildCustomNodeObject(node), "p_custom");
+    }
+  }
+  for (const plan of compiled.memberPlans) {
+    if (!plan.hasImported || !plan.sourceProj.customNodes.length) continue;
+    const nsCustom = plan.origToNs.get("p_custom");
+    if (!nsCustom) continue;
+    for (const node of plan.sourceProj.customNodes) {
+      pushUniqueProxy(buildCustomNodeObject(node), nsCustom);
+    }
+  }
+
+  // 2) 合并 hosts 与 proxy-server-nameserver-policy（手动优先，回环端口统一对齐 dnsListenPort）
+  const mergedHosts = mergeHostsMaps(compiled.extraHosts, b.extraHosts);
+  const rawMergedPolicy = mergeProxyDnsMaps(compiled.extraProxyDns, b.extraProxyDns);
+  const mergedPolicy = {};
+  for (const k of Object.keys(rawMergedPolicy)) {
+    const servers = dedupe(rawMergedPolicy[k].map((s) => rewriteLoopbackDnsEntry(s, dnsPort)));
+    if (servers.length > 0) mergedPolicy[k] = servers;
+  }
+  for (const hk of Object.keys(mergedHosts)) {
+    if (isIpLiteral(hk)) continue;
+    if (hostValueHasNonIpCname(mergedHosts[hk]) && !hasOwn(mergedPolicy, hk)) {
+      mergedPolicy[hk] = [loopbackTarget];
+    }
+  }
+
+  const fakeIpFilters = DEFAULT_NIKKI_FAKE_IP_FILTER.slice();
+  if (enhancedMode === "fake-ip") {
+    for (const hk of Object.keys(mergedHosts)) {
+      const targets = Array.isArray(mergedHosts[hk]) ? mergedHosts[hk] : [mergedHosts[hk]];
+      for (const target of targets) {
+        if (typeof target !== "string") continue;
+        const t = target.trim();
+        if (!t || isIpLiteral(t)) continue;
+        if (!fakeIpFilterCovers(fakeIpFilters, t)) fakeIpFilters.push(t);
+      }
+    }
+  }
+
+  const defaultNameservers = DEFAULT_BOOTSTRAP_DNS.slice();
+  const mainNameservers = dnsCn.slice();
+  const proxyServerNameservers = dnsCn.slice();
+
+  // 3) 头部与 Nikki 路由器基础段
+  const geoxBase = geoxBaseUrl(p.ruleSource);
+  const ipv6Flag = nikki.ipv6 === true ? "true" : "false";
+  const mixedPort = Number.isInteger(fc.mixedPort) && fc.mixedPort >= 1 && fc.mixedPort <= 65535 ? fc.mixedPort : 7890;
+
+  const header = [
+    "# " + "=".repeat(60),
+    "# Mihomo Forge v" + VERSION + " — Nikki 路由器多人隔离配置（服务端扁平化单文件）",
+    "# 生成时间: " + now.toISOString(),
+    "# 整合节点数: " + entries.length + " | 代理模式: " + nikki.proxyMode + " | DNS 端口: " + dnsPort,
+    "# 部署位置: /etc/nikki/profiles/" + nikki.profileFileName,
+    "# 注意: 含真实代理节点凭据，请勿公开分享",
+    renderNikkiMetaComment(nikki, "standalone"),
+    "# " + "=".repeat(60)
+  ].join("\n");
+
+  const baseLines = [
+    "mixed-port: " + mixedPort,
+    "redir-port: 7891",
+    "tproxy-port: 7892",
+    "allow-lan: true",
+    "mode: rule",
+    "log-level: " + effectiveLogLevel,
+    "ipv6: " + ipv6Flag,
+    'external-controller: "[::]:9090"',
+    "external-ui: ui",
+    "find-process-mode: off",
+    "unified-delay: true",
+    "tcp-concurrent: true",
+    "keep-alive-interval: 30",
+    "keep-alive-idle: 600"
+  ];
+  if (nikki.lowMemory !== false) {
+    baseLines.push("geodata-loader: memconservative");
+  }
+  baseLines.push(
+    "profile:",
+    "  store-selected: true",
+    "  store-fake-ip: true",
+    "geox-url:",
+    "  geoip: " + geoxBase + "geoip.dat",
+    "  geosite: " + geoxBase + "geosite.dat",
+    "  mmdb: " + geoxBase + "country.mmdb"
+  );
+
+  if (nikki.proxyMode === "redirect-tun") {
+    baseLines.push(
+      "tun:",
+      "  enable: true",
+      "  stack: mixed",
+      "  device: nikki",
+      '  dns-hijack: ["any:53", "tcp://any:53"]',
+      "  auto-route: true",
+      "  auto-detect-interface: true",
+      "  strict-route: false",
+      "  mtu: 1500"
+    );
+  } else {
+    baseLines.push(
+      "tun:",
+      "  enable: false"
+    );
+  }
+
+  baseLines.push(
+    "sniffer:",
+    "  enable: true",
+    "  sniff:",
+    "    HTTP:",
+    "      ports: [80, 8080-8880]",
+    "      override-destination: true",
+    "    TLS:",
+    "      ports: [443, 8443]",
+    "    QUIC:",
+    "      ports: [443, 8443]"
+  );
+
+  const hostLines = renderHostsLines(mergedHosts);
+  if (hostLines.length > 0) baseLines.push.apply(baseLines, hostLines);
+
+  const dnsLines = [
+    "dns:",
+    "  enable: true",
+    "  listen: " + q("[::]:" + dnsPort),
+    "  ipv6: " + ipv6Flag,
+    "  prefer-h3: true",
+    "  enhanced-mode: " + enhancedMode,
+    "  fake-ip-range: 198.18.0.1/16",
+    "  respect-rules: true"
+  ];
+  if (hostLines.length > 0) {
+    dnsLines.push("  use-hosts: true");
+  }
+  if (hasDomainDnsServer(mergedPolicy, [proxyServerNameservers, mainNameservers, dnsForeign]) || defaultNameservers.length > 0) {
+    dnsLines.push("  default-nameserver:");
+    for (const addr of defaultNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
+  }
+  dnsLines.push("  fake-ip-filter:");
+  for (const pat of fakeIpFilters) dnsLines.push("    - " + q(pat));
+
+  dnsLines.push("  proxy-server-nameserver:");
+  for (const addr of proxyServerNameservers) dnsLines.push("    - " + renderDnsEntry(addr, true));
+
+  const policyLines = renderPolicyLines(mergedPolicy);
+  if (policyLines.length > 0) dnsLines.push.apply(dnsLines, policyLines);
+
+  dnsLines.push("  nameserver-policy:");
+  dnsLines.push('    "geosite:cn,private":');
+  for (const addr of dnsCn) dnsLines.push("      - " + renderDnsEntry(addr, false));
+  dnsLines.push('    "geosite:geolocation-!cn":');
+  for (const addr of dnsForeign) dnsLines.push("      - " + renderDnsEntry(addr, true));
+
+  dnsLines.push("  nameserver:");
+  for (const addr of mainNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
+
+  baseLines.push.apply(baseLines, dnsLines);
+
+  // 4) 顶层 proxies（展开 hosts 域名别名，不含 proxy-providers）
+  const parts = [header, baseLines.join("\n")];
+  const aliasMap = buildDomainAliasMap(mergedHosts);
+  if (entries.length === 0) {
+    parts.push("proxies: []");
+  } else {
+    parts.push("proxies:\n" + entries.map((e) => renderFlattenedProxyBlock(expandProxyServerFromHosts(e.proxy, aliasMap))).join("\n\n"));
+  }
+
+  // 5) 严格多人隔离的扁平化 proxy-groups（使用 v1.3.4 [<username>] 前缀与重名消歧）
+  const usedGroupNames = new Set();
+  const groupBlocks = [];
+  for (const plan of compiled.memberPlans) {
+    const allowedSet = new Set(plan.nsProviderIds);
+    const memberEntries = entries.filter((e) => allowedSet.has(e.providerId));
+    if (plan.hasImported && plan.importMode === "full") {
+      groupBlocks.push.apply(groupBlocks, renderFlattenedFullProfileGroups(plan.sourceProj, plan, memberEntries, usedGroupNames));
+    } else if (plan.member.role === "owner") {
+      groupBlocks.push.apply(groupBlocks, renderFlattenedFullProfileGroups(p, plan, memberEntries, usedGroupNames));
+    } else {
+      groupBlocks.push.apply(groupBlocks, renderFlattenedPresetMemberGroups(p, plan, memberEntries, usedGroupNames));
+    }
+  }
+  parts.push(groupBlocks.length > 0 ? ("proxy-groups:\n" + groupBlocks.join("\n\n")) : "proxy-groups: []");
+
+  // 6) rule-providers（全员去重共享）
+  if (compiled.ruleProvidersPart) parts.push(compiled.ruleProvidersPart);
+
+  // 7) rules 与 sub-rules（自动注入 DoH 防回环直连规则）
+  const extraDohHosts = collectDirectHostsFromPolicy(mergedPolicy, b.proxyDnsDirectDomains);
+  const { rulesPart, subRulesPart } = renderTopRulesAndSubRules(p, nikki, compiled, extraDohHosts);
+  parts.push(rulesPart, subRulesPart);
+
+  const output = parts.join("\n\n") + "\n";
+  if (/(^|\n)proxy-providers:(\n|$)/.test(output)) {
+    throw new Error("Nikki 扁平化配置自检失败：不应包含 proxy-providers 段");
+  }
   verifyNikkiConfig(output, Object.assign({}, p, { nikki: Object.assign({}, nikki, { profileMode: "standalone" }) }));
   return output;
 }

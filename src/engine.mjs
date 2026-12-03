@@ -115,6 +115,7 @@ export {
   collectRuleLines,
   buildMerge,
   buildFullConfig,
+  buildFlattenedFullConfig,
   buildScript,
   buildOverrideScript
 } from "./engine/06-render.mjs";
@@ -130,6 +131,8 @@ export {
 
 export {
   buildNikkiConfig,
+  buildFlattenedNikkiConfig,
+  collectNikkiFetchSources,
   buildNikkiMixin,
   buildNikkiDeclarativeSpec,
   buildNikkiDeployScript,
