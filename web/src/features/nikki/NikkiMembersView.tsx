@@ -52,7 +52,7 @@ export const NikkiMembersView: React.FC = () => {
     nikkiOwnerProfile,
     setNikkiOwnerProfileId,
     clearNikkiPulledSnapshot,
-    exportNikkiWorkspaceJson,
+    exportNikkiProjectJson,
     importNikkiWorkspaceJson,
     assembled,
     profileStore,
@@ -100,8 +100,16 @@ export const NikkiMembersView: React.FC = () => {
   }, [nikkiOwnerUi.providers]);
 
   const handleExportNikkiConfig = () => {
-    downloadTextFile("nikki-workspace.json", exportNikkiWorkspaceJson());
-    pushToast({ level: "ok", title: "已导出独立 Nikki 配置 (nikki-workspace.json)" });
+    downloadTextFile("mihomo-forge-nikki.json", exportNikkiProjectJson(false));
+    const ownerLabel =
+      nikkiWorkspace.ownerSourceMode === "pulled-snapshot"
+        ? "独立路由器拉取快照"
+        : nikkiOwnerProfile?.name || "当前客户端方案";
+    pushToast({
+      level: "ok",
+      title: "已导出 Nikki 完整工程 (mihomo-forge-nikki.json)",
+      detail: `已自动合并「${ownerLabel}」与 Nikki 路由配置为完整单文件。`
+    });
   };
 
   const handleImportNikkiConfig = async (ev: React.ChangeEvent<HTMLInputElement>) => {
@@ -368,6 +376,7 @@ export const NikkiMembersView: React.FC = () => {
                 <Button
                   variant="text"
                   size="sm"
+                  title="自动应用主用户客户端配置，导出完整 Nikki 单文件工程 JSON"
                   onClick={handleExportNikkiConfig}
                   className="h-7 px-2 text-[11px]"
                 >

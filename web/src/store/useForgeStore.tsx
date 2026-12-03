@@ -1221,6 +1221,20 @@ function loadInitialProfileStore(): { store: ProfileStore; ui: UiProjectState } 
   return { store, ui };
 }
 
+function reconcileOwnerProviders(nikki: UiNikkiConfig, baseUi: UiProjectState): UiNikkiConfig {
+  const valid = new Set(baseUi.providers.map((p) => p.id.trim()).filter(Boolean));
+  if (baseUi.customNodes.length > 0) valid.add("p_custom");
+  const all = Array.from(valid);
+  return {
+    ...nikki,
+    members: nikki.members.map((m) => {
+      if (m.role !== "owner") return m;
+      const kept = m.providers.filter((pid) => valid.has(pid));
+      return { ...m, providers: kept.length > 0 ? kept : all };
+    })
+  };
+}
+
 function hydrateNikkiWorkspace(
   raw: unknown,
   fallbackStore: ProfileStore,
@@ -1412,7 +1426,7 @@ interface ForgeContextValue {
   setNikkiOwnerProfileId: (profileId: string) => void;
   setNikkiOwnerSourceMode: (mode: NikkiOwnerSourceMode) => void;
   clearNikkiPulledSnapshot: () => void;
-  exportNikkiWorkspaceJson: () => string;
+  exportNikkiProjectJson: (useActiveClient?: boolean) => string;
   importNikkiWorkspaceJson: (raw: unknown) => { ok: boolean; error?: string };
   nikkiCarrierYaml: CarrierYamlCache | null;
   hasFetchedCarrierRaw: boolean;
@@ -3451,26 +3465,13 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         target.id === profileStoreRef.current.activeId
           ? uiRef.current
           : (target.data ? hydrateUiState(target.data) : null) || createFreshUi();
-      const targetProvIds = new Set(targetUi.providers.map((p) => p.id.trim()).filter(Boolean));
-      if (targetUi.customNodes.length > 0) targetProvIds.add("p_custom");
-      const allTargetProvs = Array.from(targetProvIds);
 
       updateNikkiWorkspace(
         (prev) => ({
           ...prev,
           ownerProfileId: target.id,
           ownerSourceMode: "profile-ref",
-          nikki: {
-            ...prev.nikki,
-            members: prev.nikki.members.map((m) => {
-              if (m.role !== "owner") return m;
-              const kept = m.providers.filter((pid) => targetProvIds.has(pid));
-              return {
-                ...m,
-                providers: kept.length > 0 ? kept : allTargetProvs
-              };
-            })
-          }
+          nikki: reconcileOwnerProviders(prev.nikki, targetUi)
         }),
         { saveImmediate: true, clearGen: true }
       );
@@ -3535,8 +3536,14 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     pushToast({ level: "info", title: "已清除独立路由器快照，主用户恢复引用客户端方案" });
   }, [pushToast, updateNikkiWorkspace]);
 
-  const exportNikkiWorkspaceJson = useCallback(() => {
-    return JSON.stringify(serializeNikkiWorkspace(nikkiWorkspaceRef.current), null, 2);
+  const exportNikkiProjectJson = useCallback((useActiveClient = false) => {
+    const baseUi = useActiveClient ? uiRef.current : nikkiOwnerUiRef.current;
+    const bundled = assembleProjectFromUi(baseUi, {
+      includeNikki: true,
+      nikkiOverride: reconcileOwnerProviders({ ...nikkiWorkspaceRef.current.nikki, enabled: true }, baseUi),
+      forceNikkiEnabled: true
+    });
+    return JSON.stringify(bundled.project, null, 2);
   }, []);
 
   const importNikkiWorkspaceJson = useCallback(
@@ -3549,23 +3556,40 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return { ok: false, error: err instanceof Error ? err.message : "JSON 解析失败" };
         }
       }
-      const hydrated = hydrateNikkiWorkspace(
-        parsed,
-        profileStoreRef.current,
-        uiRef.current
-      );
-      if (!hydrated) {
-        return { ok: false, error: "文件内容不是有效的独立 Nikki 配置文件 (nikki-workspace.json)" };
+      if (!isPlainObject(parsed) || !isPlainObject(parsed.nikki)) {
+        return { ok: false, error: "文件内容不是有效的 Nikki 配置 JSON" };
       }
-      setNikkiWorkspace(hydrated);
-      nikkiWorkspaceRef.current = hydrated;
-      persistNikkiWorkspace(hydrated, true);
+
+      const isBundled =
+        Array.isArray(parsed.providers) ||
+        isPlainObject(parsed.rules) ||
+        typeof parsed.version === "string";
+
+      let nextWs: NikkiWorkspaceStore | null = null;
+      if (isBundled) {
+        const bundledClient = hydrateUiState(parsed);
+        if (!bundledClient) return { ok: false, error: "Nikki 工程文件中的客户端配置无法解析" };
+        nextWs = {
+          v: 1,
+          updatedAt: new Date().toISOString(),
+          ownerProfileId: nikkiWorkspaceRef.current.ownerProfileId || profileStoreRef.current.activeId,
+          ownerSourceMode: "pulled-snapshot",
+          ownerPulledSnapshot: serializeDraftSnapshot(bundledClient),
+          nikki: hydrateNikkiConfig(parsed.nikki, bundledClient.providers, bundledClient.customNodes)
+        };
+      } else {
+        nextWs = hydrateNikkiWorkspace(parsed, profileStoreRef.current, uiRef.current);
+      }
+      if (!nextWs) return { ok: false, error: "文件内容不是有效的 Nikki 配置 JSON" };
+      setNikkiWorkspace(nextWs);
+      nikkiWorkspaceRef.current = nextWs;
+      persistNikkiWorkspace(nextWs, true);
       setGenerated(null);
       setDirty(true);
       pushToast({
         level: "ok",
-        title: "已导入独立 Nikki 路由器配置",
-        detail: "客户端工程方案未受任何影响。"
+        title: isBundled ? "已导入 Nikki 完整工程单文件" : "已导入独立 Nikki 配置",
+        detail: "本地客户端方案未受改动。"
       });
       return { ok: true };
     },
@@ -4221,19 +4245,53 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const importProjectJson = useCallback(
     (raw: unknown) => {
+      if (
+        isPlainObject(raw) &&
+        isPlainObject(raw.nikki) &&
+        !Array.isArray(raw.providers) &&
+        !isPlainObject(raw.rules) &&
+        typeof raw.version !== "string"
+      ) {
+        return importNikkiWorkspaceJson(raw);
+      }
       const hydrated = hydrateUiState(raw);
       if (!hydrated) return { ok: false, error: "JSON 格式无法识别为 Mihomo Forge 工程" };
+      const hasBundledNikki = isPlainObject(raw) && isPlainObject(raw.nikki);
       if (
-        nikkiWorkspaceRef.current.ownerSourceMode === "profile-ref" &&
-        nikkiWorkspaceRef.current.ownerProfileId === profileStoreRef.current.activeId
+        hasBundledNikki ||
+        (nikkiWorkspaceRef.current.ownerSourceMode === "profile-ref" &&
+          nikkiWorkspaceRef.current.ownerProfileId === profileStoreRef.current.activeId)
       ) {
         setNikkiCarrierYaml((cur) => (cur?.source === "fetched" ? null : cur));
       }
       replaceUi(hydrated, { clearGen: true, saveImmediate: true });
-      pushToast({ level: "ok", title: "已导入工程配置" });
+      if (hasBundledNikki) {
+        const hydratedNikki = hydrateNikkiConfig(
+          raw.nikki,
+          hydrated.providers,
+          hydrated.customNodes
+        );
+        updateNikkiWorkspace(
+          (prev) => ({
+            ...prev,
+            ownerProfileId: profileStoreRef.current.activeId,
+            ownerSourceMode: "profile-ref",
+            ownerPulledSnapshot: null,
+            nikki: hydratedNikki
+          }),
+          { saveImmediate: true, clearGen: true }
+        );
+        pushToast({
+          level: "ok",
+          title: "已导入 Nikki 完整工程",
+          detail: "客户端部分已载入当前方案，Nikki 路由配置已独立保存。"
+        });
+      } else {
+        pushToast({ level: "ok", title: "已导入客户端工程配置" });
+      }
       return { ok: true };
     },
-    [pushToast, replaceUi]
+    [importNikkiWorkspaceJson, pushToast, replaceUi, updateNikkiWorkspace]
   );
 
   const resetProject = useCallback(() => {
@@ -4692,31 +4750,16 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           { saveImmediate: true, clearGen: true }
         );
       } else {
-        const refProvIds = new Set(refOwnerUi.providers.map((p) => p.id.trim()).filter(Boolean));
-        if (refOwnerUi.customNodes.length > 0) refProvIds.add("p_custom");
-        const allRefProvs = Array.from(refProvIds);
-
         const rawHydrated = hydrateNikkiConfig(
           { ...parsed.nikki, enabled: true },
           refOwnerUi.providers,
           refOwnerUi.customNodes
         );
-        const reconciledNikki: UiNikkiConfig = {
-          ...rawHydrated,
-          members: rawHydrated.members.map((m) => {
-            if (m.role !== "owner") return m;
-            const valid = m.providers.filter((pid) => refProvIds.has(pid));
-            return {
-              ...m,
-              providers: valid.length > 0 ? valid : allRefProvs
-            };
-          })
-        };
         updateNikkiWorkspace(
           (prev) => ({
             ...prev,
             ownerSourceMode: "profile-ref",
-            nikki: reconciledNikki
+            nikki: reconcileOwnerProviders(rawHydrated, refOwnerUi)
           }),
           { saveImmediate: true, clearGen: true }
         );
@@ -4945,7 +4988,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setNikkiOwnerProfileId,
     setNikkiOwnerSourceMode,
     clearNikkiPulledSnapshot,
-    exportNikkiWorkspaceJson,
+    exportNikkiProjectJson,
     importNikkiWorkspaceJson,
     nikkiCarrierYaml,
     hasFetchedCarrierRaw,

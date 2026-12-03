@@ -148,13 +148,17 @@ export function computeM3CssVars(_seedHex: string, isDark: boolean): Record<stri
         "0 2px 10px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.06)",
       "--mf-primary-halo": "0 1px 6px rgba(0, 0, 0, 0.32)",
 
-      /* Neutral cool-graphite sheen backdrop (zero color tint) */
-      "--mf-aura-top":
-        "radial-gradient(62% 58% at 14% 8%, rgba(34, 42, 58, 0.55) 0%, transparent 72%)",
-      "--mf-aura-bottom-left":
-        "radial-gradient(56% 52% at 88% 18%, rgba(38, 46, 62, 0.25) 0%, transparent 70%)",
-      "--mf-aura-bottom-right":
-        "radial-gradient(64% 58% at 72% 92%, rgba(20, 26, 36, 0.45) 0%, transparent 72%)"
+      ...(__ROUTER_EDITION__
+        ? {}
+        : {
+            /* Neutral cool-graphite sheen backdrop (zero color tint) */
+            "--mf-aura-top":
+              "radial-gradient(62% 58% at 14% 8%, rgba(34, 42, 58, 0.55) 0%, transparent 72%)",
+            "--mf-aura-bottom-left":
+              "radial-gradient(56% 52% at 88% 18%, rgba(38, 46, 62, 0.25) 0%, transparent 70%)",
+            "--mf-aura-bottom-right":
+              "radial-gradient(64% 58% at 72% 92%, rgba(20, 26, 36, 0.45) 0%, transparent 72%)"
+          })
     };
   }
 
@@ -251,13 +255,17 @@ export function computeM3CssVars(_seedHex: string, isDark: boolean): Record<stri
       "0 0 0 1px rgba(15, 23, 42, 0.052), 0 1px 4px rgba(15, 23, 42, 0.03)",
     "--mf-primary-halo": "0 1px 4px rgba(15, 23, 42, 0.14)",
 
-    /* Neutral luminance mist backdrop (pure white + pale slate — zero color tint) */
-    "--mf-aura-top":
-      "radial-gradient(62% 58% at 14% 8%, rgba(255, 255, 255, 0.94) 0%, transparent 72%)",
-    "--mf-aura-bottom-left":
-      "radial-gradient(56% 52% at 88% 18%, rgba(226, 232, 240, 0.36) 0%, transparent 70%)",
-    "--mf-aura-bottom-right":
-      "radial-gradient(64% 58% at 72% 92%, rgba(226, 232, 240, 0.54) 0%, transparent 72%)"
+    ...(__ROUTER_EDITION__
+      ? {}
+      : {
+          /* Neutral luminance mist backdrop (pure white + pale slate — zero color tint) */
+          "--mf-aura-top":
+            "radial-gradient(62% 58% at 14% 8%, rgba(255, 255, 255, 0.94) 0%, transparent 72%)",
+          "--mf-aura-bottom-left":
+            "radial-gradient(56% 52% at 88% 18%, rgba(226, 232, 240, 0.36) 0%, transparent 70%)",
+          "--mf-aura-bottom-right":
+            "radial-gradient(64% 58% at 72% 92%, rgba(226, 232, 240, 0.54) 0%, transparent 72%)"
+        })
   };
 }
 

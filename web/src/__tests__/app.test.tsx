@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { validateProject } from "@engine";
 import App from "../App";
 
 function setupMockWebView() {
@@ -37,14 +38,14 @@ function setupMockWebView() {
   return { posted, emit };
 }
 
-describe("Mihomo Forge v1.3.3 UI", () => {
+describe("Mihomo Forge v1.3.4 UI", () => {
   it("独立网页模式下支持 M3 莫奈主题切换、订阅/节点/分组/规则配置与产物生成", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     // 1) 版本号与初始界面
     const verEl = document.getElementById("app-version");
-    expect(verEl?.textContent).toBe("v1.3.3");
+    expect(verEl?.textContent).toBe("v1.3.4");
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
 
     // 2) 极简黑白灰外观切换（浅色 -> 深色）
@@ -2062,4 +2063,185 @@ describe("Mihomo Forge v1.3.3 UI", () => {
     const nikkiWsRaw = localStorage.getItem("mihomo-forge:nikki-workspace:v1") || "{}";
     expect(JSON.parse(nikkiWsRaw).ownerProfileId).toBe("prof_work");
   }, 25000);
+
+  it("工程文件双类型导出（客户端 vs Nikki 完整单文件自动合并当前客户端）与 Nikki 全成员分组用户名前缀", async () => {
+    const user = userEvent.setup();
+    const { posted, emit } = setupMockWebView();
+
+    const downloads: Array<{ fileName: string; text: string }> = [];
+    const blobMap = new Map<string, Blob>();
+    let seq = 0;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      const id = `blob:test-${++seq}`;
+      if (blob instanceof Blob) blobMap.set(id, blob);
+      return id;
+    });
+    URL.revokeObjectURL = vi.fn();
+    const origClick = HTMLAnchorElement.prototype.click;
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      const blob = blobMap.get(this.href);
+      if (blob && this.download) {
+        downloads.push({ fileName: this.download, text: "" });
+        const idx = downloads.length - 1;
+        void blob.text().then((t) => {
+          downloads[idx].text = t;
+        });
+      }
+    });
+
+    try {
+      render(<App />);
+
+      const clientDraft = {
+        v: 1,
+        savedAt: "2026-12-03T00:00:00Z",
+        carrierProvider: "01_main",
+        providers: [
+          {
+            id: "01_main",
+            name: "主机场",
+            url: "https://client-export.example.com/sub",
+            ua: "clash-verge/v2.0.0",
+            interval: "3600",
+            prefix: "[Main] ",
+            excludeFilter: ""
+          },
+          {
+            id: "02_rm_c",
+            name: "室友C机场",
+            url: "https://rmc-export.example.com/sub",
+            ua: "clash-verge/v2.0.0",
+            interval: "3600",
+            prefix: "[RmC] ",
+            excludeFilter: ""
+          }
+        ],
+        customNodes: [],
+        ruleItems: []
+      };
+
+      await emit({
+        type: "workspace-loaded",
+        workspaceJson: JSON.stringify({
+          v: 1,
+          updatedAt: "2026-12-03T00:00:00Z",
+          profileStore: {
+            v: 1,
+            activeId: "prof_main",
+            items: [{ id: "prof_main", name: "主力方案", data: clientDraft, updatedAt: "2026-12-03T00:00:00Z" }]
+          },
+          draft: clientDraft
+        }),
+        nikkiWorkspaceJson: JSON.stringify({
+          v: 1,
+          updatedAt: "2026-12-03T00:00:00Z",
+          ownerProfileId: "prof_main",
+          ownerSourceMode: "profile-ref",
+          ownerPulledSnapshot: null,
+          nikki: {
+            enabled: true,
+            profileMode: "standalone",
+            proxyMode: "tproxy",
+            dnsListenPort: 1053,
+            fallbackAction: "DIRECT",
+            members: [
+              {
+                id: "me",
+                name: "我",
+                role: "owner",
+                enabled: true,
+                devices: [{ name: "My-Phone", ip: "192.168.10.150", mac: "", staticDhcp: false }],
+                providers: ["01_main"],
+                groupPreset: "owner-full",
+                rulePreset: "owner-full",
+                includeDirectToggle: true
+              },
+              {
+                id: "rm_c",
+                name: "室友C",
+                role: "member",
+                enabled: true,
+                devices: [{ name: "RmC-Phone", ip: "192.168.10.215", mac: "", staticDhcp: false }],
+                providers: ["02_rm_c"],
+                groupPreset: "simple",
+                rulePreset: "cn-direct",
+                includeDirectToggle: true
+              }
+            ]
+          }
+        }),
+        nodeCacheJson: "",
+        dataDir: "C:\\Users\\Test\\AppData\\Local\\MihomoForge"
+      });
+
+      // 1) 在「方案 / 导入导出」弹窗验证双类型导出：先导客户端工程，再切 Nikki 完整工程
+      await user.click(screen.getByRole("button", { name: /方案 \/ 导入导出/ }));
+      const dlg = screen.getByRole("dialog", { name: "工程方案与 JSON 备份" });
+      const typeGroup = within(dlg).getByRole("group", { name: "工程导出类型" });
+      expect(within(typeGroup).getByRole("button", { name: "客户端工程" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+
+      await user.click(within(dlg).getByRole("button", { name: "导出客户端 JSON" }));
+      await user.click(within(typeGroup).getByRole("button", { name: "Nikki 完整工程" }));
+      await user.click(within(dlg).getByRole("button", { name: "导出 Nikki 完整工程" }));
+
+      // 等待 Blob.text() 微任务落完
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(downloads).toHaveLength(2);
+      expect(downloads[0].fileName).toBe("mihomo-forge-client.json");
+      const clientObj = JSON.parse(downloads[0].text);
+      expect(clientObj.providers[0].url).toBe("https://client-export.example.com/sub");
+      expect(clientObj).not.toHaveProperty("nikki");
+
+      expect(downloads[1].fileName).toBe("mihomo-forge-nikki.json");
+      const nikkiBundleObj = JSON.parse(downloads[1].text);
+      expect(nikkiBundleObj.providers[0].url).toBe("https://client-export.example.com/sub");
+      expect(nikkiBundleObj.nikki?.enabled).toBe(true);
+      expect(nikkiBundleObj.nikki?.members).toHaveLength(2);
+      expect(nikkiBundleObj.nikki?.members[0].devices[0].ip).toBe("192.168.10.150");
+      expect(validateProject(nikkiBundleObj).errors).toEqual([]);
+
+      // 2) 恢复出厂默认后再通过「导入工程 JSON」导入刚才导出的 Nikki 完整单文件，验证客户端与 Nikki 同步恢复
+      await user.click(within(dlg).getByRole("button", { name: "恢复出厂默认" }));
+      await user.click(within(dlg).getByRole("button", { name: "确认恢复出厂默认" }));
+
+      const fileInput = within(dlg).getByLabelText("选择工程 JSON 文件") as HTMLInputElement;
+      const bundleFile = new File([downloads[1].text], "mihomo-forge-nikki.json", {
+        type: "application/json"
+      });
+      Object.defineProperty(bundleFile, "text", { value: async () => downloads[1].text });
+      fireEvent.change(fileInput, { target: { files: [bundleFile] } });
+
+      expect(await screen.findByText(/https:\/\/client-export\.example\.com\/sub/)).toBeInTheDocument();
+
+      // 3) 切入 Nikki 模式生成产物并检验：主用户与室友成员分组均自动带 [用户名] 前缀
+      const modeGroup = screen.getByRole("group", { name: "工作台模式" });
+      await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+      await user.click(screen.getByRole("button", { name: "生成 Nikki 产物" }));
+      posted.length = 0;
+      await user.click(screen.getByRole("button", { name: "运行校验" }));
+      const verifyMsg = posted.find((m) => m.type === "mihomo-test");
+      expect(verifyMsg).toBeDefined();
+      const nikkiYaml = String(verifyMsg?.yaml || "");
+      expect(nikkiYaml).toContain('name: "[我] 🚀 节点选择"');
+      expect(nikkiYaml).toContain('name: "[我] 🇭🇰 香港"');
+      expect(nikkiYaml).toContain('name: "[室友C] 🚀 节点选择"');
+      expect(nikkiYaml).toContain('MATCH,[我] 🚀 节点选择');
+      expect(nikkiYaml).toContain('MATCH,[室友C] 🚀 节点选择');
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      HTMLAnchorElement.prototype.click = origClick;
+    }
+  }, 20000);
 });

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Copy, Download, FolderInput, Plus, RotateCcw, Trash2, Check } from "lucide-react";
 import { useForge } from "../../store/useForgeStore";
 import { downloadTextFile } from "../../store/formatters";
@@ -6,6 +6,7 @@ import { Dialog } from "../../components/ui/Dialog";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { Badge } from "../../components/ui/Badge";
+import { cn } from "../../components/ui/utils";
 
 interface ProfileManagerDialogProps {
   open: boolean;
@@ -17,12 +18,17 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
   onOpenChange
 }) => {
   const {
+    appMode,
     profileStore,
+    activeProfile,
+    nikkiWorkspace,
+    nikkiOwnerProfile,
     assembled,
     switchProfile,
     createProfile,
     renameProfile,
     deleteProfile,
+    exportNikkiProjectJson,
     importProjectJson,
     resetProject,
     pushToast
@@ -32,11 +38,35 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [exportType, setExportType] = useState<"client" | "nikki">(() =>
+    __ROUTER_EDITION__ || appMode === "nikki" ? "nikki" : "client"
+  );
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    if (open) {
+      setExportType(__ROUTER_EDITION__ || appMode === "nikki" ? "nikki" : "client");
+    }
+  }, [appMode, open]);
+
+  const activeProfileName = activeProfile?.name || "当前方案";
+
   const handleExportJson = () => {
-    downloadTextFile("mihomo-forge-project.json", JSON.stringify(assembled.project, null, 2));
-    pushToast({ level: "ok", title: "已导出工程 JSON" });
+    if (exportType === "nikki") {
+      downloadTextFile("mihomo-forge-nikki.json", exportNikkiProjectJson(true));
+      pushToast({
+        level: "ok",
+        title: "已导出 Nikki 完整工程 (mihomo-forge-nikki.json)",
+        detail: `已自动应用当前客户端方案「${activeProfileName}」合并为完整单文件。`
+      });
+      return;
+    }
+    downloadTextFile("mihomo-forge-client.json", JSON.stringify(assembled.project, null, 2));
+    pushToast({
+      level: "ok",
+      title: "已导出客户端工程 (mihomo-forge-client.json)",
+      detail: `仅包含客户端方案「${activeProfileName}」，不含 Nikki 路由配置。`
+    });
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -147,6 +177,10 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
                         {item.name}
                       </span>
                       {isActive && <Badge variant="primary">当前激活</Badge>}
+                      {nikkiWorkspace.ownerSourceMode === "profile-ref" &&
+                        nikkiOwnerProfile?.id === item.id && (
+                          <Badge variant="outline">Nikki 引用</Badge>
+                        )}
                     </div>
                   )}
                   <div className="mt-0.5 text-[11px] text-[var(--mf-ink-muted)] font-mono">
@@ -184,47 +218,89 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
         </div>
 
         {/* JSON backup & reset */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--mf-divider)] pt-3.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outlined" size="sm" onClick={handleExportJson}>
-              <Download className="h-3.5 w-3.5" />
-              导出工程 JSON
-            </Button>
-            <Button variant="outlined" size="sm" onClick={() => fileRef.current?.click()}>
-              <FolderInput className="h-3.5 w-3.5" />
-              导入工程 JSON
-            </Button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".json,application/json"
-              onChange={handleImportFile}
-              className="hidden"
-            />
+        <div className="space-y-2.5 border-t border-[var(--mf-divider)] pt-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="工程导出类型"
+                className="glass-pill inline-flex items-center gap-0.5 rounded-full p-[3px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={exportType === "client"}
+                  onClick={() => setExportType("client")}
+                  className={cn(
+                    "h-[26px] rounded-full px-2.5 text-[11.5px] font-medium transition-all duration-150 cursor-pointer whitespace-nowrap",
+                    exportType === "client"
+                      ? "bg-[var(--mf-btn-primary)] text-[var(--mf-btn-on-primary)]"
+                      : "text-on-surface-variant hover:text-on-surface"
+                  )}
+                >
+                  客户端工程
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={exportType === "nikki"}
+                  onClick={() => setExportType("nikki")}
+                  className={cn(
+                    "h-[26px] rounded-full px-2.5 text-[11.5px] font-medium transition-all duration-150 cursor-pointer whitespace-nowrap",
+                    exportType === "nikki"
+                      ? "bg-[var(--mf-btn-primary)] text-[var(--mf-btn-on-primary)]"
+                      : "text-on-surface-variant hover:text-on-surface"
+                  )}
+                >
+                  Nikki 完整工程
+                </button>
+              </div>
+
+              <Button variant="outlined" size="sm" onClick={handleExportJson}>
+                <Download className="h-3.5 w-3.5" />
+                {exportType === "nikki" ? "导出 Nikki 完整工程" : "导出客户端 JSON"}
+              </Button>
+              <Button variant="outlined" size="sm" onClick={() => fileRef.current?.click()}>
+                <FolderInput className="h-3.5 w-3.5" />
+                导入工程 JSON
+              </Button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".json,application/json"
+                aria-label="选择工程 JSON 文件"
+                onChange={handleImportFile}
+                className="hidden"
+              />
+            </div>
+
+            {confirmReset ? (
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => {
+                    resetProject();
+                    setConfirmReset(false);
+                  }}
+                >
+                  确认恢复出厂默认
+                </Button>
+                <Button variant="text" size="sm" onClick={() => setConfirmReset(false)}>
+                  取消
+                </Button>
+              </div>
+            ) : (
+              <Button variant="text" size="sm" onClick={() => setConfirmReset(true)}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                恢复出厂默认
+              </Button>
+            )}
           </div>
 
-          {confirmReset ? (
-            <div className="flex items-center gap-2">
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={() => {
-                  resetProject();
-                  setConfirmReset(false);
-                }}
-              >
-                确认恢复出厂默认
-              </Button>
-              <Button variant="text" size="sm" onClick={() => setConfirmReset(false)}>
-                取消
-              </Button>
-            </div>
-          ) : (
-            <Button variant="text" size="sm" onClick={() => setConfirmReset(true)}>
-              <RotateCcw className="h-3.5 w-3.5" />
-              恢复出厂默认
-            </Button>
-          )}
+          <p className="text-[11px] text-[var(--mf-ink-muted)]">
+            {exportType === "nikki"
+              ? `导出 Nikki 单文件工程：自动应用当前客户端方案「${activeProfileName}」并合并 Nikki 配置（mihomo-forge-nikki.json）。`
+              : `导出纯净客户端工程：仅含当前方案「${activeProfileName}」的订阅、节点、分组与规则（mihomo-forge-client.json）。`}
+          </p>
         </div>
       </div>
     </Dialog>

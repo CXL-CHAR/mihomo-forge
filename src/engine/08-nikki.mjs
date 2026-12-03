@@ -771,7 +771,7 @@ function memberDisplayName(member) {
 }
 
 function memberEntryGroupName(member) {
-  return "👤 " + memberDisplayName(member) + " · 节点选择";
+  return "[" + memberDisplayName(member) + "] " + ENTRY_GROUP_LABEL;
 }
 
 function buildMemberCarrierCandidates(p, nikki) {
@@ -931,8 +931,7 @@ function renderScopedCustomGroup(group, origName, finalName, allowedOrigRefs, gr
   return lines.join("\n");
 }
 
-function chooseGroupPrefix(member, isOwner, usedGroupNames) {
-  if (isOwner && !usedGroupNames.has(ENTRY_GROUP_LABEL)) return "";
+function chooseGroupPrefix(member, usedGroupNames) {
   const display = memberDisplayName(member);
   const candidate = "[" + display + "] ";
   if (!usedGroupNames.has(candidate + ENTRY_GROUP_LABEL)) return candidate;
@@ -949,8 +948,7 @@ function renderFullProfileGroups(srcProj, plan, usedGroupNames) {
   const codes = selectedRegionCodes(srcProj);
   const groups = customGroupsOf(srcProj);
   const blocks = [];
-  const isOwner = plan.member.role === "owner";
-  const prefix = chooseGroupPrefix(plan.member, isOwner, usedGroupNames);
+  const prefix = chooseGroupPrefix(plan.member, usedGroupNames);
 
   const origGroupNames = [ENTRY_GROUP_LABEL];
   for (const code of codes) origGroupNames.push(REGIONS[code].label);
@@ -960,7 +958,7 @@ function renderFullProfileGroups(srcProj, plan, usedGroupNames) {
 
   const groupNameMap = new Map();
   for (const orig of origGroupNames) {
-    let mapped = prefix + orig;
+    let mapped = orig.startsWith(prefix) ? orig : (prefix + orig);
     if (usedGroupNames.has(mapped)) {
       let seq = 2;
       while (usedGroupNames.has(mapped + " #" + seq)) seq += 1;
@@ -1081,11 +1079,8 @@ function renderPresetMemberGroups(rootProject, plan, usedGroupNames) {
     return [];
   }
 
-  const display = memberDisplayName(member);
-  let entryName = memberEntryGroupName(member);
-  if (usedGroupNames.has(entryName)) {
-    entryName = "👤 " + display + " (" + member.id + ") · 节点选择";
-  }
+  const prefix = chooseGroupPrefix(member, usedGroupNames);
+  const entryName = prefix + ENTRY_GROUP_LABEL;
   usedGroupNames.add(entryName);
   plan.presetEntryName = entryName;
 
@@ -1116,10 +1111,6 @@ function renderPresetMemberGroups(rootProject, plan, usedGroupNames) {
   }
 
   // regions 预设：生成带 [<成员>] 前缀的独立地区组与专属入口组
-  let prefix = "[" + display + "] ";
-  if (usedGroupNames.has(prefix + REGIONS[codes[0]].label)) {
-    prefix = "[" + display + "·" + member.id + "] ";
-  }
   const entryLines = [
     "  - name: " + q(entryName),
     "    type: select",
@@ -2393,16 +2384,20 @@ export function verifyNikkiConfig(yamlText, project) {
   const allowedCarrierMemberId = primaryHolder && primaryHolder.memberId
     ? primaryHolder.memberId
     : ((nikki.members.find((m) => m && m.role === "owner") || {}).id || "");
+  const simUsedNames = new Set();
   const disallowedEntryNames = new Set();
   const disallowedPrefixes = [];
-  for (const m of nikki.members) {
-    if (!m) continue;
+  const orderedMembers = nikki.members.filter((m) => m && m.enabled !== false)
+    .concat(nikki.members.filter((m) => m && m.enabled === false));
+  for (const m of orderedMembers) {
+    const mPrefix = chooseGroupPrefix(m, simUsedNames);
+    simUsedNames.add(mPrefix + ENTRY_GROUP_LABEL);
     if (allowedCarrierMemberId && m.id === allowedCarrierMemberId) continue;
     if (!allowedCarrierMemberId && m.role === "owner") continue;
-    disallowedEntryNames.add(memberEntryGroupName(m));
+    disallowedEntryNames.add(mPrefix + ENTRY_GROUP_LABEL);
+    disallowedEntryNames.add("👤 " + memberDisplayName(m) + " · 节点选择");
     disallowedEntryNames.add("👤 " + memberDisplayName(m) + " (" + m.id + ") · 节点选择");
-    disallowedPrefixes.push("[" + memberDisplayName(m) + "] ");
-    disallowedPrefixes.push("[" + memberDisplayName(m) + "·" + m.id + "] ");
+    disallowedPrefixes.push(mPrefix);
   }
   const holderIsMemberPreset = Boolean(
     primaryHolder && primaryHolder.memberId && primaryHolder.role !== "owner"

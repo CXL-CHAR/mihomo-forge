@@ -243,8 +243,8 @@ function makeSyntheticCarrierYaml() {
 // 1. 常量、版本号与 v1.1.0 向后兼容
 // ============================================================
 
-test("v1.3.3 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
-  assert.equal(VERSION, "1.3.3");
+test("v1.3.4 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
+  assert.equal(VERSION, "1.3.4");
   assert.deepEqual(NIKKI_PROFILE_MODES, ["standalone", "mixin"]);
   assert.deepEqual(NIKKI_PROXY_MODES, ["tproxy", "redirect-tun"]);
   assert.deepEqual(NIKKI_MEMBER_GROUP_PRESETS, ["simple", "regions"]);
@@ -276,7 +276,7 @@ test("v1.3.3 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
   const artifacts = buildArtifacts(legacy, { now: FIXED_NOW });
   assert.equal(Object.prototype.hasOwnProperty.call(artifacts, "nikki"), false);
   assert.equal(Object.prototype.hasOwnProperty.call(artifacts, "nikkiDeploy"), false);
-  assert.ok(artifacts.merge.includes("Mihomo Forge v1.3.3"));
+  assert.ok(artifacts.merge.includes("Mihomo Forge v1.3.4"));
 });
 
 // ============================================================
@@ -482,32 +482,37 @@ test("buildNikkiConfig（无 carrierYaml）：纯 provider、CNAME 自动回环�
     ["01_carrier", "02_owner_extra", "03_roommate_a", "04_roommate_b", "p_custom"]
   );
 
-  // 严格节点池隔离检查
+  // 严格节点池隔离检查 + 所有分组均带 [用户名] 前缀防止混淆
   for (const g of doc["proxy-groups"]) {
     assert.equal(g["include-all"], undefined, `${g.name} 绝不能出现 include-all`);
     assert.equal(g["include-all-providers"], undefined, `${g.name} 绝不能出现 include-all-providers`);
     assert.equal(g["include-all-proxies"], undefined, `proxies 为空时 ${g.name} 不应有 include-all-proxies`);
+    assert.match(g.name, /^\[[^\]]+\]\s+/, `Nikki 模式下所有分组必须带用户名前缀，实际为 ${g.name}`);
   }
 
-  const hkGroup = doc["proxy-groups"].find((g) => g.name === "🇭🇰 香港");
+  const ownerEntry = doc["proxy-groups"].find((g) => g.name === "[我] " + ENTRY_GROUP_LABEL);
+  assert.ok(ownerEntry, "主用户入口组必须带 [我] 前缀");
+  assert.ok(ownerEntry.proxies.includes("[我] 🇭🇰 香港"));
+
+  const hkGroup = doc["proxy-groups"].find((g) => g.name === "[我] 🇭🇰 香港");
   assert.deepEqual(hkGroup.use, ["01_carrier", "02_owner_extra", "p_custom"]);
 
   // 自定义组试图跨成员引用 03_roommate_a 时必须被收窄过滤
-  const crossGroup = doc["proxy-groups"].find((g) => g.name === "[专线] 跨员测试组");
+  const crossGroup = doc["proxy-groups"].find((g) => g.name === "[我] [专线] 跨员测试组");
   assert.deepEqual(crossGroup.use, ["02_owner_extra"]);
 
-  const rmAGroup = doc["proxy-groups"].find((g) => g.name === "👤 室友A · 节点选择");
+  const rmAGroup = doc["proxy-groups"].find((g) => g.name === "[室友A] " + ENTRY_GROUP_LABEL);
   assert.deepEqual(rmAGroup.proxies, ["DIRECT"]);
   assert.deepEqual(rmAGroup.use, ["03_roommate_a"]);
   assert.ok(rmAGroup["exclude-filter"], "simple 组应自动过滤信息节点");
 
-  const rmBEntry = doc["proxy-groups"].find((g) => g.name === "👤 室友B · 节点选择");
+  const rmBEntry = doc["proxy-groups"].find((g) => g.name === "[室友B] " + ENTRY_GROUP_LABEL);
   assert.ok(rmBEntry.proxies.includes("[室友B] 🇭🇰 香港"));
   assert.ok(rmBEntry.proxies.includes("[室友B] " + OTHER_GROUP_LABEL));
   const rmBHk = doc["proxy-groups"].find((g) => g.name === "[室友B] 🇭🇰 香港");
   assert.deepEqual(rmBHk.use, ["04_roommate_b"]);
 
-  const globalGroup = doc["proxy-groups"].find((g) => g.name === "👤 全局成员 · 节点选择");
+  const globalGroup = doc["proxy-groups"].find((g) => g.name === "[全局成员] " + ENTRY_GROUP_LABEL);
   assert.equal(globalGroup.proxies, undefined, "includeDirectToggle=false 时不加 DIRECT");
   assert.deepEqual(globalGroup.use, ["04_roommate_b"]);
 
@@ -526,17 +531,17 @@ test("buildNikkiConfig（无 carrierYaml）：纯 provider、CNAME 自动回环�
   assert.ok(!rules.some((r) => r.includes("guest_off")), "停用成员不得出现在顶层 SUB-RULE");
   assert.equal(rules[rules.length - 1], "MATCH,DIRECT");
 
-  // sub-rules 检查：owner 不重复已置顶的 DoH DIRECT；4 种 preset 各自准确
+  // sub-rules 检查：owner 不重复已置顶的 DoH DIRECT；4 种 preset 各自准确且目标带 [用户名] 前缀
   assert.ok(!doc["sub-rules"].user_me.includes("DOMAIN,doh.extra.example,DIRECT"));
-  assert.equal(doc["sub-rules"].user_me[doc["sub-rules"].user_me.length - 1], "MATCH," + ENTRY_GROUP_LABEL);
-  assert.equal(doc["sub-rules"].user_roommate_a[doc["sub-rules"].user_roommate_a.length - 1], "MATCH,👤 室友A · 节点选择");
+  assert.equal(doc["sub-rules"].user_me[doc["sub-rules"].user_me.length - 1], "MATCH,[我] " + ENTRY_GROUP_LABEL);
+  assert.equal(doc["sub-rules"].user_roommate_a[doc["sub-rules"].user_roommate_a.length - 1], "MATCH,[室友A] " + ENTRY_GROUP_LABEL);
   assert.ok(doc["sub-rules"].user_roommate_a.includes("GEOIP,CN,DIRECT"));
   assert.equal(doc["sub-rules"].user_roommate_b[doc["sub-rules"].user_roommate_b.length - 1], "MATCH,DIRECT");
-  assert.ok(doc["sub-rules"].user_roommate_b.includes("RULE-SET,proxy,👤 室友B · 节点选择"));
+  assert.ok(doc["sub-rules"].user_roommate_b.includes("RULE-SET,proxy,[室友B] " + ENTRY_GROUP_LABEL));
   assert.deepEqual(doc["sub-rules"].user_global_user, [
     "RULE-SET,private,DIRECT",
     "GEOIP,LAN,DIRECT,no-resolve",
-    "MATCH,👤 全局成员 · 节点选择"
+    "MATCH,[全局成员] " + ENTRY_GROUP_LABEL
   ]);
   assert.deepEqual(doc["sub-rules"].user_direct_user, ["MATCH,DIRECT"]);
   assert.equal(doc["sub-rules"].user_guest_off, undefined);
@@ -591,14 +596,14 @@ test("buildNikkiConfig（合体主载体 YAML）：前缀/排除/dialer-proxy �
   assert.ok(doc.rules.includes("DOMAIN,doh.extra.example,DIRECT"));
 
   // 4) 策略组隔离：仅主用户组含 include-all-proxies: true + 非主载体 use；室友组绝不含 include-all-proxies
-  const ownerHk = doc["proxy-groups"].find((g) => g.name === "🇭🇰 香港");
+  const ownerHk = doc["proxy-groups"].find((g) => g.name === "[我] 🇭🇰 香港");
   assert.equal(ownerHk["include-all-proxies"], true);
   assert.deepEqual(ownerHk.use, ["02_owner_extra", "p_custom"]);
-  const ownerInfo = doc["proxy-groups"].find((g) => g.name === INFO_GROUP_LABEL);
+  const ownerInfo = doc["proxy-groups"].find((g) => g.name === "[我] " + INFO_GROUP_LABEL);
   assert.equal(ownerInfo["include-all-proxies"], true);
   assert.deepEqual(ownerInfo.use, ["02_owner_extra", "p_custom"]);
 
-  const rmA = doc["proxy-groups"].find((g) => g.name === "👤 室友A · 节点选择");
+  const rmA = doc["proxy-groups"].find((g) => g.name === "[室友A] " + ENTRY_GROUP_LABEL);
   assert.equal(rmA["include-all-proxies"], undefined);
   assert.deepEqual(rmA.use, ["03_roommate_a"]);
   const rmBHk = doc["proxy-groups"].find((g) => g.name === "[室友B] 🇭🇰 香港");
@@ -648,11 +653,11 @@ test("buildNikkiMixin 与 buildArtifacts：正确输出 /etc/nikki/mixin.yaml �
   const missingPsnMixin = mixinYaml.replace(/  proxy-server-nameserver:\n(?:    - .*\n)+/, "");
   assert.throws(() => verifyNikkiConfig(missingPsnMixin, proj), /Mixin 叠层必须声明顶层 dns\.proxy-server-nameserver/);
 
-  const ownerHk = doc["proxy-groups"].find((g) => g.name === "🇭🇰 香港");
+  const ownerHk = doc["proxy-groups"].find((g) => g.name === "[我] 🇭🇰 香港");
   assert.equal(ownerHk["include-all-proxies"], true);
   assert.deepEqual(ownerHk.use, ["02_owner_extra", "p_custom"]);
 
-  const rmA = doc["proxy-groups"].find((g) => g.name === "👤 室友A · 节点选择");
+  const rmA = doc["proxy-groups"].find((g) => g.name === "[室友A] " + ENTRY_GROUP_LABEL);
   assert.equal(rmA["include-all-proxies"], undefined);
   assert.deepEqual(rmA.use, ["03_roommate_a"]);
   assert.equal(doc.rules[doc.rules.length - 1], "MATCH,DIRECT");
@@ -698,8 +703,8 @@ test("verifyNikkiConfig：拦截缺段、include-all 泄露、旧回环端口、
   // 非主用户分组出现 include-all-proxies: true 必报错
   const carrierYaml = buildNikkiConfig(proj, { now: FIXED_NOW, carrierYaml: makeSyntheticCarrierYaml() });
   const leakedMember = carrierYaml.replace(
-    '  - name: "👤 室友A · 节点选择"\n    type: select',
-    '  - name: "👤 室友A · 节点选择"\n    type: select\n    include-all-proxies: true'
+    `  - name: "[室友A] ${ENTRY_GROUP_LABEL}"\n    type: select`,
+    `  - name: "[室友A] ${ENTRY_GROUP_LABEL}"\n    type: select\n    include-all-proxies: true`
   );
   assert.throws(() => verifyNikkiConfig(leakedMember, proj), /成员分组.*禁止使用 include-all-proxies/);
 });
@@ -1160,7 +1165,7 @@ test("buildNikkiConfig（多方案完整导入 full）：同名订阅/自建/分
   const cDoc = parseYaml(yamlCarrier);
   assert.equal(cDoc["proxy-providers"]["01_main"], undefined, "主用户主载体已内联，不重复挂载");
   assert.ok(cDoc["proxy-providers"]["u_roommate_a__01_main"], "室友A 主订阅作为普通命名空间 proxy-provider 渲染");
-  const ownerHk = cDoc["proxy-groups"].find((g) => g.name === "🇭🇰 香港");
+  const ownerHk = cDoc["proxy-groups"].find((g) => g.name === "[我] 🇭🇰 香港");
   assert.equal(ownerHk["include-all-proxies"], true);
   assert.deepEqual(ownerHk.use, ["p_custom"]);
   const rmAHkCarrier = cDoc["proxy-groups"].find((g) => g.name === "[室友A] 🇭🇰 香港");
@@ -1202,13 +1207,13 @@ test("buildNikkiConfig（importMode: providers-only）：复用导入方案订�
   assert.ok(doc["proxy-providers"]["u_lite_mate__custom"]);
   assert.equal(doc["rule-providers"].stream, undefined, "providers-only 不合并导入方案的自定义规则集");
 
-  const liteGroup = doc["proxy-groups"].find((g) => g.name === "👤 轻量室友 · 节点选择");
+  const liteGroup = doc["proxy-groups"].find((g) => g.name === `[轻量室友] ${ENTRY_GROUP_LABEL}`);
   assert.ok(liteGroup, "providers-only + simple 应生成轻量入口组");
   assert.deepEqual(liteGroup.proxies, ["DIRECT"]);
   assert.deepEqual(liteGroup.use, ["u_lite_mate__01_main", "u_lite_mate__custom"]);
   assert.equal(doc["proxy-groups"].find((g) => g.name === "[轻量室友] 🤖 AI 服务"), undefined, "providers-only 不生成导入方案的自定义分组");
 
-  assert.equal(doc["sub-rules"].user_lite_mate[doc["sub-rules"].user_lite_mate.length - 1], "MATCH,👤 轻量室友 · 节点选择");
+  assert.equal(doc["sub-rules"].user_lite_mate[doc["sub-rules"].user_lite_mate.length - 1], `MATCH,[轻量室友] ${ENTRY_GROUP_LABEL}`);
   assert.equal(doc.hosts["node.lite.example"], "cdn.lite.example.net");
   assert.ok(doc.rules.includes("DOMAIN,doh.lite.example,DIRECT"));
 });
@@ -1244,7 +1249,7 @@ test("buildNikkiMixin（多方案导入）：主用户走远程主载体 include
   assert.ok(doc["proxy-providers"]["u_mix_mate__01_main"], "室友导入主订阅作为命名空间 proxy-provider 挂载");
   assert.ok(doc["proxy-providers"]["u_mix_mate__custom"]);
 
-  const ownerHk = doc["proxy-groups"].find((g) => g.name === "🇭🇰 香港");
+  const ownerHk = doc["proxy-groups"].find((g) => g.name === "[我] 🇭🇰 香港");
   assert.equal(ownerHk["include-all-proxies"], true);
 
   const rmHk = doc["proxy-groups"].find((g) => g.name === "[混入室友] 🇭🇰 香港");
@@ -1306,4 +1311,49 @@ test("engine-router.mjs：精简入口导出 Nikki 核心函数且屏蔽 PC 产�
   assert.equal(routerEng.buildFullConfig(proj), "");
   assert.equal(routerEng.buildOverrideScript(proj), "");
   assert.equal(routerEng.buildNikkiDeployScript(proj), "");
+});
+
+test("Nikki 同名成员与主用户分组前缀消歧：主用户 [小明] 与重名成员 [小明·mate_dup] 严格不冲突且可往返", async () => {
+  const { parsePulledNikkiState } = await import("../src/engine.mjs");
+  const proj = makeMultiUserProject();
+  proj.nikki.members = [
+    { ...proj.nikki.members[0], name: "小明" },
+    {
+      id: "mate_dup",
+      name: "小明",
+      role: "member",
+      enabled: true,
+      devices: [{ name: "Dup-Phone", ip: "192.168.10.222", mac: "", staticDhcp: false }],
+      providers: ["03_roommate_a"],
+      groupPreset: "regions",
+      rulePreset: "cn-direct",
+      includeDirectToggle: true
+    }
+  ];
+
+  const yamlText = buildNikkiConfig(proj, { now: FIXED_NOW, carrierYaml: makeSyntheticCarrierYaml() });
+  assert.equal(verifyNikkiConfig(yamlText, proj), true);
+  const doc = parseYaml(yamlText);
+
+  const ownerEntry = doc["proxy-groups"].find((g) => g.name === `[小明] ${ENTRY_GROUP_LABEL}`);
+  const dupEntry = doc["proxy-groups"].find((g) => g.name === `[小明·mate_dup] ${ENTRY_GROUP_LABEL}`);
+  const ownerHk = doc["proxy-groups"].find((g) => g.name === "[小明] 🇭🇰 香港");
+  const dupHk = doc["proxy-groups"].find((g) => g.name === "[小明·mate_dup] 🇭🇰 香港");
+
+  assert.ok(ownerEntry && dupEntry && ownerHk && dupHk, "同名主用户与成员应分别获得 [小明] 与 [小明·mate_dup] 前缀");
+  assert.equal(ownerHk["include-all-proxies"], true);
+  assert.equal(dupHk["include-all-proxies"], undefined);
+  assert.deepEqual(dupHk.use, ["03_roommate_a"]);
+  assert.equal(doc["sub-rules"].user_me[doc["sub-rules"].user_me.length - 1], `MATCH,[小明] ${ENTRY_GROUP_LABEL}`);
+  assert.equal(doc["sub-rules"].user_mate_dup[doc["sub-rules"].user_mate_dup.length - 1], `MATCH,[小明·mate_dup] ${ENTRY_GROUP_LABEL}`);
+
+  const pulled = parsePulledNikkiState({ profileYaml: yamlText });
+  assert.equal(pulled.ok, true);
+  assert.equal(pulled.nikki.members.length, 2);
+  const pulledOwner = pulled.nikki.members.find((m) => m.id === "me");
+  const pulledDup = pulled.nikki.members.find((m) => m.id === "mate_dup");
+  assert.equal(pulledOwner.name, "小明");
+  assert.equal(pulledDup.name, "小明");
+  assert.deepEqual(pulledDup.providers, ["03_roommate_a"]);
+  assert.equal(pulled.ownerProjectPatch.ruleItems[pulled.ownerProjectPatch.ruleItems.length - 1].raw, `MATCH,${ENTRY_GROUP_LABEL}`);
 });

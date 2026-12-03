@@ -16,11 +16,11 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
 
     <!-- 产品版本：窗口标题、%LOCALAPPDATA%\MihomoForge\app-<version> 目录名都取这里 -->
-    <Version>1.3.3</Version>
-    <AssemblyVersion>1.3.3.0</AssemblyVersion>
-    <FileVersion>1.3.3.0</FileVersion>
-    <InformationalVersion>1.3.3</InformationalVersion>
-    <!-- 不要自动追加 +<git commit>，版本号保持 1.3.3 -->
+    <Version>1.3.4</Version>
+    <AssemblyVersion>1.3.4.0</AssemblyVersion>
+    <FileVersion>1.3.4.0</FileVersion>
+    <InformationalVersion>1.3.4</InformationalVersion>
+    <!-- 不要自动追加 +<git commit>，版本号保持 1.3.4 -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Mihomo Forge</Product>
 
