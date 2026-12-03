@@ -1,8 +1,10 @@
 # 前端与测试依赖目录
 node_modules/
 
-# 前端单文件构建产物（通过 npm run build 本地生成，供桌面壳嵌入）
+# 前端单文件构建产物（通过 npm run build / build:router 本地生成）
 dist/
+dist-router/
+openwrt/luci-app-mihomo-forge/root/usr/share/mihomo-forge/
 
 # 生成器输出目录（node src/cli.mjs gen ... -o out 的产物）
 out/

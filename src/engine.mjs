@@ -131,6 +131,7 @@ export {
 export {
   buildNikkiConfig,
   buildNikkiMixin,
+  buildNikkiDeclarativeSpec,
   buildNikkiDeployScript,
   verifyNikkiConfig
 } from "./engine/08-nikki.mjs";

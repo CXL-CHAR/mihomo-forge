@@ -2,6 +2,30 @@
 
 版本规则（遵循语义化版本）：**破坏性变更升 major，功能新增升 minor，修复与调优升 patch**。技术架构与工程规范详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
+## [1.3.3] — 2026-12-03
+
+修复桌面端 Nikki 模式拉取/应用路由器配置可能覆写客户端主订阅地址的问题：将 **Nikki 路由器配置彻底独立存储为 `nikki-workspace.json`** 并以只读引用关联客户端方案；同时新增面向嵌入式 OpenWrt / ImmortalWrt 路由器的低内存高性能专版 **`luci-app-mihomo-forge`**。
+
+### 修复与架构解耦（桌面端独立 Nikki 工作区）
+
+- **Nikki 配置独立持久化（`desktop/WorkspaceStore.cs`、`desktop/MainForm.cs`、`web/src/store/useForgeStore.tsx`）**：
+  - 新增独立持久化文件 `%LOCALAPPDATA%\MihomoForge\nikki-workspace.json`（搭配独立消息 `nikki-workspace-save` 与 `.bak` 滚动备份），`workspace.json` 不再混入 `nikki` 字段；旧版升级启动时自动无损迁移。
+  - Nikki 主用户通过 `ownerProfileId` **只读引用**客户端方案库中的任意方案（支持在「成员与方案」直接切换引用的客户端方案，及独立导入/导出 Nikki 配置 JSON），所有 Nikki 成员、设备、网络参数修改绝不回写任何客户端方案。
+- **彻底修复拉取/应用路由器配置污染客户端主订阅 URL**：
+  - `RouterPullDialog` 默认关闭主用户快照覆写（`syncOwnerProject = false`），即使显式开启「主用户改用路由器拉取快照」，快照也仅保存在独立的 `nikki-workspace.json` 中，且自动通过 `preserveRealProviderUrls()` 保留参考客户端方案的真实 `https://` 订阅链接，杜绝 `carrier.local.invalid/inline-pulled` 或路由器内置路径污染客户端配置。
+  - 隔离跨方案切换/拉取/删除/重置时的内存主载体 YAML 缓存（`nikkiCarrierYaml`），避免不同方案间串扰。
+  - 补齐端到端隔离回归测试（`web/src/__tests__/app.test.tsx`，16 项 UI 闭环测试全通过）。
+
+### 新增（OpenWrt 低内存路由器专版 `luci-app-mihomo-forge`）
+
+- **精简前端与预压缩构建（`vite.router.config.ts`、`src/engine-router.mjs`、`web/src/router/`、`scripts/build-router.mjs`）**：
+  - 以编译期常量 `__ROUTER_EDITION__` + 轻量纯 React Shims 彻底剔除 CodeMirror、Motion、Radix UI、`tailwind-merge`、PC 产物渲染与桌面 SSH 逻辑，构建期 `gzip -9` 预压缩并启用体积硬预算校验（首屏 `≤ 185 KB gz`、全站 `≤ 265 KB gz`）。
+  - 收敛为 6 项扁平导航、显式「保存到路由器」防 SPI-NAND 磨损，节点缓存仅存于浏览器 `sessionStorage` 不落盘 `/overlay`。
+- **原生 `uhttpd-mod-ucode` 零常驻内存后端（`router/ucode/`、`openwrt/luci-app-mihomo-forge/`）**：
+  - 按请求执行、空闲 0 MB 常驻内存，支持 `.gz` 静态直出 + `ETag`/`304`；复用 LuCI `sysauth` + `ubus` ACL（`uci nikki write`）+ `X-Forge-Token` CSRF 双重鉴权。
+  - 基于 `ucode-mod-rtnl` 与 `/proc` 零 fork 采集在线邻居与 RAM/ZRAM/Overlay/PPE 健康遥测；支持 `local-cache` 零流量刷新、`flock` + `GOGC=20 mihomo -t` 低内存预检，以及基于 `buildNikkiDeclarativeSpec()` 的声明式 5 阶段原子应用与滚动双快照回滚（`40/40` `ucode` 单元测试通过）。
+- **版本同步**：全仓库（含 `openwrt/luci-app-mihomo-forge`）版本号统一同步至 `v1.3.3`。
+
 ## [1.3.2] — 2026-12-02
 
 修复 **Nikki Mixin 叠层模式**配合远程主订阅（含自定义 `hosts` 与回环 DNS 端口）时，其余外部订阅命中 Fake-IP 或失效回环端口导致测速超时的问题，并在桌面端推送预检与一键回滚链路补齐完整闭环。

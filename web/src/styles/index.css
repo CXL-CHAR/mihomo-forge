@@ -453,40 +453,6 @@ body,
   background-color: var(--md-sys-color-outline);
 }
 
-/* View Transitions circular theme switch ripple */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-
-::view-transition-old(root) {
-  z-index: 1;
-}
-
-::view-transition-new(root) {
-  z-index: 9999;
-}
-
-/* CodeMirror integration */
-.cm-editor {
-  height: 100%;
-  font-family: var(--font-mono) !important;
-  font-size: 12.5px;
-  background-color: transparent !important;
-}
-
-.cm-editor.cm-focused {
-  outline: none !important;
-}
-
-.cm-gutters {
-  background-color: transparent !important;
-  border-right: 1px solid var(--mf-divider) !important;
-  color: var(--mf-ink-muted) !important;
-  opacity: 0.85;
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

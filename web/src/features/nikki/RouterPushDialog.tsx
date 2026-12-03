@@ -46,6 +46,7 @@ export const RouterPushDialog: React.FC<RouterPushDialogProps> = ({ open, onOpen
     validation,
     nikkiCarrierYaml,
     routerConfig,
+    routerHealth,
     routerPushState,
     pushRouterDeploy,
     rollbackRouterDeploy,
@@ -118,12 +119,16 @@ export const RouterPushDialog: React.FC<RouterPushDialogProps> = ({ open, onOpen
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="一键推送并安全应用到路由器"
-      description="全程 5 阶段事务式部署：自动备份 → SHA256 传输 → 远端 mihomo -t 预检 → 原子替换 → 实机回验；预检不通过绝不改动线上配置。"
+      title={__ROUTER_EDITION__ ? "一键备份并应用到本机路由器" : "一键推送并安全应用到路由器"}
+      description={
+        __ROUTER_EDITION__
+          ? "全程 5 阶段声明式原子应用：本机压缩快照 → 写入校验 → GOGC=20 低内存 mihomo -t 预检 → 原生 UCI 提交与重启 → 实机回验；预检不通过绝不改动线上配置。"
+          : "全程 5 阶段事务式部署：自动备份 → SHA256 传输 → 远端 mihomo -t 预检 → 原子替换 → 实机回验；预检不通过绝不改动线上配置。"
+      }
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-3.5">
-        {!hasBridge && (
+        {!__ROUTER_EDITION__ && !hasBridge && (
           <div className="rounded-[12px] border border-warning/30 bg-warning-container/40 p-3.5 flex items-start gap-2.5 text-xs">
             <MonitorOff className="h-4 w-4 text-warning shrink-0 mt-0.5" />
             <div className="space-y-0.5">
@@ -144,18 +149,22 @@ export const RouterPushDialog: React.FC<RouterPushDialogProps> = ({ open, onOpen
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--mf-ink-primary)]">
               <Router className="h-4 w-4 text-[var(--mf-ink-secondary)]" />
-              <span>推送变更确认</span>
+              <span>{__ROUTER_EDITION__ ? "应用变更确认" : "推送变更确认"}</span>
               <Badge variant="outline" className="font-mono">
-                {routerConfig.username}@{routerConfig.host}:{routerConfig.port}
+                {__ROUTER_EDITION__
+                  ? routerHealth?.host || "本机路由器"
+                  : `${routerConfig.username}@${routerConfig.host}:${routerConfig.port}`}
               </Badge>
             </div>
-            <Button
-              variant="text"
-              size="sm"
-              onClick={() => setRouterConnectOpen(true)}
-            >
-              修改连接设置
-            </Button>
+            {!__ROUTER_EDITION__ && (
+              <Button
+                variant="text"
+                size="sm"
+                onClick={() => setRouterConnectOpen(true)}
+              >
+                修改连接设置
+              </Button>
+            )}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">

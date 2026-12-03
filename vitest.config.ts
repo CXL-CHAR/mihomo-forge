@@ -6,6 +6,9 @@ const ROOT = import.meta.dirname;
 
 export default defineConfig({
   plugins: [react()],
+  define: {
+    __ROUTER_EDITION__: JSON.stringify(false)
+  },
   resolve: {
     alias: {
       "@": path.resolve(ROOT, "web/src"),
@@ -16,11 +19,6 @@ export default defineConfig({
     environment: "happy-dom",
     globals: true,
     setupFiles: [path.resolve(ROOT, "web/src/__tests__/setup.ts")],
-    include: ["web/src/**/*.test.{ts,tsx}"],
-    server: {
-      deps: {
-        inline: [/@material\/material-color-utilities/]
-      }
-    }
+    include: ["web/src/**/*.test.{ts,tsx}"]
   }
 });

@@ -1,0 +1,14 @@
+{
+	"admin/services/mihomo-forge": {
+		"title": "Mihomo Forge",
+		"order": 25,
+		"action": {
+			"type": "view",
+			"path": "mihomo-forge/index"
+		},
+		"depends": {
+			"acl": [ "luci-app-mihomo-forge" ],
+			"uci": { "nikki": true }
+		}
+	}
+}

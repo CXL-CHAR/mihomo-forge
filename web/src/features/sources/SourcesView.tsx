@@ -412,20 +412,35 @@ export const SourcesView: React.FC = () => {
                     <span className="text-[12px] text-[var(--mf-ink-secondary)] shrink-0">
                       拉取代理
                     </span>
-                    <div className="w-40">
+                    <div className="w-44">
                       <Select
                         aria-label="订阅拉取代理模式"
                         value={fetchSettings.proxyMode}
                         onValueChange={(v) =>
                           setFetchSettings({
-                            proxyMode: v === "direct" || v === "custom" ? v : "system"
+                            proxyMode:
+                              v === "direct" ||
+                              v === "custom" ||
+                              v === "local-cache" ||
+                              v === "nikki"
+                                ? v
+                                : "system"
                           })
                         }
-                        options={[
-                          { value: "system", label: "跟随系统代理" },
-                          { value: "direct", label: "直连（不用代理）" },
-                          { value: "custom", label: "自定义代理" }
-                        ]}
+                        options={
+                          __ROUTER_EDITION__
+                            ? [
+                                { value: "local-cache", label: "本机 Nikki 缓存 (0流量)" },
+                                { value: "nikki", label: "经 Nikki 本地代理" },
+                                { value: "direct", label: "路由器直连" },
+                                { value: "custom", label: "自定义代理" }
+                              ]
+                            : [
+                                { value: "system", label: "跟随系统代理" },
+                                { value: "direct", label: "直连（不用代理）" },
+                                { value: "custom", label: "自定义代理" }
+                              ]
+                        }
                       />
                     </div>
                   </div>

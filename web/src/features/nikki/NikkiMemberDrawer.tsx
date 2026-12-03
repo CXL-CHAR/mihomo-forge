@@ -51,6 +51,7 @@ interface NikkiMemberDrawerProps {
 export const NikkiMemberDrawer: React.FC<NikkiMemberDrawerProps> = ({ index, onClose }) => {
   const {
     ui,
+    nikkiOwnerUi,
     assembled,
     profileStore,
     activeProfileId,
@@ -64,7 +65,7 @@ export const NikkiMemberDrawer: React.FC<NikkiMemberDrawerProps> = ({ index, onC
 
   const member = index != null ? ui.nikki.members[index] ?? null : null;
   const isOwner = member?.role === "owner";
-  const carrierId = ui.carrierProvider.trim();
+  const carrierId = nikkiOwnerUi.carrierProvider.trim();
   const hasImported = Boolean(member?.importedProject);
   const effectiveImportMode: NikkiMemberImportMode =
     member?.importMode === "providers-only" ? "providers-only" : "full";
@@ -102,7 +103,7 @@ export const NikkiMemberDrawer: React.FC<NikkiMemberDrawerProps> = ({ index, onC
 
   const availableProviders = useMemo(() => {
     const items: Array<{ id: string; label: string; isCarrier: boolean; hasDoh: boolean; isCustom?: boolean }> = [];
-    for (const p of ui.providers) {
+    for (const p of nikkiOwnerUi.providers) {
       const pid = p.id.trim();
       if (!pid) continue;
       items.push({
@@ -112,17 +113,17 @@ export const NikkiMemberDrawer: React.FC<NikkiMemberDrawerProps> = ({ index, onC
         hasDoh: Boolean(p.extraProxyDns && Object.keys(p.extraProxyDns).length > 0)
       });
     }
-    if (ui.customNodes.length > 0) {
+    if (nikkiOwnerUi.customNodes.length > 0) {
       items.push({
         id: "p_custom",
-        label: `自建节点池 (p_custom · ${ui.customNodes.length} 个)`,
+        label: `自建节点池 (p_custom · ${nikkiOwnerUi.customNodes.length} 个)`,
         isCarrier: false,
         hasDoh: false,
         isCustom: true
       });
     }
     return items;
-  }, [carrierId, ui.customNodes.length, ui.providers]);
+  }, [carrierId, nikkiOwnerUi.customNodes.length, nikkiOwnerUi.providers]);
 
   const validProviderSet = useMemo(
     () => new Set(availableProviders.map((x) => x.id)),

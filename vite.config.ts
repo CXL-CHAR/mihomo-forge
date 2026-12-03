@@ -13,6 +13,9 @@ export default defineConfig({
     tailwindcss(),
     viteSingleFile({ removeViteModuleLoader: true })
   ],
+  define: {
+    __ROUTER_EDITION__: JSON.stringify(false)
+  },
   resolve: {
     alias: {
       "@": path.resolve(ROOT, "web/src"),

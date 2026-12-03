@@ -1,4 +1,4 @@
-import { postDesktopMessage } from "../bridge/desktop";
+import { postHostMessage } from "../bridge/transport";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -283,12 +283,14 @@ export function applyThemeDom(seedHex: string, mode: ThemeMode): { isDark: boole
     /* ignore */
   }
 
-  postDesktopMessage({
-    type: "theme-change",
-    dark: isDark,
-    mode,
-    bg: surfaceHex
-  });
+  if (!__ROUTER_EDITION__) {
+    postHostMessage({
+      type: "theme-change",
+      dark: isDark,
+      mode,
+      bg: surfaceHex
+    });
+  }
 
   return { isDark, surfaceHex };
 }
@@ -303,6 +305,7 @@ export function applyM3Theme(
     startViewTransition?: (cb: () => void) => { ready: Promise<void> };
   };
   if (
+    !__ROUTER_EDITION__ &&
     origin &&
     !reducedMotion &&
     typeof docAny.startViewTransition === "function" &&

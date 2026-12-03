@@ -293,6 +293,21 @@ declare module "@engine" {
     options?: { now?: Date; carrierYaml?: string }
   ): string;
   export function buildNikkiMixin(project: unknown, options?: { now?: Date }): string;
+  export interface NikkiDeclarativeSpec {
+    profileMode: "standalone" | "mixin";
+    proxyMode: "tproxy" | "redirect-tun";
+    dnsListenPort: number;
+    ipv6: boolean;
+    routerProxy: boolean;
+    disableFlowOffload: boolean;
+    profileFileName: string;
+    geoipMmdbUrl: string;
+    hookFallbackDns: string[];
+    bootstrapDns: string[];
+    staticDhcpEntries: Array<{ name: string; mac: string; ip: string }>;
+    memberWhitelists: Array<{ id: string; name: string; ips: string[] }>;
+  }
+  export function buildNikkiDeclarativeSpec(project: unknown): NikkiDeclarativeSpec;
   export function buildNikkiDeployScript(project: unknown, options?: { now?: Date }): string;
   export function verifyNikkiConfig(yamlText: string, project: unknown): void;
 

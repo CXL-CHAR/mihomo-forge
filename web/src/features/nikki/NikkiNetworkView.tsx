@@ -42,6 +42,7 @@ export const NikkiNetworkView: React.FC = () => {
   const {
     hasBridge,
     ui,
+    nikkiOwnerUi,
     validation,
     nikkiCarrierYaml,
     hasFetchedCarrierRaw,
@@ -60,11 +61,11 @@ export const NikkiNetworkView: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nikki = ui.nikki;
-  const rootCarrierId = ui.carrierProvider.trim();
+  const rootCarrierId = nikkiOwnerUi.carrierProvider.trim();
 
   const effectiveCarrierLabel = useMemo(() => {
     if (rootCarrierId) {
-      const prov = ui.providers.find((p) => p.id.trim() === rootCarrierId);
+      const prov = nikkiOwnerUi.providers.find((p) => p.id.trim() === rootCarrierId);
       return prov?.name?.trim() || rootCarrierId;
     }
     for (const m of nikki.members) {
@@ -78,7 +79,7 @@ export const NikkiNetworkView: React.FC = () => {
       }
     }
     return "";
-  }, [nikki.members, rootCarrierId, ui.providers]);
+  }, [nikki.members, nikkiOwnerUi.providers, rootCarrierId]);
 
   const networkIssues = useMemo(() => {
     const filterFn = (msg: string) => isNikkiIssue(msg) && guessNikkiFixNav(msg) === "nikki-network";

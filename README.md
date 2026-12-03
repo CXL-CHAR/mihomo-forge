@@ -2,7 +2,7 @@
 
 面向 **mihomo 内核**（兼容 **Clash Verge Rev** 与 **FlClash**）的 Windows 原生多订阅配置工作台。基于 **.NET 10 WinForms + WebView2** 与 **React 19 + TypeScript + Tailwind CSS v4 + 极简黑白灰轻液态玻璃设计系统**构建，将多份 YAML/JSON 代理订阅（含自定义 `hosts` 与节点专属 DoH 订阅）及 9 种协议自建节点聚合到一个配置面板中，输出可校验、可覆写的完整配置或扩展脚本。
 
-> **当前版本：v1.3.2** · 技术架构与工程规范见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · 用户指南见 [docs/使用说明.md](docs/使用说明.md) · 更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本：v1.3.3** · 技术架构与工程规范见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · 用户指南见 [docs/使用说明.md](docs/使用说明.md) · 更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -14,7 +14,10 @@
 - **Nikki 路由器多人隔离与桌面 SSH 双向同步（v1.2.0 ~ v1.3.0）**：
   - 面向 **OpenWrt + Nikki（mihomo 单核）** 家庭/宿舍路由器透明代理：支持按成员一键从本地方案导入或导入工程 `.json`（可选 `full` 完整方案或 `providers-only` 仅订阅），引擎自动完成重名订阅/自建节点/策略组零冲突命名隔离与 `rule-providers` 共享去重，并生成 `lan_access_control` 纯白名单（未登记设备 100% 旁路直连）与 `SUB-RULE` 隔离分流链（禁止 `include-all` / `include-all-providers` 跨成员串流）。
   - 支持 **`standalone` 单文件**（`forge-nikki.yaml`，支持导入/缓存主载体 YAML 一键合体并自动将 `127.0.0.1:7874` 等回环 DNS 端口改写对齐至 `dnsListenPort`）与 **`mixin` 混入**（`nikki-mixin.yaml`）两种输出形态，以及幂等 OpenWrt 部署脚本 `nikki-deploy.sh`。
-  - **桌面版直接 SSH 闭环（v1.3.0 新增）**：`MihomoForge.exe` 内置托管 `SSH.NET`（Dropbear 兼容分片 Base64+SHA256 传输、DPAPI 本机加密保存凭据、TOFU SHA256 指纹校验），支持**实时发现路由器在线设备**、**无损拉取当前路由器 Nikki 配置继续编辑**（`09-nikki-pull.mjs`）、**5 阶段远端 `mihomo -t` 预检安全推送**与**一键回滚**。
+  - **桌面版直接 SSH 闭环与独立 Nikki 工作区（v1.3.0 ~ v1.3.3）**：`MihomoForge.exe` 内置托管 `SSH.NET`（Dropbear 兼容分片 Base64+SHA256 传输、DPAPI 本机加密保存凭据、TOFU SHA256 指纹校验），支持**实时发现路由器在线设备**、**无损拉取当前路由器 Nikki 配置继续编辑**（`09-nikki-pull.mjs`）、**5 阶段远端 `mihomo -t` 预检安全推送**与**一键回滚**。Nikki 配置独立持久化于 `%LOCALAPPDATA%\MihomoForge\nikki-workspace.json`，通过只读引用绑定客户端方案（支持自由切换引用方案与独立导出/导入），从架构上杜绝路由器拉取/应用覆盖客户端真实主订阅 URL。
+- **OpenWrt 低内存路由器专版（`luci-app-mihomo-forge`，v1.3.3 新增）**：
+  - 专为 **512 MB RAM / 128 MiB SPI-NAND** 嵌入式 OpenWrt / ImmortalWrt 路由器裁剪设计：后端基于 **`uhttpd-mod-ucode`** 原生按需运行（**0 MB 空闲常驻内存**、零进程泄漏），复用 LuCI `sysauth` + `ubus` ACL + `X-Forge-Token` CSRF 鉴权，以 Netlink（`ucode-mod-rtnl`）与 `/proc` 零 fork 采集设备与 RAM/ZRAM/Overlay 健康遥测。
+  - 前端移除 CodeMirror、Motion、Radix UI、桌面 SSH 及 PC 客户端导出代码，构建期 `gzip -9` 预压缩（首屏 `≤ 185 KB gz`、全站 `≤ 265 KB gz`）；支持 `local-cache` 零流量刷新、`GOGC=20` + `flock` 低内存 `mihomo -t` 预检、声明式 JSON 原子应用/回滚（最多保留 2 份压缩快照）及显式保存防 SPI-NAND 磨损。
 - **多订阅聚合、主订阅覆写、`hosts` 与专属 DNS 共存**：
   - 完整兼容 **YAML 与 JSON 格式 Clash 订阅**，支持 `ss`/`vmess`/`vless`/`trojan`/`hysteria2`/`tuic`/`anytls`/`socks5`/`http` 共 **9 种协议**自建节点（含 `anytls://` 分享链接 / Base64 / Clash JSON & YAML 批量导入及 `dialer-proxy` 前置链式代理）。
   - **主订阅覆写模式（`forge-override.js`）**：无损保留主订阅自带的 `hosts`、`dns`、`fake-ip-filter` 与原节点，按当次 `hosts` 动态写入 `dns.proxy-server-nameserver-policy` 并合并 `providers[].extraHosts`；同时支持一键同步其余订阅的**节点专属 DoH/DoT（`providers[].extraProxyDns`）**，按需补齐 `default-nameserver` 并在规则头部去重写入 `DOMAIN,<doh-host>,DIRECT`，实现自定义 `hosts` 主订阅与专属 DoH 订阅无损共存、避免落入 Fake-IP 超时或解析死循环。
@@ -35,7 +38,7 @@
 ### 方式一：直接使用桌面版（Windows x64）
 
 1. 确保本机已安装 **.NET 10 Desktop Runtime** 与 **WebView2 Runtime**（Windows 11 通常自带 WebView2）。
-2. 从源码构建或获取 Release 中的 `MihomoForge.exe`，工程与多方案自动持久化于 `%LOCALAPPDATA%\MihomoForge\workspace.json`。
+2. 从源码构建或获取 Release 中的 `MihomoForge.exe`，客户端工程自动持久化于 `%LOCALAPPDATA%\MihomoForge\workspace.json`，Nikki 路由器配置独立保存于 `%LOCALAPPDATA%\MihomoForge\nikki-workspace.json`（旧版升级自动无损迁移）。
 3. 完整配置教程、三路客户端导入方法与常见问答见 [docs/使用说明.md](docs/使用说明.md)。
 
 ### 方式二：从源码构建与开发
@@ -62,6 +65,9 @@ node src/cli.mjs check examples/project.nikki.sample.json
 node src/cli.mjs gen examples/project.nikki.sample.json --nikki -o out
 node src/cli.mjs gen examples/project.nikki.sample.json --nikki --carrier-file carrier.yaml -o out
 
+# 构建路由器专版精简前端与 OpenWrt 包目录（预压缩 .gz + 体积预算校验）
+npm run stage:openwrt
+
 # 构建并发布 .NET 10 Windows x64 单文件桌面 exe（发布前须先运行 npm run build）
 dotnet publish desktop/MihomoForge.Desktop.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o desktop/publish
 pwsh -File desktop/smoke.ps1
@@ -83,12 +89,14 @@ pwsh -File desktop/smoke.ps1
 ## 目录结构
 
 ```
-src/         engine.mjs · engine/*.mjs（9 模块纯 ESM 配置引擎）· cli.mjs（命令行工具）
-web/         React 19 + TypeScript + Tailwind CSS v4 + 极简黑白灰轻液态玻璃前端工作台源码
+src/         engine.mjs · engine-router.mjs · engine/*.mjs（9 模块纯 ESM 配置引擎）· cli.mjs（命令行工具）
+web/         React 19 + TypeScript + Tailwind CSS v4 + 桌面/路由器双入口前端源码
 desktop/     .NET 10 WinForms + WebView2 + SSH.NET 桌面宿主源码与发布脚本
+router/      OpenWrt uhttpd-mod-ucode 原生零常驻内存路由器后端与 ucode 单元测试
+openwrt/     luci-app-mihomo-forge OpenWrt / ImmortalWrt 打包定义与 LuCI 入口
 examples/    示例工程配置（project.sample.json · project.nikki.sample.json）
 tests/       引擎与 CLI 单元测试（tests/engine.test.mjs · tests/nikki.test.mjs · tests/nikki-pull.test.mjs + fixtures）
-scripts/     构建产物校验脚本（verify-dist.mjs）
+scripts/     构建与校验脚本（verify-dist.mjs · build-router.mjs · stage-openwrt-pkg.mjs）
 docs/        架构规范 · 使用说明 · CLI 示例输出样本（docs/samples/）
 ```
 

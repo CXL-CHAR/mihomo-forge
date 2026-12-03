@@ -26,6 +26,7 @@ export const RouterPullDialog: React.FC<RouterPullDialogProps> = ({ open, onOpen
   const {
     hasBridge,
     routerConfig,
+    routerHealth,
     routerPullLoading,
     routerPullError,
     routerPullPayload,
@@ -35,7 +36,7 @@ export const RouterPullDialog: React.FC<RouterPullDialogProps> = ({ open, onOpen
     setRouterConnectOpen
   } = useForge();
 
-  const [syncOwnerProject, setSyncOwnerProject] = useState(true);
+  const [syncOwnerProject, setSyncOwnerProject] = useState(false);
   const [newProfileName, setNewProfileName] = useState("");
 
   const handleApplyCurrent = () => {
@@ -68,7 +69,7 @@ export const RouterPullDialog: React.FC<RouterPullDialogProps> = ({ open, onOpen
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-3.5">
-        {!hasBridge && (
+        {!__ROUTER_EDITION__ && !hasBridge && (
           <div className="rounded-[12px] border border-warning/30 bg-warning-container/40 p-3.5 flex items-start gap-2.5 text-xs">
             <MonitorOff className="h-4 w-4 text-warning shrink-0 mt-0.5" />
             <div className="space-y-0.5">
@@ -86,19 +87,25 @@ export const RouterPullDialog: React.FC<RouterPullDialogProps> = ({ open, onOpen
         <div className="glass-surface-subtle flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] p-3">
           <div className="flex items-center gap-2 min-w-0 text-xs">
             <Router className="h-4 w-4 text-[var(--mf-ink-secondary)] shrink-0" />
-            <span className="font-medium text-[var(--mf-ink-primary)]">目标路由器：</span>
+            <span className="font-medium text-[var(--mf-ink-primary)]">
+              {__ROUTER_EDITION__ ? "本机路由器：" : "目标路由器："}
+            </span>
             <Badge variant="outline" className="font-mono">
-              {routerConfig.username}@{routerConfig.host}:{routerConfig.port}
+              {__ROUTER_EDITION__
+                ? routerHealth?.host || "本机 Nikki"
+                : `${routerConfig.username}@${routerConfig.host}:${routerConfig.port}`}
             </Badge>
           </div>
           <div className="flex items-center gap-1.5">
-            <Button
-              variant="outlined"
-              size="sm"
-              onClick={() => setRouterConnectOpen(true)}
-            >
-              连接设置
-            </Button>
+            {!__ROUTER_EDITION__ && (
+              <Button
+                variant="outlined"
+                size="sm"
+                onClick={() => setRouterConnectOpen(true)}
+              >
+                连接设置
+              </Button>
+            )}
             <Button
               variant="filled"
               size="sm"
@@ -247,15 +254,15 @@ export const RouterPullDialog: React.FC<RouterPullDialogProps> = ({ open, onOpen
               <div className="glass-surface-subtle rounded-[12px] p-3.5 flex flex-col justify-between gap-3">
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-[var(--mf-ink-primary)]">
-                    方式 A：更新到当前 Nikki 工作台
+                    方式 A：更新到独立 Nikki 配置（推荐）
                   </div>
                   <p className="text-[11px] text-[var(--mf-ink-muted)] leading-relaxed">
-                    直接更新当前方案的 Nikki 成员、设备、网络参数与主载体缓存，其他客户端本地方案保持原样。
+                    仅写入独立 Nikki 配置（<code className="font-mono">nikki-workspace.json</code>），更新成员、设备与网络参数；<strong>绝不修改任何客户端方案或真实订阅地址</strong>。
                   </p>
                   <label className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--mf-divider)] bg-[var(--mf-card-bg)] px-2.5 py-2 text-[11px] cursor-pointer">
-                    <span className="text-[var(--mf-ink-primary)]">同步主用户订阅、规则与主载体</span>
+                    <span className="text-[var(--mf-ink-primary)]">主用户改用路由器拉取快照（独立存储，不影响客户端）</span>
                     <Switch
-                      aria-label="同步主用户订阅与规则到当前工作台"
+                      aria-label="主用户改用路由器拉取快照"
                       checked={syncOwnerProject}
                       onCheckedChange={setSyncOwnerProject}
                     />
@@ -269,10 +276,10 @@ export const RouterPullDialog: React.FC<RouterPullDialogProps> = ({ open, onOpen
               <div className="glass-surface-subtle rounded-[12px] p-3.5 flex flex-col justify-between gap-3">
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-[var(--mf-ink-primary)]">
-                    方式 B：另存为新本地方案后再编辑
+                    方式 B：另存为新客户端方案并由 Nikki 引用
                   </div>
                   <p className="text-[11px] text-[var(--mf-ink-muted)] leading-relaxed">
-                    新建独立本地方案承载拉取结果并切换过去，零风险试改，不改动现有任何方案。
+                    新建独立客户端方案（自动保留已匹配的真实订阅链接）并让 Nikki 引用，原有客户端方案保持原样。
                   </p>
                   <Input
                     aria-label="新本地方案名称"

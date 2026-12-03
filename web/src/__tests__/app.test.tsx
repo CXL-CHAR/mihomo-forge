@@ -37,14 +37,14 @@ function setupMockWebView() {
   return { posted, emit };
 }
 
-describe("Mihomo Forge v1.3.2 UI", () => {
+describe("Mihomo Forge v1.3.3 UI", () => {
   it("独立网页模式下支持 M3 莫奈主题切换、订阅/节点/分组/规则配置与产物生成", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     // 1) 版本号与初始界面
     const verEl = document.getElementById("app-version");
-    expect(verEl?.textContent).toBe("v1.3.2");
+    expect(verEl?.textContent).toBe("v1.3.3");
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
 
     // 2) 极简黑白灰外观切换（浅色 -> 深色）
@@ -1811,4 +1811,255 @@ describe("Mihomo Forge v1.3.2 UI", () => {
       expect(flagEl).not.toBeNull();
     }
   }, 15000);
+
+  it("独立 Nikki 配置（nikki-workspace.json）隔离保护：拉取内联路由器配置绝不覆盖客户端真实主订阅 URL，并支持按引用切换主用户客户端方案", async () => {
+    const user = userEvent.setup();
+    const { posted, emit } = setupMockWebView();
+
+    render(<App />);
+
+    const homeDraft = {
+      v: 1,
+      savedAt: "2026-12-03T00:00:00Z",
+      carrierProvider: "01_carrier",
+      providers: [
+        {
+          id: "01_carrier",
+          name: "家里主机场",
+          url: "https://real-home.example.com/sub",
+          ua: "clash-verge/v2.0.0",
+          interval: "3600",
+          prefix: "[Home] ",
+          excludeFilter: ""
+        }
+      ],
+      customNodes: [],
+      ruleItems: []
+    };
+    const workDraft = {
+      v: 1,
+      savedAt: "2026-12-03T00:00:00Z",
+      carrierProvider: "01_work",
+      providers: [
+        {
+          id: "01_work",
+          name: "办公主机场",
+          url: "https://real-work.example.com/sub",
+          ua: "clash-verge/v2.0.0",
+          interval: "3600",
+          prefix: "[Work] ",
+          excludeFilter: ""
+        }
+      ],
+      customNodes: [],
+      ruleItems: []
+    };
+
+    await emit({
+      type: "workspace-loaded",
+      workspaceJson: JSON.stringify({
+        v: 1,
+        updatedAt: "2026-12-03T00:00:00Z",
+        profileStore: {
+          v: 1,
+          activeId: "prof_home",
+          items: [
+            { id: "prof_home", name: "主力回家方案", data: homeDraft, updatedAt: "2026-12-03T00:00:00Z" },
+            { id: "prof_work", name: "办公备用方案", data: workDraft, updatedAt: "2026-12-03T00:00:00Z" }
+          ]
+        },
+        draft: homeDraft
+      }),
+      nikkiWorkspaceJson: "",
+      nodeCacheJson: "",
+      dataDir: "C:\\Users\\Test\\AppData\\Local\\MihomoForge"
+    });
+    await emit({
+      type: "router-config-loaded",
+      config: {
+        host: "192.168.10.1",
+        port: 22,
+        username: "root",
+        authMode: "password",
+        keyPath: "",
+        rememberSecret: true,
+        hasSavedSecret: true,
+        trustedFingerprint: "SHA256:TestIsolationFP"
+      }
+    });
+
+    // 初始迁移应独立保存到 nikki-workspace-save
+    expect(posted.some((m) => m.type === "nikki-workspace-save")).toBe(true);
+
+    // 确认客户端模式下真实主订阅 URL 为 https://real-home.example.com/sub
+    expect(screen.getByText(/https:\/\/real-home\.example\.com\/sub/)).toBeInTheDocument();
+
+    const syntheticInlineRouterYaml = [
+      "# mihomo-forge-nikki-meta: " +
+        JSON.stringify({
+          v: 1,
+          profileMode: "standalone",
+          proxyMode: "tproxy",
+          dnsListenPort: 1053,
+          fallbackAction: "DIRECT",
+          members: [
+            {
+              id: "me",
+              name: "我",
+              role: "owner",
+              enabled: true,
+              groupPreset: "owner-full",
+              rulePreset: "owner-full",
+              includeDirectToggle: true
+            }
+          ]
+        }),
+      "ipv6: false",
+      "proxies:",
+      "  - { name: '[Home] 🇭🇰 香港 01', type: ss, server: hk.inline.example.com, port: 443, cipher: aes-128-gcm, password: sec }",
+      "proxy-providers:",
+      "  02_addon:",
+      "    type: http",
+      '    url: "https://addon-router.example.com/sub"',
+      "    interval: 3600",
+      "    path: ./providers/02_addon.yaml",
+      "proxy-groups:",
+      "  - name: 🚀 节点选择",
+      "    type: select",
+      "    include-all-proxies: true",
+      "    use:",
+      "      - 02_addon",
+      "    proxies:",
+      "      - DIRECT",
+      "rules:",
+      "  - SUB-RULE,(SRC-IP-CIDR,192.168.10.100/32),user_me",
+      "  - MATCH,DIRECT",
+      "sub-rules:",
+      "  user_me:",
+      "    - MATCH,🚀 节点选择"
+    ].join("\n");
+
+    const pullAndEmit = async () => {
+      await user.click(screen.getByRole("button", { name: "从路由器拉取当前配置" }));
+      const dlg = screen.getByRole("dialog", { name: "从路由器拉取当前 Nikki 配置" });
+      posted.length = 0;
+      await user.click(within(dlg).getByRole("button", { name: "拉取路由器当前配置" }));
+      const req = posted.find((m) => m.type === "router-pull-config");
+      expect(req).toBeDefined();
+      await emit({
+        type: "router-pull-result",
+        requestId: String(req?.requestId || ""),
+        ok: true,
+        data: {
+          profileFileName: "forge-nikki.yaml",
+          profileSource: "file",
+          profileYaml: syntheticInlineRouterYaml,
+          mixinYaml: "",
+          uciState: {
+            enabled: true,
+            profile: "file:forge-nikki.yaml",
+            tcpMode: "tproxy",
+            udpMode: "tproxy",
+            ipv4Proxy: true,
+            ipv6Proxy: false,
+            ipv4DnsHijack: true,
+            ipv6DnsHijack: false,
+            routerProxy: false,
+            dnsListen: "[::]:1053",
+            mixinFileContent: false,
+            geodataLoader: "memconservative",
+            flowOffloading: false,
+            flowOffloadingHw: false,
+            lanWhitelistIps: ["192.168.10.100"],
+            lanWhitelistMacs: []
+          },
+          dhcpHosts: [{ name: "Owner-Phone", ip: "192.168.10.100", mac: "aa:bb:cc:dd:ee:99" }]
+        }
+      });
+      return dlg;
+    };
+
+    // 1) 切到 Nikki 模式，默认（syncOwnerProject = false）应用路由器内联配置
+    const modeGroup = screen.getByRole("group", { name: "工作台模式" });
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+
+    const pullDlg1 = await pullAndEmit();
+    expect(within(pullDlg1).getByRole("switch", { name: "主用户改用路由器拉取快照" })).toHaveAttribute(
+      "aria-checked",
+      "false"
+    );
+    posted.length = 0;
+    await user.click(within(pullDlg1).getByRole("button", { name: "更新到当前 Nikki 工作台" }));
+
+    // 应仅触发 nikki-workspace-save，绝不触发 workspace-save，也绝不污染客户端方案
+    expect(posted.some((m) => m.type === "nikki-workspace-save")).toBe(true);
+    expect(posted.some((m) => m.type === "workspace-save")).toBe(false);
+    expect(screen.getByText("192.168.10.100")).toBeInTheDocument();
+
+    // 切回客户端模式验证主订阅 URL 100% 完好
+    await user.click(within(modeGroup).getByRole("button", { name: "客户端" }));
+    expect(screen.getByText(/https:\/\/real-home\.example\.com\/sub/)).toBeInTheDocument();
+    expect(screen.queryByText(/carrier\.local\.invalid/)).not.toBeInTheDocument();
+
+    // 2) 回到 Nikki 模式，显式开启「主用户改用路由器拉取快照」再应用
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+    const pullDlg2 = await pullAndEmit();
+    await user.click(within(pullDlg2).getByRole("switch", { name: "主用户改用路由器拉取快照" }));
+    posted.length = 0;
+    await user.click(within(pullDlg2).getByRole("button", { name: "更新到当前 Nikki 工作台" }));
+
+    expect(screen.getByText("独立路由器拉取快照（不修改客户端）")).toBeInTheDocument();
+    expect(posted.some((m) => m.type === "workspace-save")).toBe(false);
+    const savedNikkiMsg = [...posted].reverse().find((m) => m.type === "nikki-workspace-save");
+    expect(savedNikkiMsg).toBeDefined();
+    const savedNikkiObj = JSON.parse(String(savedNikkiMsg?.json || "{}"));
+    expect(savedNikkiObj.ownerSourceMode).toBe("pulled-snapshot");
+    // 拉取快照也自动保留了参考方案的真实 URL，不落盘占位地址
+    expect(String(savedNikkiMsg?.json || "")).toContain("https://real-home.example.com/sub");
+    expect(String(savedNikkiMsg?.json || "")).not.toContain("carrier.local.invalid");
+
+    // 切回客户端模式确认依然没有被写入 addon 或占位 URL
+    await user.click(within(modeGroup).getByRole("button", { name: "客户端" }));
+    expect(screen.getByText(/https:\/\/real-home\.example\.com\/sub/)).toBeInTheDocument();
+    expect(screen.queryByText(/addon-router\.example\.com/)).not.toBeInTheDocument();
+
+    // 3) 切回 Nikki 模式，退出快照并把主用户引用切换为第二套客户端方案「办公备用方案」
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+    await user.click(screen.getByRole("button", { name: "切回引用「主力回家方案」" }));
+    await user.click(screen.getByRole("combobox", { name: "主用户引用的客户端方案" }));
+    await user.click(screen.getByRole("option", { name: "办公备用方案" }));
+
+    expect(screen.getByText("独立 Nikki · 引用 办公备用方案")).toBeInTheDocument();
+
+    // 清除拉取的内联主载体文件缓存，验证生成产物读取的是「办公备用方案」的远程订阅 URL
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    await user.click(within(nav).getByRole("button", { name: /路由与网络/ }));
+    await user.click(screen.getByRole("button", { name: "清除缓存" }));
+
+    await user.click(screen.getByRole("button", { name: "生成 Nikki 产物" }));
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: "运行校验" }));
+    const verifyMsg = posted.find((m) => m.type === "mihomo-test");
+    expect(verifyMsg).toBeDefined();
+    const compiledNikkiYaml = String(verifyMsg?.yaml || "");
+    expect(compiledNikkiYaml).toContain("https://real-work.example.com/sub");
+    expect(compiledNikkiYaml).not.toContain("https://real-home.example.com/sub");
+    expect(compiledNikkiYaml).toContain("SUB-RULE,(SRC-IP-CIDR,192.168.10.100/32),user_me");
+
+    // 4) 切回客户端模式确认客户端当前仍是「主力回家方案」，未因 Nikki 引用切换而改变
+    await user.click(within(modeGroup).getByRole("button", { name: "客户端" }));
+    expect(screen.getByText(/https:\/\/real-home\.example\.com\/sub/)).toBeInTheDocument();
+
+    // 再切回 Nikki，验证独立配置仍保持引用「办公备用方案」与已拉取的设备
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+    expect(screen.getByText("独立 Nikki · 引用 办公备用方案")).toBeInTheDocument();
+    await user.click(within(nav).getByRole("button", { name: /成员与方案/ }));
+    expect(screen.getByText("192.168.10.100")).toBeInTheDocument();
+
+    // 确认 localStorage 客户端草稿不包含 nikki，独立 key 包含 ownerProfileId: prof_work
+    const clientDraftRaw = localStorage.getItem("mihomo-forge:v1:draft") || "{}";
+    expect(JSON.parse(clientDraftRaw)).not.toHaveProperty("nikki");
+    const nikkiWsRaw = localStorage.getItem("mihomo-forge:nikki-workspace:v1") || "{}";
+    expect(JSON.parse(nikkiWsRaw).ownerProfileId).toBe("prof_work");
+  }, 25000);
 });

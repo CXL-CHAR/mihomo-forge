@@ -2017,17 +2017,19 @@ function buildMixinHostsDnsHookLines(proxyServerNameservers) {
   ];
 }
 
-export function buildNikkiDeployScript(project, options = {}) {
+/**
+ * 生成声明式路由器部署规格（供路由器原生 ucode 后端直接经 uci/fs 模块安全执行，避免下发任意 Shell 脚本）。
+ */
+export function buildNikkiDeclarativeSpec(project) {
   const p = normalizeProject(project);
-  const opts = options && typeof options === "object" ? options : {};
-  const now = resolveNow(opts.now);
   const nikki = resolveEffectiveNikki(p);
 
   const profileMode = nikki.profileMode === "mixin" ? "mixin" : "standalone";
   const proxyMode = nikki.proxyMode === "redirect-tun" ? "redirect-tun" : "tproxy";
-  const dnsPort = nikki.dnsListenPort;
-  const ipv6Int = nikki.ipv6 === true ? "1" : "0";
-  const routerProxyInt = nikki.routerProxy === true ? "1" : "0";
+  const dnsListenPort = Number(nikki.dnsListenPort) || DEFAULT_NIKKI_DNS_PORT;
+  const ipv6 = nikki.ipv6 === true;
+  const routerProxy = nikki.routerProxy === true;
+  const disableFlowOffload = nikki.disableFlowOffload !== false;
   const profileFileName = nikki.profileFileName || "forge-nikki.yaml";
   const geoipMmdbUrl = geoxBaseUrl(p.ruleSource) + "country.mmdb";
   const fc = p.fullConfig || {};
@@ -2066,6 +2068,39 @@ export function buildNikkiDeployScript(project, options = {}) {
       });
     }
   }
+
+  return {
+    profileMode,
+    proxyMode,
+    dnsListenPort,
+    ipv6,
+    routerProxy,
+    disableFlowOffload,
+    profileFileName,
+    geoipMmdbUrl,
+    hookFallbackDns,
+    bootstrapDns: DEFAULT_BOOTSTRAP_DNS.slice(),
+    staticDhcpEntries,
+    memberWhitelists
+  };
+}
+
+export function buildNikkiDeployScript(project, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const now = resolveNow(opts.now);
+  const spec = buildNikkiDeclarativeSpec(project);
+
+  const profileMode = spec.profileMode;
+  const proxyMode = spec.proxyMode;
+  const dnsPort = spec.dnsListenPort;
+  const ipv6Int = spec.ipv6 ? "1" : "0";
+  const routerProxyInt = spec.routerProxy ? "1" : "0";
+  const profileFileName = spec.profileFileName;
+  const geoipMmdbUrl = spec.geoipMmdbUrl;
+  const hookFallbackDns = spec.hookFallbackDns;
+  const staticDhcpEntries = spec.staticDhcpEntries;
+  const memberWhitelists = spec.memberWhitelists;
+  const nikki = { disableFlowOffload: spec.disableFlowOffload };
 
   const lines = [
     "#!/bin/sh",

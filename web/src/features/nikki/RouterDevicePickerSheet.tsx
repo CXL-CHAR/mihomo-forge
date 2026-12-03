@@ -44,6 +44,7 @@ export const RouterDevicePickerSheet: React.FC<RouterDevicePickerSheetProps> = (
     hasBridge,
     ui,
     routerConfig,
+    routerHealth,
     routerDevices,
     routerDevicesLoading,
     routerDevicesError,
@@ -208,7 +209,11 @@ export const RouterDevicePickerSheet: React.FC<RouterDevicePickerSheetProps> = (
       open={open}
       onOpenChange={onOpenChange}
       title="从路由器同步在线设备"
-      subtitle={`读取 ${routerConfig.host} 的 DHCP 租约、ARP 邻居表、静态租约与 Nikki 白名单，一键勾选导入。`}
+      subtitle={
+        __ROUTER_EDITION__
+          ? `实时读取本机 (${routerHealth?.host || "路由器"}) 的 Netlink 邻居表、DHCP 租约与 Nikki 白名单，一键勾选导入。`
+          : `读取 ${routerConfig.host} 的 DHCP 租约、ARP 邻居表、静态租约与 Nikki 白名单，一键勾选导入。`
+      }
       width="xl"
       footer={
         <>
@@ -227,7 +232,7 @@ export const RouterDevicePickerSheet: React.FC<RouterDevicePickerSheetProps> = (
       }
     >
       <div className="space-y-3.5">
-        {!hasBridge && (
+        {!__ROUTER_EDITION__ && !hasBridge && (
           <div className="flex items-start gap-2.5 rounded-[12px] border border-warning/30 bg-warning-container/40 p-3.5 text-xs">
             <MonitorOff className="h-4 w-4 text-warning shrink-0 mt-0.5" />
             <div className="space-y-0.5">
@@ -258,14 +263,16 @@ export const RouterDevicePickerSheet: React.FC<RouterDevicePickerSheetProps> = (
             />
           </div>
           <div className="sm:col-span-7 flex flex-wrap items-center justify-end gap-1.5">
-            <Button
-              variant="outlined"
-              size="sm"
-              onClick={() => setRouterConnectOpen(true)}
-            >
-              <Router className="h-3.5 w-3.5" />
-              连接设置 ({routerConfig.host})
-            </Button>
+            {!__ROUTER_EDITION__ && (
+              <Button
+                variant="outlined"
+                size="sm"
+                onClick={() => setRouterConnectOpen(true)}
+              >
+                <Router className="h-3.5 w-3.5" />
+                连接设置 ({routerConfig.host})
+              </Button>
+            )}
             <Button
               variant="tonal"
               size="sm"

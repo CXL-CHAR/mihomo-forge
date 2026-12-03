@@ -8,14 +8,23 @@ import {
   REGIONS
 } from "@engine";
 
-export const OUTPUT_FILE_NAMES: Record<OutputTabKey, string> = {
-  full: "forge-config.yaml",
-  override: "forge-override.js",
-  merge: "forge-merge.yaml",
-  script: "forge-script.js",
-  nikki: DEFAULT_NIKKI_PROFILE_FILE,
-  nikkiDeploy: "nikki-deploy.sh"
-};
+export const OUTPUT_FILE_NAMES: Record<OutputTabKey, string> = __ROUTER_EDITION__
+  ? {
+      full: DEFAULT_NIKKI_PROFILE_FILE,
+      override: DEFAULT_NIKKI_PROFILE_FILE,
+      merge: DEFAULT_NIKKI_PROFILE_FILE,
+      script: DEFAULT_NIKKI_PROFILE_FILE,
+      nikki: DEFAULT_NIKKI_PROFILE_FILE,
+      nikkiDeploy: "nikki-apply.json"
+    }
+  : {
+      full: "forge-config.yaml",
+      override: "forge-override.js",
+      merge: "forge-merge.yaml",
+      script: "forge-script.js",
+      nikki: DEFAULT_NIKKI_PROFILE_FILE,
+      nikkiDeploy: "nikki-deploy.sh"
+    };
 
 export function resolveOutputFileName(
   tab: OutputTabKey,

@@ -17,6 +17,8 @@ export const TopBar: React.FC<TopBarProps> = ({ pageTitle, onOpenProfiles }) => 
     setAppMode,
     activeProfile,
     profileStore,
+    nikkiWorkspace,
+    nikkiOwnerProfile,
     switchProfile,
     setCommandPaletteOpen,
     themeMode,
@@ -85,10 +87,14 @@ export const TopBar: React.FC<TopBarProps> = ({ pageTitle, onOpenProfiles }) => 
             type="button"
             aria-label="方案 / 导入导出"
             onClick={onOpenProfiles}
-            title="管理工程方案 / 导入导出 JSON"
-            className="glass-pill inline-flex h-[26px] max-w-[168px] shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-on-surface-variant hover:bg-[var(--mf-card-bg-hover)] hover:text-on-surface transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mf-focus-ring)]"
+            title="独立保存于 nikki-workspace.json；点击管理客户端方案库"
+            className="glass-pill inline-flex h-[26px] max-w-[216px] shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-on-surface-variant hover:bg-[var(--mf-card-bg-hover)] hover:text-on-surface transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mf-focus-ring)]"
           >
-            <span className="truncate">{activeProfile?.name || "默认方案"}</span>
+            <span className="truncate">
+              {nikkiWorkspace.ownerSourceMode === "pulled-snapshot"
+                ? "独立 Nikki · 路由器快照"
+                : `独立 Nikki · 引用 ${nikkiOwnerProfile?.name || activeProfile?.name || "默认方案"}`}
+            </span>
             <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
           </button>
         )}

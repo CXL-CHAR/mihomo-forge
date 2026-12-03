@@ -4,9 +4,11 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  Download,
   DownloadCloud,
   Edit3,
   FolderSync,
+  Link2,
   Lock,
   MonitorOff,
   Play,
@@ -20,10 +22,12 @@ import {
   Users
 } from "lucide-react";
 import { useForge } from "../../store/useForgeStore";
+import { downloadTextFile } from "../../store/formatters";
 import type { NikkiMemberImportMode } from "../../store/types";
 import { BentoCard } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
+import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
 import { Dialog } from "../../components/ui/Dialog";
 import { cn } from "../../components/ui/utils";
@@ -43,6 +47,13 @@ export const NikkiMembersView: React.FC = () => {
   const {
     hasBridge,
     ui,
+    nikkiWorkspace,
+    nikkiOwnerUi,
+    nikkiOwnerProfile,
+    setNikkiOwnerProfileId,
+    clearNikkiPulledSnapshot,
+    exportNikkiWorkspaceJson,
+    importNikkiWorkspaceJson,
     assembled,
     profileStore,
     activeProfileId,
@@ -67,15 +78,16 @@ export const NikkiMembersView: React.FC = () => {
   const [pushDialogOpen, setPushDialogOpen] = useState(false);
   const [modalImportMode, setModalImportMode] = useState<NikkiMemberImportMode>("full");
   const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+  const nikkiJsonInputRef = useRef<HTMLInputElement | null>(null);
 
   const nikki = ui.nikki;
-  const carrierId = ui.carrierProvider.trim();
+  const carrierId = nikkiOwnerUi.carrierProvider.trim();
 
   const providerMetaMap = useMemo(() => {
     const map: Record<string, { name: string; hasDoh: boolean }> = {
       p_custom: { name: "自建节点池", hasDoh: false }
     };
-    for (const p of ui.providers) {
+    for (const p of nikkiOwnerUi.providers) {
       const pid = p.id.trim();
       if (pid) {
         map[pid] = {
@@ -85,7 +97,31 @@ export const NikkiMembersView: React.FC = () => {
       }
     }
     return map;
-  }, [ui.providers]);
+  }, [nikkiOwnerUi.providers]);
+
+  const handleExportNikkiConfig = () => {
+    downloadTextFile("nikki-workspace.json", exportNikkiWorkspaceJson());
+    pushToast({ level: "ok", title: "已导出独立 Nikki 配置 (nikki-workspace.json)" });
+  };
+
+  const handleImportNikkiConfig = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = importNikkiWorkspaceJson(text);
+      if (!res.ok) {
+        pushToast({ level: "error", title: "导入独立 Nikki 配置失败", detail: res.error });
+      }
+    } catch (err) {
+      pushToast({
+        level: "error",
+        title: "读取 Nikki 配置文件失败",
+        detail: err instanceof Error ? err.message : String(err)
+      });
+    }
+  };
 
   const stats = useMemo(() => {
     const enabledMembers = nikki.members.filter((m) => m.enabled);
@@ -222,14 +258,16 @@ export const NikkiMembersView: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <Button
-                  variant="outlined"
-                  size="sm"
-                  onClick={() => setRouterConnectOpen(true)}
-                >
-                  <Settings2 className="h-3.5 w-3.5" />
-                  连接设置
-                </Button>
+                {!__ROUTER_EDITION__ && (
+                  <Button
+                    variant="outlined"
+                    size="sm"
+                    onClick={() => setRouterConnectOpen(true)}
+                  >
+                    <Settings2 className="h-3.5 w-3.5" />
+                    连接设置
+                  </Button>
+                )}
                 <Button
                   variant="outlined"
                   size="sm"
@@ -237,7 +275,7 @@ export const NikkiMembersView: React.FC = () => {
                   onClick={() => setPullDialogOpen(true)}
                 >
                   <DownloadCloud className="h-3.5 w-3.5" />
-                  拉取配置
+                  {__ROUTER_EDITION__ ? "拉取本机配置" : "拉取配置"}
                 </Button>
                 <Button
                   variant="filled"
@@ -245,13 +283,15 @@ export const NikkiMembersView: React.FC = () => {
                   onClick={() => setPushDialogOpen(true)}
                 >
                   <Rocket className="h-3.5 w-3.5" />
-                  安全推送
+                  {__ROUTER_EDITION__ ? "一键应用" : "安全推送"}
                 </Button>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--mf-ink-secondary)]">
-              <span className="font-mono text-[var(--mf-ink-primary)]">{routerTargetLabel}</span>
+              <span className="font-mono text-[var(--mf-ink-primary)]">
+                {__ROUTER_EDITION__ ? routerHealth?.host || "本机路由器" : routerTargetLabel}
+              </span>
               {routerVersionSummary && <span>{routerVersionSummary}</span>}
               {routerConnected && routerMemMiB && (
                 <span className="font-mono">可用内存 {routerMemMiB} MiB</span>
@@ -266,7 +306,78 @@ export const NikkiMembersView: React.FC = () => {
               </span>
             </div>
 
-            {!hasBridge && (
+            {/* 独立保存与客户端引用条：主用户只读引用客户端方案，杜绝互相覆盖 */}
+            <div className="pt-2 border-t border-[var(--mf-divider)] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--mf-ink-secondary)] shrink-0">
+                  <Link2 className="h-3.5 w-3.5" />
+                  主用户引用客户端方案
+                </span>
+                {nikkiWorkspace.ownerSourceMode === "pulled-snapshot" ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="warning" className="text-[10.5px]">
+                      独立路由器拉取快照（不修改客户端）
+                    </Badge>
+                    <Button
+                      variant="outlined"
+                      size="sm"
+                      onClick={clearNikkiPulledSnapshot}
+                      className="h-7 px-2 text-[11px]"
+                    >
+                      切回引用「{nikkiOwnerProfile?.name || "默认方案"}」
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="w-44">
+                    <Select
+                      aria-label="主用户引用的客户端方案"
+                      value={nikkiOwnerProfile?.id || profileStore.activeId}
+                      onValueChange={setNikkiOwnerProfileId}
+                      options={profileStore.items.map((p) => ({
+                        value: p.id,
+                        label: p.name
+                      }))}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {!__ROUTER_EDITION__ && (
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    nikki-workspace.json
+                  </Badge>
+                )}
+                <input
+                  ref={nikkiJsonInputRef}
+                  type="file"
+                  accept=".json"
+                  aria-label="导入独立 Nikki 配置 JSON"
+                  className="hidden"
+                  onChange={handleImportNikkiConfig}
+                />
+                <Button
+                  variant="text"
+                  size="sm"
+                  onClick={() => nikkiJsonInputRef.current?.click()}
+                  className="h-7 px-2 text-[11px]"
+                >
+                  <Upload className="h-3 w-3" />
+                  导入 Nikki
+                </Button>
+                <Button
+                  variant="text"
+                  size="sm"
+                  onClick={handleExportNikkiConfig}
+                  className="h-7 px-2 text-[11px]"
+                >
+                  <Download className="h-3 w-3" />
+                  导出 Nikki
+                </Button>
+              </div>
+            </div>
+
+            {!__ROUTER_EDITION__ && !hasBridge && (
               <div className="flex items-center gap-2 rounded-[10px] border border-warning/25 bg-warning-container/45 px-3 py-1.5 text-[11.5px] text-on-warning-container">
                 <MonitorOff className="h-3.5 w-3.5 text-warning shrink-0" />
                 <span>

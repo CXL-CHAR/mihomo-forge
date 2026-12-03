@@ -13,6 +13,8 @@ internal static class WorkspaceStore
 
     internal static string WorkspaceFile => Path.Combine(AppHost.LocalAppDataRoot, "workspace.json");
 
+    internal static string NikkiWorkspaceFile => Path.Combine(AppHost.LocalAppDataRoot, "nikki-workspace.json");
+
     internal static string NodeCacheFile => Path.Combine(AppHost.LocalAppDataRoot, "node-cache.json");
 
     internal static string BackupsDirectory => Path.Combine(AppHost.LocalAppDataRoot, "backups");
@@ -21,6 +23,11 @@ internal static class WorkspaceStore
 
     internal static Task SaveWorkspaceJsonAsync(string json, CancellationToken cancellationToken)
         => WriteTextAtomicAsync(WorkspaceFile, json, cancellationToken);
+
+    internal static string LoadNikkiWorkspaceJson() => ReadFileOrEmpty(NikkiWorkspaceFile);
+
+    internal static Task SaveNikkiWorkspaceJsonAsync(string json, CancellationToken cancellationToken)
+        => WriteTextAtomicAsync(NikkiWorkspaceFile, json, cancellationToken);
 
     internal static string LoadNodeCacheJson() => ReadFileOrEmpty(NodeCacheFile);
 

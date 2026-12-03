@@ -142,6 +142,21 @@ export interface UiNikkiConfig {
   members: UiNikkiMember[];
 }
 
+export type NikkiOwnerSourceMode = "profile-ref" | "pulled-snapshot";
+
+export interface NikkiWorkspaceStore {
+  v: 1;
+  updatedAt: string;
+  /** 主用户只读引用的客户端方案 ID（绝不反向写回客户端方案） */
+  ownerProfileId: string;
+  /** 主用户来源：profile-ref（引用客户端方案，默认推荐）| pulled-snapshot（独立保存的路由器拉取快照） */
+  ownerSourceMode: NikkiOwnerSourceMode;
+  /** 独立保存的主用户路由器拉取快照（仅在 pulled-snapshot 模式启用，不触碰任何客户端方案） */
+  ownerPulledSnapshot?: Record<string, unknown> | null;
+  /** 独立保存的 Nikki 路由器配置（成员/设备/白名单/网络参数） */
+  nikki: UiNikkiConfig;
+}
+
 export interface CarrierYamlCache {
   source: "file" | "fetched";
   name: string;
@@ -218,7 +233,7 @@ export interface LiveNodeEntry {
 }
 
 export interface FetchSettings {
-  proxyMode: "system" | "direct" | "custom";
+  proxyMode: "system" | "direct" | "custom" | "local-cache" | "nikki";
   proxyUrl: string;
 }
 

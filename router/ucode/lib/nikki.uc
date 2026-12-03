@@ -1,0 +1,972 @@
+'use strict';
+
+import * as fs from 'fs';
+import {
+	BACKUP_DIR,
+	MAX_BACKUPS,
+	MIN_OVERLAY_KB,
+	TMP_DIR,
+	atomic_write,
+	check_overlay_space_kb,
+	is_ipv4,
+	is_ipv4_or_cidr,
+	is_mac,
+	is_safe_backup_id,
+	is_safe_http_url,
+	is_safe_profile_name,
+	is_safe_provider_id,
+	iso_timestamp_now,
+	mkdir_p,
+	rm_rf,
+	run_argv_capture,
+	sh_quote,
+	unique_suffix,
+	with_apply_lock
+} from './common.uc';
+import { collect_health, list_backups, prune_backups } from './system.uc';
+
+const NIKKI_DIR = '/etc/nikki';
+const NIKKI_PROFILES_DIR = '/etc/nikki/profiles';
+const NIKKI_SUBS_DIR = '/etc/nikki/subscriptions';
+const NIKKI_RUN_DIR = '/etc/nikki/run';
+const NIKKI_MIXIN_PATH = '/etc/nikki/mixin.yaml';
+const NIKKI_HOOK_PATH = '/etc/nikki/scripts/forge-mixin-hook.sh';
+const NIKKI_INIT_PATH = '/etc/init.d/nikki';
+const MIHOMO_BIN = '/usr/libexec/mihomo';
+
+const DEFAULT_FALLBACK_DNS = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'];
+const DEFAULT_BOOTSTRAP_DNS = ['223.5.5.5', '119.29.29.29'];
+
+function resolve_active_profile_path(profile_val) {
+	let val = trim(profile_val || '');
+	if (substr(val, 0, 5) == 'file:') {
+		let fname = substr(val, 5);
+		if (is_safe_profile_name(fname)) {
+			return {
+				source: 'file',
+				fileName: fname,
+				path: NIKKI_PROFILES_DIR + '/' + fname
+			};
+		}
+	} else if (substr(val, 0, 13) == 'subscription:') {
+		let sub_id = substr(val, 13);
+		if (match(sub_id, /^[A-Za-z0-9._-]+$/)) {
+			let p1 = NIKKI_SUBS_DIR + '/' + sub_id + '.yaml';
+			if (fs.stat(p1)) {
+				return { source: 'subscription', fileName: sub_id + '.yaml', path: p1 };
+			}
+			let p2 = NIKKI_SUBS_DIR + '/' + sub_id + '.yml';
+			if (fs.stat(p2)) {
+				return { source: 'subscription', fileName: sub_id + '.yml', path: p2 };
+			}
+			return { source: 'subscription', fileName: sub_id + '.yaml', path: p1 };
+		}
+	}
+	return { source: 'none', fileName: '', path: '' };
+}
+
+export function pull_nikki_state() {
+	let uci_state = {};
+	let dhcp_hosts = [];
+	let profile_val = '';
+
+	try {
+		let uci = require('uci');
+		let c = uci.cursor();
+		profile_val = c.get('nikki', 'config', 'profile') || '';
+		let wl_ips = [];
+		let wl_macs = [];
+		c.foreach('nikki', 'lan_access_control', (s) => {
+			if (s.enabled == '0') return;
+			let ips = type(s.ip) == 'array' ? s.ip : (s.ip ? [s.ip] : []);
+			for (let ip in ips) {
+				let clean = trim(ip);
+				if (clean) push(wl_ips, clean);
+			}
+			let macs = type(s.mac) == 'array' ? s.mac : (s.mac ? [s.mac] : []);
+			for (let m in macs) {
+				let clean = lc(trim(m));
+				if (clean) push(wl_macs, clean);
+			}
+		});
+		uci_state = {
+			enabled: c.get('nikki', 'config', 'enabled') == '1',
+			profile: profile_val,
+			tcpMode: c.get('nikki', 'proxy', 'tcp_mode') || 'tproxy',
+			udpMode: c.get('nikki', 'proxy', 'udp_mode') || 'tproxy',
+			ipv4Proxy: c.get('nikki', 'proxy', 'ipv4_proxy') != '0',
+			ipv6Proxy: c.get('nikki', 'proxy', 'ipv6_proxy') == '1',
+			ipv4DnsHijack: c.get('nikki', 'proxy', 'ipv4_dns_hijack') != '0',
+			ipv6DnsHijack: c.get('nikki', 'proxy', 'ipv6_dns_hijack') == '1',
+			routerProxy: c.get('nikki', 'proxy', 'router_proxy') == '1',
+			dnsListen: c.get('nikki', 'mixin', 'dns_listen') || '',
+			mixinFileContent: c.get('nikki', 'mixin', 'mixin_file_content') == '1',
+			geodataLoader: c.get('nikki', 'mixin', 'geodata_loader') || '',
+			flowOffloading: c.get_first('firewall', 'defaults', 'flow_offloading') == '1',
+			flowOffloadingHw: c.get_first('firewall', 'defaults', 'flow_offloading_hw') == '1',
+			lanWhitelistIps: wl_ips,
+			lanWhitelistMacs: wl_macs
+		};
+		c.foreach('dhcp', 'host', (s) => {
+			let ip = trim(s.ip || '');
+			let mac_raw = type(s.mac) == 'array' ? (s.mac[0] || '') : (s.mac || '');
+			let mac = lc(trim(mac_raw));
+			let name = trim(s.name || '');
+			if (ip || mac) push(dhcp_hosts, { name, ip, mac });
+		});
+	} catch (e) {
+		return { ok: false, error: '读取 UCI 配置失败: ' + sprintf('%s', e) };
+	}
+
+	let prof = resolve_active_profile_path(profile_val);
+	let profile_yaml = '';
+	if (prof.path && fs.stat(prof.path)) {
+		profile_yaml = fs.readfile(prof.path) || '';
+	}
+	let mixin_yaml = fs.stat(NIKKI_MIXIN_PATH) ? (fs.readfile(NIKKI_MIXIN_PATH) || '') : '';
+
+	return {
+		ok: true,
+		data: {
+			profileFileName: prof.fileName,
+			profileSource: prof.source,
+			profileYaml: profile_yaml,
+			mixinYaml: mixin_yaml,
+			uciState: uci_state,
+			dhcpHosts: dhcp_hosts
+		}
+	};
+}
+
+function parse_userinfo_header(hdr_text) {
+	if (!hdr_text) return null;
+	for (let line in split(hdr_text, '\n')) {
+		let m = match(line, /^subscription-userinfo:[[:space:]]*(.+)$/i);
+		if (!m) continue;
+		let obj = {};
+		let any = false;
+		for (let kv in split(trim(m[1]), ';')) {
+			let pm = match(trim(kv), /^(upload|download|total|expire)[[:space:]]*=[[:space:]]*([0-9]+)$/i);
+			if (pm) {
+				obj[lc(pm[1])] = +pm[2];
+				any = true;
+			}
+		}
+		if (any) return obj;
+	}
+	return null;
+}
+
+function find_local_nikki_cache(provider_id) {
+	let candidates = [];
+	let proxy_dir = NIKKI_RUN_DIR + '/providers/proxy';
+	let files = fs.lsdir(proxy_dir) || [];
+	for (let name in files) {
+		let lower = lc(name);
+		let pid_l = lc(provider_id);
+		if (
+			lower == pid_l ||
+			lower == pid_l + '.yaml' ||
+			lower == pid_l + '.yml' ||
+			index(lower, pid_l) >= 0
+		) {
+			push(candidates, proxy_dir + '/' + name);
+		}
+	}
+	// Also check active subscription file if provider matches subscription
+	try {
+		let uci = require('uci');
+		let c = uci.cursor();
+		let prof = resolve_active_profile_path(c.get('nikki', 'config', 'profile') || '');
+		if (prof.source == 'subscription' && prof.path && fs.stat(prof.path)) {
+			// Only use active subscription file if no dedicated proxy provider matched and provider looks like carrier
+			if (length(candidates) == 0 && (index(lc(provider_id), '01_') == 0 || length(files) == 0)) {
+				push(candidates, prof.path);
+			}
+		}
+	} catch (e) {
+		/* ignore */
+	}
+
+	for (let path in candidates) {
+		let st = fs.stat(path);
+		if (st && st.size > 0 && st.size <= 10 * 1024 * 1024) {
+			let txt = fs.readfile(path);
+			if (txt && length(txt) > 0) return { path, content: txt };
+		}
+	}
+	return null;
+}
+
+function resolve_nikki_mixed_port() {
+	try {
+		let uci = require('uci');
+		let c = uci.cursor();
+		let p = +(c.get('nikki', 'mixin', 'mixed_port') || 0);
+		if (p > 0 && p <= 65535) return p;
+	} catch (e) {
+		/* ignore */
+	}
+	let cfg = fs.readfile(NIKKI_RUN_DIR + '/config.yaml') || '';
+	let m = match(cfg, /\nmixed-port:[[:space:]]*([0-9]+)/);
+	if (m) {
+		let p = +m[1];
+		if (p > 0 && p <= 65535) return p;
+	}
+	return 7890;
+}
+
+export function fetch_subscription(body) {
+	let t0 = clock();
+	let pid = trim(body?.providerId || '');
+	let url = trim(body?.url || '');
+	let ua = replace(trim(body?.ua || 'clash-verge/v2.0.0'), /[\r\n]/g, '');
+	let mode = trim(body?.proxyMode || 'local-cache');
+	let custom_proxy = trim(body?.proxyUrl || '');
+
+	if (!is_safe_provider_id(pid)) {
+		return { ok: false, httpStatus: 400, elapsedMs: 0, error: '无效的订阅 ID' };
+	}
+
+	if (mode == 'local-cache') {
+		let hit = find_local_nikki_cache(pid);
+		let t1 = clock();
+		let ms = int(((t1[0] - t0[0]) * 1000) + ((t1[1] - t0[1]) / 1000000));
+		if (hit) {
+			return {
+				ok: true,
+				httpStatus: 200,
+				elapsedMs: ms,
+				content: hit.content,
+				userinfo: null
+			};
+		}
+		return {
+			ok: false,
+			httpStatus: 404,
+			elapsedMs: ms,
+			error: '本机 Nikki 缓存中未找到该机场文件，请在「拉取代理」切到「经 Nikki 本地代理」或「路由器直连」联网刷新。'
+		};
+	}
+
+	if (!is_safe_http_url(url)) {
+		return { ok: false, httpStatus: 400, elapsedMs: 0, error: '订阅 URL 必须为合法的 http:// 或 https:// 地址' };
+	}
+
+	let proxy_arg = '';
+	if (mode == 'nikki') {
+		proxy_arg = sprintf('http://127.0.0.1:%d', resolve_nikki_mixed_port());
+	} else if (mode == 'custom') {
+		if (!match(custom_proxy, /^(https?|socks5h?):\/\/[^[:space:]'"]+$/)) {
+			return { ok: false, httpStatus: 400, elapsedMs: 0, error: '自定义代理地址格式不合法' };
+		}
+		proxy_arg = custom_proxy;
+	}
+
+	mkdir_p(TMP_DIR, 0700);
+	let uid = unique_suffix();
+	let hdr_file = TMP_DIR + '/sub-' + uid + '.hdr';
+	let body_file = TMP_DIR + '/sub-' + uid + '.body';
+
+	let argv = [
+		'/usr/bin/curl', '-sS', '-L',
+		'--max-time', '25',
+		'--connect-timeout', '10',
+		'--max-filesize', '10485760',
+		'-A', ua,
+		'-D', hdr_file,
+		'-o', body_file,
+		'-w', '%{http_code}'
+	];
+	if (proxy_arg) {
+		push(argv, '-x', proxy_arg);
+	}
+	push(argv, url);
+
+	let r = run_argv_capture(argv);
+	let t1 = clock();
+	let ms = int(((t1[0] - t0[0]) * 1000) + ((t1[1] - t0[1]) / 1000000));
+
+	let hdr_txt = fs.readfile(hdr_file) || '';
+	let body_txt = fs.readfile(body_file) || '';
+	fs.unlink(hdr_file);
+	fs.unlink(body_file);
+
+	let code_match = match(trim(r.output || ''), /([0-9]{3})$/);
+	let http_status = code_match ? +code_match[1] : 0;
+
+	if (!r.ok || (http_status > 0 && http_status >= 400)) {
+		return {
+			ok: false,
+			httpStatus: http_status,
+			elapsedMs: ms,
+			error: trim(r.output || '') || sprintf('curl 拉取失败 (exit %d, HTTP %d)', r.code, http_status)
+		};
+	}
+
+	return {
+		ok: true,
+		httpStatus: http_status || 200,
+		elapsedMs: ms,
+		content: body_txt,
+		userinfo: parse_userinfo_header(hdr_txt)
+	};
+}
+
+function sanitize_dns_list(arr, defaults) {
+	let out = [];
+	if (type(arr) == 'array') {
+		for (let item in arr) {
+			let s = trim(item || '');
+			if (length(s) > 0 && length(s) <= 256 && match(s, /^[^[:space:]'"\\`$]+$/) != null) {
+				push(out, s);
+			}
+		}
+	}
+	return length(out) > 0 ? out : defaults;
+}
+
+export function render_mixin_hook_script(fallback_dns, bootstrap_dns) {
+	let fb_json = sprintf('%J', sanitize_dns_list(fallback_dns, DEFAULT_FALLBACK_DNS));
+	let bs_json = sprintf('%J', sanitize_dns_list(bootstrap_dns, DEFAULT_BOOTSTRAP_DNS));
+	return join('\n', [
+		'#!/bin/sh',
+		'# Mihomo Forge 动态 hosts / DNS 分流 Hook（路由器原生维护）',
+		'set -eu',
+		'',
+		'CFG="${1:-/etc/nikki/run/config.yaml}"',
+		'[ -f "$CFG" ] || exit 0',
+		'command -v yq >/dev/null 2>&1 || exit 0',
+		'',
+		'LISTEN_RAW=$(yq -r \'.dns.listen // ""\' "$CFG" 2>/dev/null || true)',
+		'DNS_PORT=$(printf \'%s\\n\' "$LISTEN_RAW" | sed -n \'s/.*:\\([0-9][0-9]*\\)$/\\1/p\' | head -n 1)',
+		'[ -n "$DNS_PORT" ] || DNS_PORT="1053"',
+		'LOOPBACK="udp://127.0.0.1:${DNS_PORT}"',
+		'',
+		'HAS_HOSTS=$(yq -r \'((.hosts // {}) | length) > 0\' "$CFG" 2>/dev/null || echo "false")',
+		'HAS_LOOP_PSN=$(yq -r \'((.dns."proxy-server-nameserver" // []) | any_c(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])")))\' "$CFG" 2>/dev/null || echo "false")',
+		'HAS_LOOP_POL=$(yq -r \'((.dns."proxy-server-nameserver-policy" // {}) | to_entries | map(.value) | flatten | any_c(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])")))\' "$CFG" 2>/dev/null || echo "false")',
+		'if [ "$HAS_HOSTS" != "true" ] && [ "$HAS_LOOP_PSN" != "true" ] && [ "$HAS_LOOP_POL" != "true" ]; then',
+		'  exit 0',
+		'fi',
+		'',
+		'LOOPBACK="$LOOPBACK" yq -M -i \'',
+		'  .dns."proxy-server-nameserver" = (',
+		'    (.dns."proxy-server-nameserver" // [])',
+		'    | map(select(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])") | not))',
+		'  ) |',
+		'  if (.dns."proxy-server-nameserver" | length) == 0 then',
+		'    .dns."proxy-server-nameserver" = ' + fb_json,
+		'  else . end |',
+		'  if ((.dns."default-nameserver" // []) | length) == 0 then',
+		'    .dns."default-nameserver" = ' + bs_json,
+		'  else . end |',
+		'  if ((.dns."proxy-server-nameserver-policy" // {}) | length) > 0 then',
+		'    .dns."proxy-server-nameserver-policy" |= with_entries(',
+		'      .value = (',
+		'        [.value] | flatten',
+		'        | map(if test("(?i)^((udp|tcp)://)?(127\\\\.[0-9.]+|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\]):[0-9]+$") then strenv(LOOPBACK) else . end)',
+		'        | unique',
+		'      )',
+		'    )',
+		'  else . end |',
+		'  if ((.hosts // {}) | length) > 0 then',
+		'    .dns."use-hosts" = true |',
+		'    .dns."proxy-server-nameserver-policy" = (',
+		'      (.dns."proxy-server-nameserver-policy" // {}) as $existing |',
+		'      (',
+		'        (.hosts // {})',
+		'        | to_entries',
+		'        | map(select(.key | test("^([0-9]{1,3}\\\\.){3}[0-9]{1,3}$|:") | not))',
+		'        | map({"key": .key, "value": [strenv(LOOPBACK)]})',
+		'        | from_entries',
+		'      ) * $existing',
+		'    )',
+		'  else . end |',
+		'  if ((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") and (((.hosts // {}) | length) > 0) then',
+		'    .dns."fake-ip-filter" = (',
+		'      ((.dns."fake-ip-filter" // []) + (',
+		'        (.hosts // {})',
+		'        | to_entries',
+		'        | map(.value)',
+		'        | flatten',
+		'        | map(select(tag == "!!str"))',
+		'        | map(select(test("^([0-9]{1,3}\\\\.){3}[0-9]{1,3}$|:") | not))',
+		'      )) | unique',
+		'    )',
+		'  else . end',
+		'\' "$CFG"',
+		''
+	]);
+}
+
+function link_geodata_readonly(check_dir) {
+	let items = ['geoip.dat', 'geosite.dat', 'country.mmdb', 'GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb', 'providers'];
+	for (let name in items) {
+		let src = NIKKI_RUN_DIR + '/' + name;
+		if (fs.stat(src)) {
+			fs.symlink(src, check_dir + '/' + name);
+		}
+	}
+}
+
+function verify_yaml_unlocked(yaml_content, profile_mode, fallback_dns, bootstrap_dns) {
+	if (!fs.access(MIHOMO_BIN, 'x')) {
+		return { ok: false, exitCode: 127, output: '未找到本机内核 ' + MIHOMO_BIN, path: MIHOMO_BIN };
+	}
+	if (type(yaml_content) != 'string' || length(trim(yaml_content)) == 0) {
+		return { ok: false, exitCode: 1, output: 'YAML 配置内容为空', path: MIHOMO_BIN };
+	}
+
+	let check_dir = TMP_DIR + '/check-' + unique_suffix();
+	if (!mkdir_p(check_dir, 0700)) {
+		return { ok: false, exitCode: 1, output: '无法创建预检临时目录 ' + check_dir, path: MIHOMO_BIN };
+	}
+
+	link_geodata_readonly(check_dir);
+	let candidate_file = check_dir + '/candidate.yaml';
+	let test_file = candidate_file;
+	fs.writefile(candidate_file, yaml_content);
+
+	if (profile_mode == 'mixin') {
+		let base_path = '';
+		try {
+			let uci = require('uci');
+			let c = uci.cursor();
+			let prof = resolve_active_profile_path(c.get('nikki', 'config', 'profile') || '');
+			if (prof.path && fs.stat(prof.path)) base_path = prof.path;
+		} catch (e) {
+			/* ignore */
+		}
+
+		if (base_path && fs.access('/usr/bin/yq', 'x')) {
+			let merged_file = check_dir + '/merged.yaml';
+			let merge_cmd = sprintf(
+				"/usr/bin/yq eval-all 'select(fileIndex == 0) * select(fileIndex == 1)' %s %s > %s",
+				sh_quote(base_path),
+				sh_quote(candidate_file),
+				sh_quote(merged_file)
+			);
+			let mr = run_argv_capture(['/bin/sh', '-c', merge_cmd]);
+			if (!mr.ok || !fs.stat(merged_file)) {
+				rm_rf(check_dir);
+				return {
+					ok: false,
+					exitCode: mr.code || 1,
+					output: 'Mixin 与现役主订阅 yq 预合并失败:\n' + (mr.output || ''),
+					path: MIHOMO_BIN
+				};
+			}
+			// Run dynamic hosts/DNS hook normalization on merged precheck file
+			let tmp_hook = check_dir + '/hook.sh';
+			fs.writefile(tmp_hook, render_mixin_hook_script(fallback_dns, bootstrap_dns));
+			fs.chmod(tmp_hook, 0755);
+			run_argv_capture(['/bin/sh', tmp_hook, merged_file]);
+			test_file = merged_file;
+		}
+	}
+
+	// Use GOGC=20 ONLY for this short-lived mihomo -t verification process to curb peak RAM on 512MB routers
+	let vr = run_argv_capture([MIHOMO_BIN, '-d', check_dir, '-t', '-f', test_file], { GOGC: '20' });
+	rm_rf(check_dir);
+
+	return {
+		ok: vr.ok,
+		exitCode: vr.code,
+		output: trim(vr.output || '') || (vr.ok ? 'configuration test is successful' : 'mihomo -t failed'),
+		path: MIHOMO_BIN
+	};
+}
+
+export function run_mihomo_verify(body) {
+	let yaml_content = body?.yaml || '';
+	let mode = body?.profileMode == 'standalone' ? 'standalone' : 'mixin';
+	return with_apply_lock(() => verify_yaml_unlocked(yaml_content, mode, null, null));
+}
+
+function install_mixin_hook_and_attach(fallback_dns, bootstrap_dns, log_lines) {
+	let script = render_mixin_hook_script(fallback_dns, bootstrap_dns);
+	mkdir_p(NIKKI_DIR + '/scripts', 0755);
+	let tmp_hook = sprintf('%s/scripts/.forge-mixin-hook.%s.tmp', NIKKI_DIR, unique_suffix());
+	fs.writefile(tmp_hook, script);
+	let syn = run_argv_capture(['/bin/sh', '-n', tmp_hook]);
+	if (!syn.ok) {
+		fs.unlink(tmp_hook);
+		push(log_lines, '[hook] 警告：forge-mixin-hook.sh 语法检查失败，已跳过');
+		return false;
+	}
+	fs.chmod(tmp_hook, 0755);
+	if (!fs.rename(tmp_hook, NIKKI_HOOK_PATH)) {
+		fs.unlink(tmp_hook);
+		return false;
+	}
+	push(log_lines, '[hook] 已原子更新动态 hosts/DNS Hook: ' + NIKKI_HOOK_PATH);
+
+	let init_txt = fs.readfile(NIKKI_INIT_PATH);
+	if (!init_txt || index(init_txt, 'mihomo-forge-mixin-hook') >= 0) {
+		return true;
+	}
+	let lines = split(init_txt, '\n');
+	let out = [];
+	let attached = false;
+	for (let line in lines) {
+		push(out, line);
+		if (!attached && index(line, '$MIXIN_FILE_PATH') >= 0 && index(line, 'yq') >= 0) {
+			push(
+				out,
+				'\t\t\t[ -x /etc/nikki/scripts/forge-mixin-hook.sh ] && /etc/nikki/scripts/forge-mixin-hook.sh "$RUN_PROFILE_PATH" # mihomo-forge-mixin-hook'
+			);
+			attached = true;
+		}
+	}
+	if (!attached) {
+		push(log_lines, '[hook] 提示：未在 /etc/init.d/nikki 匹配到标准 Mixin 合并行，跳过挂接');
+		return true;
+	}
+	let tmp_init = sprintf('/etc/init.d/.nikki.mf-%s.tmp', unique_suffix());
+	fs.writefile(tmp_init, join('\n', out));
+	let isyn = run_argv_capture(['/bin/sh', '-n', tmp_init]);
+	if (!isyn.ok) {
+		fs.unlink(tmp_init);
+		push(log_lines, '[hook] 警告：/etc/init.d/nikki 语法复核失败，已保留原脚本');
+		return false;
+	}
+	fs.chmod(tmp_init, 0755);
+	if (!fs.rename(tmp_init, NIKKI_INIT_PATH)) {
+		fs.unlink(tmp_init);
+		return false;
+	}
+	push(log_lines, '[hook] 已在 /etc/init.d/nikki 挂接动态 hosts/DNS Hook');
+	return true;
+}
+
+function create_backup_snapshot(target_profile_path) {
+	if (!mkdir_p(BACKUP_DIR, 0700)) {
+		return { ok: false, error: '无法创建快照目录 ' + BACKUP_DIR };
+	}
+	let backup_id = iso_timestamp_now();
+	let stage_dir = TMP_DIR + '/bk-' + backup_id + '-' + unique_suffix();
+	mkdir_p(stage_dir, 0700);
+
+	let files_to_copy = [
+		'/etc/config/nikki',
+		'/etc/config/dhcp',
+		'/etc/config/firewall',
+		NIKKI_MIXIN_PATH,
+		NIKKI_INIT_PATH,
+		NIKKI_HOOK_PATH
+	];
+	if (target_profile_path && fs.stat(target_profile_path)) {
+		push(files_to_copy, target_profile_path);
+	}
+
+	let copied = [];
+	for (let src in files_to_copy) {
+		if (!fs.stat(src)) continue;
+		let content = fs.readfile(src);
+		if (content == null) continue;
+		let rel = substr(src, 1); // strip leading /
+		let dst = stage_dir + '/' + rel;
+		mkdir_p(fs.dirname(dst), 0755);
+		fs.writefile(dst, content);
+		push(copied, src);
+	}
+
+	let meta = {
+		backupId: backup_id,
+		createdAt: backup_id,
+		hookExisted: fs.stat(NIKKI_HOOK_PATH) ? true : false,
+		targetProfilePath: target_profile_path || '',
+		files: copied
+	};
+	fs.writefile(stage_dir + '/meta.json', sprintf('%J\n', meta));
+
+	let tmp_tar = sprintf('%s/.%s.tar.gz.tmp', BACKUP_DIR, backup_id);
+	let final_tar = sprintf('%s/%s.tar.gz', BACKUP_DIR, backup_id);
+	let tr = run_argv_capture(['tar', '-czf', tmp_tar, '-C', stage_dir, '.']);
+	rm_rf(stage_dir);
+
+	if (!tr.ok || !fs.stat(tmp_tar)) {
+		fs.unlink(tmp_tar);
+		return { ok: false, error: '打包压缩快照失败: ' + (tr.output || '') };
+	}
+	fs.chmod(tmp_tar, 0600);
+	if (!fs.rename(tmp_tar, final_tar)) {
+		fs.unlink(tmp_tar);
+		return { ok: false, error: '原子落盘快照文件失败' };
+	}
+	prune_backups(MAX_BACKUPS);
+	return { ok: true, backupId: backup_id };
+}
+
+function validate_declarative_spec(spec) {
+	if (type(spec) != 'object') return '缺少 declarativeSpec 声明式规格对象';
+	if (spec.profileMode != 'mixin' && spec.profileMode != 'standalone') return '无效的 profileMode';
+	if (spec.proxyMode != 'tproxy' && spec.proxyMode != 'redirect-tun') return '无效的 proxyMode';
+	let port = +(spec.dnsListenPort || 0);
+	if (port < 1 || port > 65535) return '无效的 dnsListenPort (1-65535)';
+	if (spec.profileMode == 'standalone' && !is_safe_profile_name(spec.profileFileName)) {
+		return '非法的 profileFileName（仅允许字母/数字/._- 且以 .yaml 结尾）';
+	}
+	if (spec.geoipMmdbUrl && !is_safe_http_url(spec.geoipMmdbUrl)) {
+		return '非法的 geoipMmdbUrl';
+	}
+	if (type(spec.staticDhcpEntries) == 'array') {
+		for (let e in spec.staticDhcpEntries) {
+			if (!is_ipv4(e?.ip) || !is_mac(e?.mac)) {
+				return '静态 DHCP 条目包含无效 IP 或 MAC';
+			}
+		}
+	}
+	if (type(spec.memberWhitelists) == 'array') {
+		for (let mw in spec.memberWhitelists) {
+			if (type(mw?.ips) != 'array') return '成员白名单 ips 必须为数组';
+			for (let ip in mw.ips) {
+				if (!is_ipv4_or_cidr(ip)) return '白名单包含非法 IPv4/CIDR: ' + sprintf('%s', ip);
+			}
+		}
+	}
+	return null;
+}
+
+export function apply_declarative(body) {
+	let profile_mode = body?.profileMode == 'standalone' ? 'standalone' : 'mixin';
+	let profile_file = trim(body?.profileFileName || 'forge-nikki.yaml');
+	let yaml_content = body?.yamlContent || '';
+	let spec = body?.declarativeSpec;
+	let apply_uci = body?.applyUci !== false;
+	let apply_static_dhcp = body?.applyStaticDhcp !== false;
+	let disable_flow_offload = body?.disableFlowOffload !== false;
+	let restart_nikki = body?.restartNikki !== false;
+
+	if (profile_mode == 'standalone' && !is_safe_profile_name(profile_file)) {
+		return { ok: false, error: 'Profile 文件名不合法' };
+	}
+	if (type(yaml_content) != 'string' || length(trim(yaml_content)) == 0) {
+		return { ok: false, error: 'YAML 配置内容不能为空' };
+	}
+	if (length(yaml_content) > 4 * 1024 * 1024) {
+		return { ok: false, error: 'YAML 配置超过 4 MB 上限' };
+	}
+	let spec_err = validate_declarative_spec(spec);
+	if (spec_err) return { ok: false, error: spec_err };
+
+	let sp = check_overlay_space_kb(MIN_OVERLAY_KB);
+	if (!sp.ok) return sp;
+
+	return with_apply_lock(() => {
+		let stages = [];
+		let logs = [];
+		let target_path = profile_mode == 'mixin'
+			? NIKKI_MIXIN_PATH
+			: (NIKKI_PROFILES_DIR + '/' + profile_file);
+
+		// Stage 1: Snapshot backup
+		let bk = create_backup_snapshot(target_path);
+		if (!bk.ok) {
+			push(stages, { stage: 'backup', status: 'error', message: bk.error });
+			return { ok: false, error: bk.error, stages, log: bk.error };
+		}
+		push(stages, { stage: 'backup', status: 'done', message: '已创建压缩快照 ' + bk.backupId });
+		push(logs, '[1/5] 已创建压缩快照: ' + bk.backupId + '.tar.gz');
+
+		// Stage 2: Stage validation
+		push(stages, {
+			stage: 'upload',
+			status: 'done',
+			message: sprintf('已接收目标配置 (%d 字节) -> %s', length(yaml_content), target_path)
+		});
+		push(logs, sprintf('[2/5] 目标文件 %s (%d 字节)', target_path, length(yaml_content)));
+
+		// Stage 3: Precheck with GOGC=20 mihomo -t
+		let vr = verify_yaml_unlocked(yaml_content, profile_mode, spec.hookFallbackDns, spec.bootstrapDns);
+		push(logs, '[3/5] mihomo -t 预检输出:\n' + vr.output);
+		if (!vr.ok) {
+			push(stages, { stage: 'precheck', status: 'error', message: 'mihomo -t 预检失败，已中止且未改动线上配置' });
+			return {
+				ok: false,
+				abortedAtPrecheck: true,
+				backupId: bk.backupId,
+				error: 'mihomo -t 预检未通过，线上配置完好无损',
+				stages,
+				log: join('\n', logs),
+				backups: list_backups()
+			};
+		}
+		push(stages, { stage: 'precheck', status: 'done', message: 'GOGC=20 低内存 mihomo -t 预检通过' });
+
+		// Stage 4: Atomic write + Hook + Native UCI apply + Restart
+		let wr = atomic_write(target_path, yaml_content, 0644);
+		if (!wr.ok) {
+			push(stages, { stage: 'apply', status: 'error', message: wr.error });
+			return {
+				ok: false,
+				backupId: bk.backupId,
+				error: wr.error,
+				stages,
+				log: join('\n', logs),
+				backups: list_backups()
+			};
+		}
+		push(logs, '[4/5] 已原子写入 ' + target_path);
+
+		if (profile_mode == 'mixin') {
+			install_mixin_hook_and_attach(spec.hookFallbackDns, spec.bootstrapDns, logs);
+		}
+
+		try {
+			let uci = require('uci');
+			let c = uci.cursor();
+
+			// 4a. Static DHCP entries (idempotent upsert by MAC or IP)
+			if (apply_static_dhcp && type(spec.staticDhcpEntries) == 'array' && length(spec.staticDhcpEntries) > 0) {
+				for (let entry in spec.staticDhcpEntries) {
+					let found_sec = null;
+					c.foreach('dhcp', 'host', (s) => {
+						if (found_sec) return;
+						let cmac = lc(trim(type(s.mac) == 'array' ? (s.mac[0] || '') : (s.mac || '')));
+						let cip = trim(s.ip || '');
+						if (cmac == lc(entry.mac) || cip == entry.ip) {
+							found_sec = s['.name'];
+						}
+					});
+					let sec = found_sec || c.add('dhcp', 'host');
+					let safe_name = replace(trim(entry.name || entry.ip), /[^A-Za-z0-9._-]/g, '-');
+					c.set('dhcp', sec, 'name', safe_name);
+					c.set('dhcp', sec, 'mac', lc(entry.mac));
+					c.set('dhcp', sec, 'ip', entry.ip);
+				}
+				c.commit('dhcp');
+				run_argv_capture(['/etc/init.d/dnsmasq', 'reload']);
+				push(logs, sprintf('[4/5] 已幂等写入 %d 条静态 DHCP 并重载 dnsmasq', length(spec.staticDhcpEntries)));
+			}
+
+			// 4b. Firewall Flow Offload
+			if (disable_flow_offload && spec.disableFlowOffload !== false) {
+				let def_sec = null;
+				c.foreach('firewall', 'defaults', (s) => {
+					if (!def_sec) def_sec = s['.name'];
+				});
+				if (def_sec) {
+					c.set('firewall', def_sec, 'flow_offloading', '0');
+					c.set('firewall', def_sec, 'flow_offloading_hw', '0');
+					c.commit('firewall');
+					run_argv_capture(['/etc/init.d/firewall', 'reload']);
+					push(logs, '[4/5] 已关闭 firewall 软件/硬件流卸载并重载 firewall');
+				}
+			}
+
+			// 4c. Nikki UCI & strict lan_access_control whitelist
+			if (apply_uci) {
+				if (!fs.stat('/etc/config/nikki')) {
+					push(stages, { stage: 'apply', status: 'error', message: '未找到 /etc/config/nikki' });
+					return {
+						ok: false,
+						backupId: bk.backupId,
+						error: '未找到 /etc/config/nikki，请确认已安装 nikki',
+						stages,
+						log: join('\n', logs)
+					};
+				}
+				let ipv6_str = spec.ipv6 ? '1' : '0';
+				let rproxy_str = spec.routerProxy ? '1' : '0';
+
+				c.set('nikki', 'config', 'enabled', '1');
+				c.set('nikki', 'config', 'mixin', '1');
+				if (profile_mode == 'standalone') {
+					c.set('nikki', 'config', 'profile', 'file:' + profile_file);
+					c.set('nikki', 'mixin', 'mixin_file_content', '0');
+				} else {
+					c.set('nikki', 'mixin', 'mixin_file_content', '1');
+				}
+
+				if (spec.proxyMode == 'redirect-tun') {
+					c.set('nikki', 'proxy', 'tcp_mode', 'redirect');
+					c.set('nikki', 'proxy', 'udp_mode', 'tun');
+				} else {
+					c.set('nikki', 'proxy', 'tcp_mode', 'tproxy');
+					c.set('nikki', 'proxy', 'udp_mode', 'tproxy');
+				}
+				c.set('nikki', 'proxy', 'enabled', '1');
+				c.set('nikki', 'proxy', 'ipv4_proxy', '1');
+				c.set('nikki', 'proxy', 'ipv6_proxy', ipv6_str);
+				c.set('nikki', 'proxy', 'ipv4_dns_hijack', '1');
+				c.set('nikki', 'proxy', 'ipv6_dns_hijack', ipv6_str);
+				c.set('nikki', 'proxy', 'router_proxy', rproxy_str);
+
+				c.set('nikki', 'mixin', 'dns_listen', sprintf('[::]:%d', +(spec.dnsListenPort || 1053)));
+				if (spec.geoipMmdbUrl) {
+					c.set('nikki', 'mixin', 'geoip_mmdb_url', spec.geoipMmdbUrl);
+				}
+				c.set('nikki', 'mixin', 'ipv6', ipv6_str);
+				c.set('nikki', 'mixin', 'dns_ipv6', ipv6_str);
+				c.set('nikki', 'mixin', 'hosts', '0');
+				c.set('nikki', 'mixin', 'dns_nameserver', '0');
+				c.set('nikki', 'mixin', 'proxy_server_nameserver_policy', '0');
+				c.set('nikki', 'mixin', 'dns_proxy_server_nameserver_policy', '0');
+				c.set('nikki', 'mixin', 'dns_nameserver_policy', '0');
+				c.set('nikki', 'mixin', 'fake_ip_filter', '0');
+				c.set('nikki', 'mixin', 'sniffer_sniff', '0');
+				c.set('nikki', 'mixin', 'rule', '0');
+				c.set('nikki', 'mixin', 'rule_provider', '0');
+
+				// Rebuild strict lan_access_control whitelist
+				let old_acls = [];
+				c.foreach('nikki', 'lan_access_control', (s) => {
+					push(old_acls, s['.name']);
+				});
+				for (let sec in old_acls) {
+					c.delete('nikki', sec);
+				}
+				for (let mw in (spec.memberWhitelists || [])) {
+					if (length(mw.ips || []) == 0) continue;
+					let asec = c.add('nikki', 'lan_access_control');
+					c.set('nikki', asec, 'enabled', '1');
+					c.set('nikki', asec, 'proxy', '1');
+					c.set('nikki', asec, 'dns', '1');
+					c.set('nikki', asec, 'ip', mw.ips);
+				}
+				c.commit('nikki');
+				push(logs, '[4/5] 已通过原生 uci 模块提交 Nikki 配置与严格白名单');
+			}
+		} catch (e) {
+			let emsg = '写入 UCI 失败: ' + sprintf('%s', e);
+			push(stages, { stage: 'apply', status: 'error', message: emsg });
+			return {
+				ok: false,
+				backupId: bk.backupId,
+				error: emsg,
+				stages,
+				log: join('\n', logs),
+				backups: list_backups()
+			};
+		}
+
+		if (restart_nikki) {
+			let rr = run_argv_capture([NIKKI_INIT_PATH, 'restart']);
+			push(logs, '[4/5] /etc/init.d/nikki restart (exit ' + rr.code + ')');
+			if (trim(rr.output || '')) push(logs, trim(rr.output));
+			sleep(2000);
+		}
+		push(stages, { stage: 'apply', status: 'done', message: '配置、UCI 与服务重启已完成' });
+
+		// Stage 5: Live verification
+		let health = collect_health();
+		let nft_summary = '';
+		if (fs.access('/usr/sbin/nft', 'x')) {
+			let nr = run_argv_capture(['/usr/sbin/nft', 'list', 'table', 'inet', 'nikki']);
+			if (nr.ok) {
+				nft_summary = join('\n', slice(split(nr.output || '', '\n'), 0, 50));
+			}
+		}
+		let log_tail = '';
+		for (let lp in ['/var/log/nikki/app.log', '/tmp/log/nikki/app.log']) {
+			if (fs.stat(lp)) {
+				let llines = split(fs.readfile(lp) || '', '\n');
+				let start = length(llines) > 20 ? length(llines) - 20 : 0;
+				log_tail = join('\n', slice(llines, start));
+				break;
+			}
+		}
+
+		let ok_running = !restart_nikki || health.nikkiStatus == 'running';
+		push(stages, {
+			stage: 'verify',
+			status: ok_running ? 'done' : 'error',
+			message: ok_running
+				? sprintf('Nikki: %s · 可用内存 %s MB · Overlay 余 %s', health.nikkiStatus, health.memAvailMb, health.overlayAvail)
+				: 'Nikki 服务未处于 running 状态，可立即点击回滚'
+		});
+		push(logs, '[5/5] 实机回验完成: nikki=' + health.nikkiStatus);
+
+		return {
+			ok: ok_running,
+			backupId: bk.backupId,
+			error: ok_running ? '' : 'Nikki 启动后未检测到 running 状态，建议查看日志或一键回滚',
+			stages,
+			log: join('\n', logs),
+			verification: {
+				nikkiStatus: health.nikkiStatus,
+				nftSummary: nft_summary,
+				overlayAvail: health.overlayAvail,
+				memAvailMb: health.memAvailMb,
+				appLogTail: log_tail
+			},
+			health,
+			backups: list_backups()
+		};
+	});
+}
+
+export function rollback_snapshot(backup_id) {
+	if (!is_safe_backup_id(backup_id)) {
+		return { ok: false, error: '无效的快照编号' };
+	}
+	let tar_path = sprintf('%s/%s.tar.gz', BACKUP_DIR, backup_id);
+	if (!fs.stat(tar_path)) {
+		return { ok: false, error: '未找到快照文件: ' + backup_id };
+	}
+
+	return with_apply_lock(() => {
+		let restore_dir = TMP_DIR + '/restore-' + unique_suffix();
+		mkdir_p(restore_dir, 0700);
+		let xr = run_argv_capture(['tar', '-xzf', tar_path, '-C', restore_dir]);
+		if (!xr.ok) {
+			rm_rf(restore_dir);
+			return { ok: false, error: '解压快照失败: ' + (xr.output || '') };
+		}
+
+		let logs = ['[rollback] 开始恢复快照 ' + backup_id];
+		let meta = null;
+		let meta_raw = fs.readfile(restore_dir + '/meta.json');
+		if (meta_raw) {
+			try { meta = json(meta_raw); } catch (e) {}
+		}
+
+		let restore_list = [
+			'/etc/config/nikki',
+			'/etc/config/dhcp',
+			'/etc/config/firewall',
+			NIKKI_MIXIN_PATH,
+			NIKKI_INIT_PATH,
+			NIKKI_HOOK_PATH
+		];
+		if (meta?.targetProfilePath && index(meta.targetProfilePath, NIKKI_PROFILES_DIR + '/') == 0) {
+			let fname = fs.basename(meta.targetProfilePath);
+			if (is_safe_profile_name(fname)) push(restore_list, meta.targetProfilePath);
+		}
+
+		for (let dst in restore_list) {
+			let src = restore_dir + dst;
+			if (!fs.stat(src)) continue;
+			let content = fs.readfile(src);
+			if (content == null) continue;
+			let mode = (dst == NIKKI_INIT_PATH || dst == NIKKI_HOOK_PATH) ? 0755 : 0644;
+			let wr = atomic_write(dst, content, mode);
+			if (wr.ok) push(logs, '[rollback] 已还原 ' + dst);
+		}
+
+		if (meta && meta.hookExisted === false && fs.stat(NIKKI_HOOK_PATH)) {
+			fs.unlink(NIKKI_HOOK_PATH);
+			push(logs, '[rollback] 已移除新安装的 ' + NIKKI_HOOK_PATH);
+		}
+
+		rm_rf(restore_dir);
+
+		run_argv_capture(['/etc/init.d/dnsmasq', 'reload']);
+		run_argv_capture(['/etc/init.d/firewall', 'reload']);
+		let rr = run_argv_capture([NIKKI_INIT_PATH, 'restart']);
+		push(logs, '[rollback] nikki restart exit=' + rr.code);
+		sleep(2000);
+
+		let health = collect_health();
+		return {
+			ok: health.nikkiStatus == 'running',
+			nikkiStatus: health.nikkiStatus,
+			error: health.nikkiStatus == 'running' ? '' : '回滚后 Nikki 状态为 ' + health.nikkiStatus,
+			log: join('\n', logs),
+			health,
+			backups: list_backups()
+		};
+	});
+}

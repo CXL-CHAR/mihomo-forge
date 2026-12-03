@@ -1,0 +1,29 @@
+/* ============================================================
+ * Mihomo Forge 路由器专版性能样式覆盖
+ * 保留极简曜石黑白灰高对比度层次，但移除重度 GPU backdrop-filter 模糊，
+ * 保障手机/平板/低功耗设备 60fps 零掉帧与极低功耗。
+ * ============================================================ */
+
+.glass-surface,
+.glass-surface-subtle,
+.glass-card,
+.glass-pill,
+.glass-popover,
+.glass-drawer {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.glass-card {
+  background: var(--mf-card-bg) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+}
+
+.dark .glass-card {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25) !important;
+}
+
+/* 移动端底部导航安全区 */
+.router-bottom-nav {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}

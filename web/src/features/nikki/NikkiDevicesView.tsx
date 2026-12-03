@@ -53,7 +53,7 @@ export const NikkiDevicesView: React.FC = () => {
     validation,
     routerDevices,
     updateNikkiMember,
-    updateUi,
+    moveNikkiDevice,
     pushToast
   } = useForge();
   const members = ui.nikki.members;
@@ -165,26 +165,7 @@ export const NikkiDevicesView: React.FC = () => {
   };
 
   const handleMoveDevice = (fromMemberIndex: number, deviceIndex: number, toMemberIndex: number) => {
-    if (fromMemberIndex === toMemberIndex) return;
-    updateUi((prev) => {
-      const src = prev.nikki.members[fromMemberIndex];
-      const dst = prev.nikki.members[toMemberIndex];
-      if (!src || !dst || !src.devices[deviceIndex]) return prev;
-      const moved = src.devices[deviceIndex];
-      const nextMembers = prev.nikki.members.map((m, idx) => {
-        if (idx === fromMemberIndex) {
-          return { ...m, devices: m.devices.filter((_, i) => i !== deviceIndex) };
-        }
-        if (idx === toMemberIndex) {
-          return { ...m, devices: [...m.devices, moved] };
-        }
-        return m;
-      });
-      return {
-        ...prev,
-        nikki: { ...prev.nikki, members: nextMembers }
-      };
-    });
+    moveNikkiDevice(fromMemberIndex, deviceIndex, toMemberIndex);
   };
 
   const handleDeleteDevice = (memberIndex: number, deviceIndex: number) => {

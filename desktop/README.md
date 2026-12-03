@@ -6,11 +6,11 @@
 
 | 文件 | 作用 |
 |---|---|
-| `MihomoForge.Desktop.csproj` | `.NET 10` WinForms + WebView2 + `SSH.NET` 项目文件（产品版本 `1.3.2`） |
+| `MihomoForge.Desktop.csproj` | `.NET 10` WinForms + WebView2 + `SSH.NET` 项目文件（产品版本 `1.3.3`） |
 | `Program.cs` | 入口：解析 `--smoke`、检测 WebView2 Runtime、启动主窗体与退出码处理 |
 | `AppHost.cs` | 解包内嵌 HTML 到 `%LOCALAPPDATA%\MihomoForge\app-<version>\`（失败回退 `%TEMP%`）并映射到 `https://app.local/` |
 | `MainForm.cs` | WebView2 初始化、前后端消息路由（含 `_routerLock` 保护的 `router-*` SSH 分发）、窗体底色与 Win11 `DWMWA_CAPTION_COLOR` 标题栏融色 |
-| `WorkspaceStore.cs` | 本机工作区存储（`workspace.json` / `node-cache.json` / 最多 5 份 `.bak` 滚动备份 / 原子写入） |
+| `WorkspaceStore.cs` | 本机工作区存储（`workspace.json` / 独立 `nikki-workspace.json` / `node-cache.json` / 最多 5 份 `.bak` 滚动备份 / 原子写入） |
 | `RouterConfigStore.cs` | 路由器 SSH 配置、凭据与 TOFU SHA256 指纹的本机 DPAPI（`CurrentUser`）加密存储（`router-conn.dat`），绝不向前端回传明文秘钥 |
 | `RouterSshService.cs` | 基于纯托管 `SSH.NET` 的路由器双向通信（密码/空密码/私钥认证、Dropbear 兼容分片 Base64+SHA256 传输、体检、设备发现、拉取、5 阶段预检推送与回滚） |
 | `SubscriptionFetcher.cs` | 并发 HTTP/HTTPS 订阅拉取（并发限流 3、代理模式、15s 超时、4 MB 上限、`Subscription-Userinfo` 解析） |
@@ -50,13 +50,14 @@ dotnet publish desktop/MihomoForge.Desktop.csproj -c Release -r win-x64 --self-c
 pwsh -File desktop/smoke.ps1
 ```
 
-正常桌面会话下将隐藏启动窗口、映射 `https://app.local/index.html`、读取 `#app-version`（`v1.3.2`）并退出 `0`。若在部分无交互桌面权限的隔离终端/容器环境中运行，`CoreWebView2` 创建 HWND 可能触发 `0x80070578`，请在普通 Windows 桌面会话运行自检或直接双击启动。
+正常桌面会话下将隐藏启动窗口、映射 `https://app.local/index.html`、读取 `#app-version`（`v1.3.3`）并退出 `0`。若在部分无交互桌面权限的隔离终端/容器环境中运行，`CoreWebView2` 创建 HWND 可能触发 `0x80070578`，请在普通 Windows 桌面会话运行自检或直接双击启动。
 
 ## 本机数据位置与安全行为
 
 | 路径 | 用途 |
 |---|---|
-| `%LOCALAPPDATA%\MihomoForge\workspace.json` | 多方案配置、工程草稿、界面主题与拉取代理设置 |
+| `%LOCALAPPDATA%\MihomoForge\workspace.json` | 多方案客户端配置、工程草稿、界面主题与拉取代理设置 |
+| `%LOCALAPPDATA%\MihomoForge\nikki-workspace.json` | 独立保存的 Nikki 路由器配置（成员、设备、网络参数、只读引用的客户端方案 ID 及可选路由器拉取快照），与客户端工程完全解耦 |
 | `%LOCALAPPDATA%\MihomoForge\node-cache.json` | 各机场订阅节点、`hosts`、专属 DNS 与流量元数据缓存 |
 | `%LOCALAPPDATA%\MihomoForge\router-conn.dat` | Windows DPAPI（`CurrentUser`）加密的路由器 SSH 连接配置、可选凭据与 TOFU SHA256 主机指纹（明文绝不回传前端或写入工程 JSON） |
 | `%LOCALAPPDATA%\MihomoForge\backups\` | 覆盖导出前的历史快照（同一目标文件最多保留 5 份 `.bak`） |

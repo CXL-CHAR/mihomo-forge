@@ -252,6 +252,7 @@ internal sealed class MainForm : Form
                     {
                         type = "workspace-loaded",
                         workspaceJson = WorkspaceStore.LoadWorkspaceJson(),
+                        nikkiWorkspaceJson = WorkspaceStore.LoadNikkiWorkspaceJson(),
                         nodeCacheJson = WorkspaceStore.LoadNodeCacheJson(),
                         dataDir = AppHost.LocalAppDataRoot
                     });
@@ -260,14 +261,21 @@ internal sealed class MainForm : Form
                 case "workspace-save":
                 {
                     var json = ReadJsonString(root, "json");
-                    await HandleWorkspaceSaveAsync(isCache: false, json);
+                    await HandleWorkspaceSaveAsync("workspace", json);
+                    return;
+                }
+
+                case "nikki-workspace-save":
+                {
+                    var json = ReadJsonString(root, "json");
+                    await HandleWorkspaceSaveAsync("nikki", json);
                     return;
                 }
 
                 case "node-cache-save":
                 {
                     var json = ReadJsonString(root, "json");
-                    await HandleWorkspaceSaveAsync(isCache: true, json);
+                    await HandleWorkspaceSaveAsync("cache", json);
                     return;
                 }
 
@@ -451,7 +459,11 @@ internal sealed class MainForm : Form
             {
                 PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(), bytes = 0, backupPath = string.Empty, message = "覆盖导出失败：" + ex.Message });
             }
-            else if (type.StartsWith("workspace-", StringComparison.Ordinal) || type == "node-cache-save" || type == "open-data-dir")
+            else if (
+                type.StartsWith("workspace-", StringComparison.Ordinal) ||
+                type == "nikki-workspace-save" ||
+                type == "node-cache-save" ||
+                type == "open-data-dir")
             {
                 PostBridgeMessage(new { type = "workspace-error", message = "本机工作区操作失败：" + ex.Message });
             }
@@ -462,13 +474,14 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async Task HandleWorkspaceSaveAsync(bool isCache, string json)
+    private async Task HandleWorkspaceSaveAsync(string target, string json)
     {
         if (_lifetimeCts.IsCancellationRequested || string.IsNullOrWhiteSpace(json)) return;
         await _workspaceLock.WaitAsync(_lifetimeCts.Token);
         try
         {
-            if (isCache) await WorkspaceStore.SaveNodeCacheJsonAsync(json, _lifetimeCts.Token);
+            if (target == "cache") await WorkspaceStore.SaveNodeCacheJsonAsync(json, _lifetimeCts.Token);
+            else if (target == "nikki") await WorkspaceStore.SaveNikkiWorkspaceJsonAsync(json, _lifetimeCts.Token);
             else await WorkspaceStore.SaveWorkspaceJsonAsync(json, _lifetimeCts.Token);
         }
         finally

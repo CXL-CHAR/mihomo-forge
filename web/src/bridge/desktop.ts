@@ -23,11 +23,44 @@ export interface RouterHealthWire {
   nikkiStatus?: string;
   activeProfile?: string;
   overlayAvail?: string;
+  overlayAvailKb?: number;
   overlayUsePct?: string;
   memAvailMb?: number | string;
+  memTotalMb?: number;
+  zramTotalMb?: number;
+  zramUsedMb?: number;
+  zramComp?: string;
   flowOffloading?: boolean;
   flowOffloadingHw?: boolean;
+  ppeStatus?: string;
+  hookInstalled?: boolean;
+  hookAttached?: boolean;
+  hookHostsCount?: number;
+  nikkiDnsListen?: string;
+  nikkiMixedPort?: number;
+  rootPasswordEmpty?: boolean;
   fingerprint?: string;
+}
+
+export interface RouterBackupEntryWire {
+  id: string;
+  createdAt: string;
+  sizeBytes: number;
+}
+
+export interface RouterDeclarativeSpecWire {
+  profileMode: "standalone" | "mixin";
+  proxyMode: "tproxy" | "redirect-tun";
+  dnsListenPort: number;
+  ipv6: boolean;
+  routerProxy: boolean;
+  disableFlowOffload: boolean;
+  profileFileName: string;
+  geoipMmdbUrl: string;
+  hookFallbackDns: string[];
+  bootstrapDns: string[];
+  staticDhcpEntries: Array<{ name: string; mac: string; ip: string }>;
+  memberWhitelists: Array<{ id: string; name: string; ips: string[] }>;
 }
 
 export interface RouterDeviceWire {
@@ -73,6 +106,7 @@ export interface RouterPushPayloadWire {
   profileFileName: string;
   yamlContent: string;
   deployScript: string;
+  declarativeSpec?: RouterDeclarativeSpecWire;
   applyUci: boolean;
   applyStaticDhcp: boolean;
   disableFlowOffload: boolean;
@@ -90,6 +124,7 @@ export interface RouterPushVerificationWire {
 export type DesktopOutboundMessage =
   | { type: "workspace-init" }
   | { type: "workspace-save"; json: string }
+  | { type: "nikki-workspace-save"; json: string }
   | { type: "node-cache-save"; json: string }
   | { type: "open-data-dir" }
   | {
@@ -103,7 +138,7 @@ export type DesktopOutboundMessage =
     }
   | { type: "mihomo-init" }
   | { type: "mihomo-pick" }
-  | { type: "mihomo-test"; yaml: string }
+  | { type: "mihomo-test"; yaml: string; profileMode?: "standalone" | "mixin" }
   | { type: "export-init" }
   | { type: "export-pick"; fileName: string }
   | { type: "export-overwrite"; content: string; fileName: string }
@@ -155,6 +190,7 @@ export type DesktopInboundMessage =
   | {
       type: "workspace-loaded";
       workspaceJson?: string;
+      nikkiWorkspaceJson?: string;
       nodeCacheJson?: string;
       dataDir?: string;
     }
@@ -238,6 +274,22 @@ export type DesktopInboundMessage =
       error?: string;
       log?: string;
       nikkiStatus?: string;
+    }
+  | {
+      type: "router-backups-loaded";
+      backups?: RouterBackupEntryWire[];
+    }
+  | {
+      type: "router-workspace-saved";
+      ok?: boolean;
+      savedAt?: string;
+      bytes?: number;
+      error?: string;
+    }
+  | {
+      type: "router-auth-required";
+      message?: string;
+      loginUrl?: string;
     };
 
 interface WebViewBridgeApi {

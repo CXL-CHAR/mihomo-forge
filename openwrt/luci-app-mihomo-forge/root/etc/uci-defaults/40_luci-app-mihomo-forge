@@ -1,0 +1,16 @@
+#!/bin/sh
+
+ENTRY='/mihomo-forge=/usr/share/mihomo-forge/handler.uc'
+
+if [ -f /etc/config/uhttpd ]; then
+	if ! uci -q get uhttpd.main.ucode_prefix 2>/dev/null | grep -Fq "$ENTRY"; then
+		uci add_list "uhttpd.main.ucode_prefix=${ENTRY}"
+		uci commit uhttpd
+		/etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
+	fi
+fi
+
+mkdir -p /etc/mihomo-forge/backups
+chmod 700 /etc/mihomo-forge /etc/mihomo-forge/backups
+
+exit 0

@@ -32,6 +32,7 @@ import {
   buildArtifacts,
   buildNikkiConfig,
   buildNikkiMixin,
+  buildNikkiDeclarativeSpec,
   buildNikkiDeployScript,
   verifyNikkiConfig
 } from "../src/engine.mjs";
@@ -242,8 +243,8 @@ function makeSyntheticCarrierYaml() {
 // 1. 常量、版本号与 v1.1.0 向后兼容
 // ============================================================
 
-test("v1.3.2 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
-  assert.equal(VERSION, "1.3.2");
+test("v1.3.3 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
+  assert.equal(VERSION, "1.3.3");
   assert.deepEqual(NIKKI_PROFILE_MODES, ["standalone", "mixin"]);
   assert.deepEqual(NIKKI_PROXY_MODES, ["tproxy", "redirect-tun"]);
   assert.deepEqual(NIKKI_MEMBER_GROUP_PRESETS, ["simple", "regions"]);
@@ -275,7 +276,7 @@ test("v1.3.2 常量导出与旧 v1.1.0 工程 100% 向后兼容", () => {
   const artifacts = buildArtifacts(legacy, { now: FIXED_NOW });
   assert.equal(Object.prototype.hasOwnProperty.call(artifacts, "nikki"), false);
   assert.equal(Object.prototype.hasOwnProperty.call(artifacts, "nikkiDeploy"), false);
-  assert.ok(artifacts.merge.includes("Mihomo Forge v1.3.2"));
+  assert.ok(artifacts.merge.includes("Mihomo Forge v1.3.3"));
 });
 
 // ============================================================
@@ -1255,4 +1256,54 @@ test("buildNikkiMixin（多方案导入）：主用户走远程主载体 include
   assert.ok(doc.rules.includes("DOMAIN,doh.mix_rm.example,DIRECT"));
   assert.ok(doc.rules.includes("SUB-RULE,(SRC-IP-CIDR,192.168.10.218/32),user_mix_mate"));
   assert.equal(doc["sub-rules"].user_mix_mate[doc["sub-rules"].user_mix_mate.length - 1], `MATCH,[混入室友] ${ENTRY_GROUP_LABEL}`);
+});
+
+// ============================================================
+// 14. 路由器专版：buildNikkiDeclarativeSpec & engine-router.mjs 精简入口
+// ============================================================
+
+test("buildNikkiDeclarativeSpec：生成无 Shell 脚本的结构化声明式部署规格", () => {
+  const proj = makeMultiUserProject();
+  proj.nikki.profileMode = "mixin";
+  proj.nikki.proxyMode = "tproxy";
+  proj.nikki.dnsListenPort = 1053;
+  proj.nikki.ipv6 = false;
+  proj.nikki.routerProxy = false;
+  proj.nikki.disableFlowOffload = true;
+
+  const spec = buildNikkiDeclarativeSpec(proj);
+  assert.equal(spec.profileMode, "mixin");
+  assert.equal(spec.proxyMode, "tproxy");
+  assert.equal(spec.dnsListenPort, 1053);
+  assert.equal(spec.ipv6, false);
+  assert.equal(spec.routerProxy, false);
+  assert.equal(spec.disableFlowOffload, true);
+  assert.ok(Array.isArray(spec.hookFallbackDns) && spec.hookFallbackDns.length > 0);
+  assert.ok(Array.isArray(spec.bootstrapDns) && spec.bootstrapDns.length > 0);
+  assert.ok(Array.isArray(spec.memberWhitelists) && spec.memberWhitelists.length >= 2);
+  assert.ok(
+    spec.memberWhitelists.some((mw) => mw.ips.includes("192.168.10.100")),
+    "包含主用户白名单设备 IP"
+  );
+  assert.ok(
+    spec.staticDhcpEntries.every((e) => e.ip && e.mac && e.mac === e.mac.toLowerCase()),
+    "静态 DHCP 条目统一为小写 MAC 与合法 IP"
+  );
+});
+
+test("engine-router.mjs：精简入口导出 Nikki 核心函数且屏蔽 PC 产物渲染", async () => {
+  const routerEng = await import("../src/engine-router.mjs");
+  const proj = makeMultiUserProject();
+  proj.nikki.profileMode = "mixin";
+
+  assert.equal(typeof routerEng.buildNikkiMixin, "function");
+  assert.equal(typeof routerEng.buildNikkiConfig, "function");
+  assert.equal(typeof routerEng.buildNikkiDeclarativeSpec, "function");
+  assert.equal(typeof routerEng.parsePulledNikkiState, "function");
+
+  const mixin = routerEng.buildNikkiMixin(proj, { now: FIXED_NOW });
+  assert.ok(mixin.includes("proxy-groups:"));
+  assert.equal(routerEng.buildFullConfig(proj), "");
+  assert.equal(routerEng.buildOverrideScript(proj), "");
+  assert.equal(routerEng.buildNikkiDeployScript(proj), "");
 });

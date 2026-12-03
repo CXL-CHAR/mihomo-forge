@@ -1,0 +1,14 @@
+{
+	"luci-app-mihomo-forge": {
+		"description": "Grant Mihomo Forge access to Nikki, DHCP, Firewall UCI and service telemetry",
+		"read": {
+			"uci": [ "nikki", "dhcp", "firewall", "qca-ppe-qos" ],
+			"ubus": {
+				"service": [ "list" ]
+			}
+		},
+		"write": {
+			"uci": [ "nikki", "dhcp", "firewall" ]
+		}
+	}
+}
