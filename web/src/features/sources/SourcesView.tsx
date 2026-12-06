@@ -385,27 +385,29 @@ export const SourcesView: React.FC = () => {
               </div>
 
               <div className="divide-y divide-[var(--mf-divider)]">
-                <div className="flex items-center justify-between gap-2 py-2 first:pt-0">
-                  <span className="text-[12px] text-[var(--mf-ink-secondary)] shrink-0">
-                    规则源底座
-                  </span>
-                  <div className="w-40">
-                    <Select
-                      aria-label="规则源与配置底座"
-                      value={ui.fullBase}
-                      onValueChange={(v) =>
-                        updateUi((prev) => ({
-                          ...prev,
-                          fullBase: v === "mihomo" ? "mihomo" : "verge"
-                        }))
-                      }
-                      options={[
-                        { value: "verge", label: "Verge 覆写兼容" },
-                        { value: "mihomo", label: "Mihomo 全量底座" }
-                      ]}
-                    />
+                {!__ROUTER_EDITION__ && (
+                  <div className="flex items-center justify-between gap-2 py-2 first:pt-0">
+                    <span className="text-[12px] text-[var(--mf-ink-secondary)] shrink-0">
+                      规则源底座
+                    </span>
+                    <div className="w-40">
+                      <Select
+                        aria-label="规则源与配置底座"
+                        value={ui.fullBase}
+                        onValueChange={(v) =>
+                          updateUi((prev) => ({
+                            ...prev,
+                            fullBase: v === "mihomo" ? "mihomo" : "verge"
+                          }))
+                        }
+                        options={[
+                          { value: "verge", label: "Verge 覆写兼容" },
+                          { value: "mihomo", label: "Mihomo 全量底座" }
+                        ]}
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="py-2 space-y-2">
                   <div className="flex items-center justify-between gap-2">

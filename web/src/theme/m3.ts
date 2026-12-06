@@ -52,6 +52,9 @@ export function normalizeSeedHex(raw: unknown): string {
  * workspaces and store callers, while always resolving to the monochrome palette.
  */
 export function computeM3CssVars(_seedHex: string, isDark: boolean): Record<string, string> {
+  if (__ROUTER_EDITION__) {
+    return { "--mf-canvas-bg": isDark ? "#0D1016" : "#F3F4F6" };
+  }
   if (isDark) {
     const canvasBg = "#0D1016";
     return {
