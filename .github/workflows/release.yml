@@ -136,17 +136,21 @@ jobs:
 
           docker run --rm \
             -e RELEASE_VERSION="${RELEASE_VERSION}" \
+            -e UPSTREAM_URL="https://downloads.cdn.openwrt.org" \
             -v "${{ github.workspace }}/openwrt/luci-app-mihomo-forge:/src-pkg:ro" \
             -v "${{ github.workspace }}/router/ucode:/src-ucode:ro" \
             -v "${{ github.workspace }}/release-router:/out" \
-            openwrt/sdk:x86-64-openwrt-25.12 \
+            openwrt/sdk:x86-64-25.12.6 \
             bash -euo pipefail -c '
-              # 1. Initialize OpenWrt SDK if container uses dynamic setup.sh
+              # 1. Initialize OpenWrt SDK via Fastly CDN if container uses dynamic setup.sh
               if [ ! -d ./scripts ]; then
                 ./setup.sh
               fi
 
-              # 2. Fetch luci feed only (provides feeds/luci/luci.mk without heavy target build deps)
+              # 2. Fetch luci feed via GitHub mirror (provides feeds/luci/luci.mk in seconds)
+              if [ -f feeds.conf.default ]; then
+                sed -i "s|https://git.openwrt.org/project/luci.git|https://github.com/openwrt/luci.git|g" feeds.conf.default
+              fi
               ./scripts/feeds update luci
 
               # 3. Copy staged package into SDK package tree & align PKG_VERSION to release tag
