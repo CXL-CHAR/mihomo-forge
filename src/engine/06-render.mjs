@@ -12,7 +12,7 @@ import {
   q, yamlScalar, renderPort, renderInterval, utf8Length, dedupe, hasOwn,
   selectedRegionCodes, effectiveRegex, unionExcludeFilter, customGroupsOf,
   groupNameList, providerExcludeFilter, ruleProviderUrl, ruleProviderPath, parseRuleLine,
-  splitLines, indentOf, stripInlineComment, unquoteYaml, extractDnsServerHost, compileFilter
+  splitLines, indentOf, stripInlineComment, unquoteYaml, extractDnsServerHost, compileFilter, isLoopbackDnsServer
 } from "./02-helpers.mjs";
 import { normalizeProject, enabledBuiltinRuleProviders } from "./04-normalize.mjs";
 
@@ -452,6 +452,10 @@ const MIHOMO_BASE_LINES = [
   "  proxy-server-nameserver:",
   "    - https://223.5.5.5/dns-query",
   "    - https://doh.pub/dns-query",
+  "  direct-nameserver:",
+  "    - https://223.5.5.5/dns-query",
+  "    - https://doh.pub/dns-query",
+  "  direct-nameserver-follow-policy: false",
   "  nameserver-policy:",
   '    "geosite:cn,private":',
   "      - https://223.5.5.5/dns-query",
@@ -494,7 +498,7 @@ const TUN_LINES = [
 function renderDnsEntry(addr, quoteIfColon) {
   const s = String(addr == null ? "" : addr).trim();
   if (!s) return "";
-  if (quoteIfColon || /^tls:|^quic:|^tcp:|^udp:/.test(s)) return q(s);
+  if (quoteIfColon || /^tls:|^quic:|^tcp:|^udp:/.test(s) || /[#\s"']/.test(s)) return q(s);
   return s;
 }
 
@@ -726,6 +730,13 @@ function renderMihomoBaseLines(fc, extraHosts, extraProxyDns, logLevel = "warnin
   if (policyLines.length > 0) {
     lines.push.apply(lines, policyLines);
   }
+  const cleanDirectDns = dedupe(
+    dnsCn.filter((s) => typeof s === "string" && s.trim() && !isLoopbackDnsServer(s))
+  );
+  const directNameservers = cleanDirectDns.length > 0 ? cleanDirectDns : DEFAULT_DNS_CN;
+  lines.push("  direct-nameserver:");
+  for (const addr of directNameservers) lines.push("    - " + renderDnsEntry(addr, false));
+  lines.push("  direct-nameserver-follow-policy: false");
   lines.push("  nameserver-policy:");
   lines.push('    "geosite:cn,private":');
   for (const addr of dnsCn) lines.push("      - " + renderDnsEntry(addr, false));

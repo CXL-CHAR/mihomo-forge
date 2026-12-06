@@ -422,3 +422,56 @@ test("buildFlattenedNikkiConfig：topProxyDomains 自动匹配日本节点组（
   assert.equal(doc4.rules[0], "DOMAIN,sync.example.test,[成员一] " + ENTRY_GROUP_LABEL);
   assert.equal(doc4.rules[1], "DOMAIN,admin.example.test,[成员一] " + ENTRY_GROUP_LABEL);
 });
+
+test("扁平化客户端与 Nikki DNS 均输出 direct-nameserver，且 Nikki 海外 DoT 不落入 MATCH,DIRECT 黑洞", () => {
+  const proj = makeSampleProject();
+  const sampleNodes = [
+    { providerId: "01_alpha", proxy: { name: "[Alpha] 香港 01", type: "ss", server: "hk1.test", port: 443, cipher: "aes-128-gcm", password: "pw" } }
+  ];
+  const fullYaml = buildFlattenedFullConfig(proj, { nodes: sampleNodes }, { base: "mihomo" });
+  const fullDoc = yaml.parse(fullYaml);
+  assert.deepEqual(fullDoc.dns["direct-nameserver"], ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"]);
+  assert.equal(fullDoc.dns["direct-nameserver-follow-policy"], false);
+
+  proj.nikki = {
+    enabled: true,
+    proxyMode: "tproxy",
+    dnsListenPort: 1053,
+    fallbackAction: "DIRECT",
+    members: [
+      {
+        id: "me",
+        name: "我",
+        role: "owner",
+        enabled: true,
+        devices: [{ name: "PC", ip: "192.168.10.200", mac: "", staticDhcp: false }],
+        providers: ["01_alpha"],
+        groupPreset: "owner-full",
+        rulePreset: "owner-full",
+        includeDirectToggle: true
+      }
+    ]
+  };
+  const nikkiYaml = buildFlattenedNikkiConfig(proj, {
+    nodes: [
+      { providerId: "01_alpha", proxy: { name: "[Alpha] 香港 01", type: "ss", server: "hk1.test", port: 443, cipher: "aes-128-gcm", password: "pw" } }
+    ]
+  });
+  const nikkiDoc = yaml.parse(nikkiYaml);
+  assert.equal(nikkiDoc.dns["respect-rules"], true);
+  assert.deepEqual(nikkiDoc.dns["direct-nameserver"], ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"]);
+  assert.equal(nikkiDoc.dns["direct-nameserver-follow-policy"], false);
+  assert.deepEqual(nikkiDoc.dns["nameserver-policy"]["geosite:geolocation-!cn"], [
+    `tls://8.8.8.8#[我] ${ENTRY_GROUP_LABEL}`,
+    `tls://1.1.1.1#[我] ${ENTRY_GROUP_LABEL}`
+  ]);
+  assert.equal(nikkiDoc.rules[nikkiDoc.rules.length - 1], "MATCH,DIRECT");
+
+  // 扁平化零节点降级：无可用代理节点时关闭 respect-rules 且海外策略回退国内 DoH
+  const emptyDoc = yaml.parse(buildFlattenedNikkiConfig(proj, { nodes: [] }));
+  assert.equal(emptyDoc.dns["respect-rules"], false);
+  assert.deepEqual(emptyDoc.dns["nameserver-policy"]["geosite:geolocation-!cn"], [
+    "https://223.5.5.5/dns-query",
+    "https://doh.pub/dns-query"
+  ]);
+});

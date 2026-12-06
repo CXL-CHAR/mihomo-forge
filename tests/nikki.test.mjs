@@ -1357,3 +1357,109 @@ test("Nikki 同名成员与主用户分组前缀消歧：主用户 [小明] 与�
   assert.deepEqual(pulledDup.providers, ["03_roommate_a"]);
   assert.equal(pulled.ownerProjectPatch.ruleItems[pulled.ownerProjectPatch.ruleItems.length - 1].raw, `MATCH,${ENTRY_GROUP_LABEL}`);
 });
+
+test("Nikki SUB-RULE 防 DIRECT DNS 死锁：输出 direct-nameserver + 海外 DoT 绑定代理出站 + 无可用代理组降级与自检拦截", () => {
+  // 1) 标准多用户（fallbackAction: DIRECT）：direct-nameserver 走国内 DoH，海外 DoT 显式绑定主用户入口组
+  const proj = makeMultiUserProject();
+  proj.nikki.fallbackAction = "DIRECT";
+  const yamlText = buildNikkiConfig(proj, { now: FIXED_NOW, carrierYaml: makeSyntheticCarrierYaml() });
+  assert.equal(verifyNikkiConfig(yamlText, proj), true);
+  const doc = parseYaml(yamlText);
+
+  assert.equal(doc.dns["respect-rules"], true);
+  assert.deepEqual(doc.dns["direct-nameserver"], ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"]);
+  assert.equal(doc.dns["direct-nameserver-follow-policy"], false);
+  assert.deepEqual(doc.dns["nameserver-policy"]["geosite:geolocation-!cn"], [
+    `tls://8.8.8.8#[我] ${ENTRY_GROUP_LABEL}`,
+    `tls://1.1.1.1#[我] ${ENTRY_GROUP_LABEL}`
+  ]);
+  assert.deepEqual(doc.dns["nameserver-policy"]["geosite:cn,private"], [
+    "https://223.5.5.5/dns-query#DIRECT",
+    "https://doh.pub/dns-query#DIRECT"
+  ]);
+  assert.ok(
+    doc.dns.nameserver.every((s) => s.endsWith("#DIRECT")),
+    "respect-rules 开启时主 nameserver 应显式 #DIRECT 避免掉入 MATCH,REJECT"
+  );
+
+  // 2) fallbackAction: REJECT 同样不死锁
+  const rejectProj = makeMultiUserProject();
+  rejectProj.nikki.fallbackAction = "REJECT";
+  const rejectYaml = buildNikkiConfig(rejectProj, { now: FIXED_NOW });
+  assert.equal(verifyNikkiConfig(rejectYaml, rejectProj), true);
+  const rejectDoc = parseYaml(rejectYaml);
+  assert.equal(rejectDoc.rules[rejectDoc.rules.length - 1], "MATCH,REJECT");
+  assert.deepEqual(rejectDoc.dns["nameserver-policy"]["geosite:geolocation-!cn"], [
+    `tls://8.8.8.8#[我] ${ENTRY_GROUP_LABEL}`,
+    `tls://1.1.1.1#[我] ${ENTRY_GROUP_LABEL}`
+  ]);
+  assert.deepEqual(rejectDoc.dns["direct-nameserver"], ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"]);
+
+  // 3) 成员名含 URL fragment 非安全字符（&）时回退顶层 IP-CIDR 代理规则（位于 SUB-RULE 之后、MATCH 之前）
+  const specialProj = makeMultiUserProject();
+  specialProj.nikki.members[0].name = "A&B";
+  const specialYaml = buildNikkiConfig(specialProj, { now: FIXED_NOW });
+  assert.equal(verifyNikkiConfig(specialYaml, specialProj), true);
+  const specialDoc = parseYaml(specialYaml);
+  assert.deepEqual(specialDoc.dns["nameserver-policy"]["geosite:geolocation-!cn"], [
+    "tls://8.8.8.8",
+    "tls://1.1.1.1"
+  ]);
+  const lastSubIdx = specialDoc.rules.findLastIndex((r) => r.startsWith("SUB-RULE,"));
+  const dnsRule8Idx = specialDoc.rules.indexOf(`IP-CIDR,8.8.8.8/32,[A&B] ${ENTRY_GROUP_LABEL},no-resolve`);
+  const dnsRule1Idx = specialDoc.rules.indexOf(`IP-CIDR,1.1.1.1/32,[A&B] ${ENTRY_GROUP_LABEL},no-resolve`);
+  const matchIdx = specialDoc.rules.length - 1;
+  assert.ok(dnsRule8Idx > lastSubIdx && dnsRule8Idx < matchIdx, "8.8.8.8 兜底代理规则必须位于 SUB-RULE 之后、MATCH 之前");
+  assert.ok(dnsRule1Idx > lastSubIdx && dnsRule1Idx < matchIdx, "1.1.1.1 兜底代理规则必须位于 SUB-RULE 之后、MATCH 之前");
+
+  // 4) 无可用代理组时：关闭 respect-rules 且海外策略回退国内 DoH，避免直连 8.8.8.8:853 超时
+  const noProxyProj = defaultProject();
+  noProxyProj.providers = [];
+  noProxyProj.customNodes = [];
+  noProxyProj.nikki = {
+    enabled: true,
+    fallbackAction: "DIRECT",
+    members: [
+      {
+        id: "me",
+        name: "仅直连",
+        role: "owner",
+        enabled: true,
+        devices: [{ name: "PC", ip: "192.168.10.10", mac: "", staticDhcp: false }],
+        providers: [],
+        groupPreset: "owner-full",
+        rulePreset: "owner-full",
+        includeDirectToggle: true
+      }
+    ]
+  };
+  const noProxyYaml = buildNikkiConfig(noProxyProj, { now: FIXED_NOW });
+  assert.equal(verifyNikkiConfig(noProxyYaml, noProxyProj), true);
+  const noProxyDoc = parseYaml(noProxyYaml);
+  assert.equal(noProxyDoc.dns["respect-rules"], false);
+  assert.deepEqual(noProxyDoc.dns["nameserver-policy"]["geosite:geolocation-!cn"], [
+    "https://223.5.5.5/dns-query",
+    "https://doh.pub/dns-query"
+  ]);
+
+  // 5) Mixin 叠层同样输出 direct-nameserver 与 direct-nameserver-follow-policy: false
+  const mixinProj = makeMultiUserProject();
+  mixinProj.nikki.profileMode = "mixin";
+  const mixinDoc = parseYaml(buildNikkiMixin(mixinProj, { now: FIXED_NOW }));
+  assert.deepEqual(mixinDoc.dns["direct-nameserver"], ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"]);
+  assert.equal(mixinDoc.dns["direct-nameserver-follow-policy"], false);
+
+  // 6) verifyNikkiConfig 负面断言：缺少 direct-nameserver、follow-policy=true 或裸海外 DoT 必须报错
+  assert.throws(
+    () => verifyNikkiConfig(yamlText.replace(/  direct-nameserver:[\s\S]*?direct-nameserver-follow-policy: false\n/, ""), proj),
+    /direct-nameserver/
+  );
+  assert.throws(
+    () => verifyNikkiConfig(yamlText.replace("direct-nameserver-follow-policy: false", "direct-nameserver-follow-policy: true"), proj),
+    /direct-nameserver-follow-policy/
+  );
+  assert.throws(
+    () => verifyNikkiConfig(yamlText.replace(`tls://8.8.8.8#[我] ${ENTRY_GROUP_LABEL}`, "tls://8.8.8.8"), proj),
+    /geosite:geolocation-!cn/
+  );
+});

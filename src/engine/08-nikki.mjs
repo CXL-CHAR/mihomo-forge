@@ -163,8 +163,178 @@ function renderProxyItemLines(node, baseIndent) {
 function renderDnsEntry(addr, quoteIfColon) {
   const s = String(addr == null ? "" : addr).trim();
   if (!s) return "";
-  if (quoteIfColon || /^tls:|^quic:|^tcp:|^udp:/.test(s)) return q(s);
+  if (quoteIfColon || /^tls:|^quic:|^tcp:|^udp:/.test(s) || /[#\s"']/.test(s)) return q(s);
   return s;
+}
+
+function isSafeDnsFragmentOutbound(name) {
+  const s = String(name == null ? "" : name).trim();
+  return Boolean(s) && !/[#&=%\r\n]/.test(s);
+}
+
+function dnsServerHasExplicitOutbound(rawServer) {
+  const s = String(rawServer == null ? "" : rawServer).trim();
+  const hashIdx = s.indexOf("#");
+  if (hashIdx < 0) return false;
+  const frag = s.slice(hashIdx + 1).trim();
+  if (!frag) return false;
+  if (/^https?:\/\//i.test(s)) {
+    return frag.split("&").some((part) => {
+      const t = part.trim();
+      return Boolean(t) && t.indexOf("=") < 0;
+    });
+  }
+  return true;
+}
+
+function attachDnsProxyOutbound(rawServer, outboundName) {
+  const s = String(rawServer == null ? "" : rawServer).trim();
+  const target = String(outboundName == null ? "" : outboundName).trim();
+  if (!s || !target || !isSafeDnsFragmentOutbound(target)) return s;
+  if (/^(?:system|dhcp:\/\/|rcode:\/\/)/i.test(s)) return s;
+  if (dnsServerHasExplicitOutbound(s)) return s;
+  const hashIdx = s.indexOf("#");
+  if (hashIdx >= 0) {
+    const frag = s.slice(hashIdx + 1).trim();
+    return frag ? (s + "&" + target) : (s.slice(0, hashIdx) + "#" + target);
+  }
+  return s + "#" + target;
+}
+
+function extractDnsServerEndpoint(rawServer) {
+  let s = String(rawServer == null ? "" : rawServer).trim();
+  const hashIdx = s.indexOf("#");
+  if (hashIdx >= 0) s = s.slice(0, hashIdx).trim();
+  if (!s || /^(?:system|dhcp:\/\/|rcode:\/\/)/i.test(s)) return null;
+  s = s.replace(/^[a-z0-9+.-]+:\/\//i, "");
+  s = s.split(/[\/?]/)[0].trim();
+  const atIdx = s.lastIndexOf("@");
+  if (atIdx >= 0) s = s.slice(atIdx + 1).trim();
+  if (!s) return null;
+  if (s.charAt(0) === "[") {
+    const closeIdx = s.indexOf("]");
+    const v6 = (closeIdx > 1 ? s.slice(1, closeIdx) : s.slice(1)).trim().toLowerCase();
+    return v6 ? { type: "ipv6", host: v6 } : null;
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(s)) {
+    return { type: "ipv4", host: s.replace(/:\d+$/, "") };
+  }
+  if (s.indexOf(":") >= 0 && !/^[^:]+:\d+$/.test(s)) {
+    return { type: "ipv6", host: s.toLowerCase() };
+  }
+  const host = s.replace(/:\d+$/, "").replace(/\.+$/, "").toLowerCase();
+  if (!host || host === "localhost") return null;
+  if (isIpLiteral(host)) return { type: host.indexOf(":") >= 0 ? "ipv6" : "ipv4", host };
+  return { type: "domain", host };
+}
+
+function buildForeignDnsFallbackRules(servers, outboundName) {
+  const target = String(outboundName == null ? "" : outboundName).trim();
+  if (!target || !Array.isArray(servers)) return [];
+  const rules = [];
+  for (const srv of servers) {
+    if (dnsServerHasExplicitOutbound(srv)) continue;
+    const ep = extractDnsServerEndpoint(srv);
+    if (!ep) continue;
+    if (ep.type === "ipv4") rules.push("IP-CIDR," + ep.host + "/32," + target + ",no-resolve");
+    else if (ep.type === "ipv6") rules.push("IP-CIDR6," + ep.host + "/128," + target + ",no-resolve");
+    else rules.push("DOMAIN," + ep.host + "," + target);
+  }
+  return dedupe(rules);
+}
+
+function resolveNikkiForeignDnsProxyGroup(compiledPlan) {
+  const plans = compiledPlan && Array.isArray(compiledPlan.memberPlans) ? compiledPlan.memberPlans : [];
+  for (const plan of plans) {
+    if (plan && plan.member && plan.member.enabled === true && plan.member.role === "owner" && plan.hasProxySource && plan.entryGroupName) {
+      return plan.entryGroupName;
+    }
+  }
+  for (const plan of plans) {
+    if (plan && plan.member && plan.member.enabled === true && plan.hasProxySource && plan.entryGroupName) {
+      return plan.entryGroupName;
+    }
+  }
+  return "";
+}
+
+function buildNikkiDnsBlock(cfg) {
+  const cleanDirectDns = dedupe(
+    (Array.isArray(cfg.dnsCn) ? cfg.dnsCn : DEFAULT_DNS_CN)
+      .filter((s) => typeof s === "string" && s.trim() && !isLoopbackDnsServer(s))
+  );
+  const directNameservers = cleanDirectDns.length > 0 ? cleanDirectDns : DEFAULT_DNS_CN.slice();
+  const foreignProxyGroup = String(cfg.foreignDnsProxyGroup || "").trim();
+  const respectRules = Boolean(foreignProxyGroup);
+  const fallbackAction = cfg.fallbackAction === "REJECT" ? "REJECT" : "DIRECT";
+
+  let effectiveForeignDns;
+  let foreignDnsFallbackRules = [];
+  if (!respectRules) {
+    effectiveForeignDns = directNameservers.slice();
+  } else if (isSafeDnsFragmentOutbound(foreignProxyGroup)) {
+    effectiveForeignDns = cfg.dnsForeign.map((addr) => attachDnsProxyOutbound(addr, foreignProxyGroup));
+  } else {
+    effectiveForeignDns = cfg.dnsForeign.slice();
+    foreignDnsFallbackRules = buildForeignDnsFallbackRules(cfg.dnsForeign, foreignProxyGroup);
+  }
+
+  const cnOutbound = respectRules ? "DIRECT" : "";
+  const effectiveCnPolicyDns = cnOutbound
+    ? cfg.dnsCn.map((addr) => attachDnsProxyOutbound(addr, cnOutbound))
+    : cfg.dnsCn.slice();
+  const effectiveMainDns = cnOutbound
+    ? cfg.mainNameservers.map((addr) => attachDnsProxyOutbound(addr, cnOutbound))
+    : cfg.mainNameservers.slice();
+
+  const dnsLines = [
+    "dns:",
+    "  enable: true",
+    "  listen: " + q("[::]:" + cfg.dnsPort),
+    "  ipv6: " + cfg.ipv6Flag,
+    "  prefer-h3: true",
+    "  enhanced-mode: " + cfg.enhancedMode,
+    "  fake-ip-range: " + cfg.fakeIpRange,
+    "  respect-rules: " + (respectRules ? "true" : "false")
+  ];
+  if (cfg.hasHosts) {
+    dnsLines.push("  use-hosts: true");
+  }
+  if (
+    hasDomainDnsServer(cfg.mergedPolicy, [
+      cfg.proxyServerNameservers,
+      directNameservers,
+      effectiveMainDns,
+      effectiveForeignDns
+    ]) ||
+    cfg.defaultNameservers.length > 0
+  ) {
+    dnsLines.push("  default-nameserver:");
+    for (const addr of cfg.defaultNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
+  }
+  dnsLines.push("  fake-ip-filter:");
+  for (const pat of cfg.fakeIpFilters) dnsLines.push("    - " + q(pat));
+
+  dnsLines.push("  proxy-server-nameserver:");
+  for (const addr of cfg.proxyServerNameservers) dnsLines.push("    - " + renderDnsEntry(addr, true));
+
+  const policyLines = renderPolicyLines(cfg.mergedPolicy);
+  if (policyLines.length > 0) dnsLines.push.apply(dnsLines, policyLines);
+
+  dnsLines.push("  direct-nameserver:");
+  for (const addr of directNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
+  dnsLines.push("  direct-nameserver-follow-policy: false");
+
+  dnsLines.push("  nameserver-policy:");
+  dnsLines.push('    "geosite:cn,private":');
+  for (const addr of effectiveCnPolicyDns) dnsLines.push("      - " + renderDnsEntry(addr, false));
+  dnsLines.push('    "geosite:geolocation-!cn":');
+  for (const addr of effectiveForeignDns) dnsLines.push("      - " + renderDnsEntry(addr, true));
+
+  dnsLines.push("  nameserver:");
+  for (const addr of effectiveMainDns) dnsLines.push("    - " + renderDnsEntry(addr, false));
+
+  return { dnsLines, foreignDnsFallbackRules, respectRules, fallbackAction };
 }
 
 // ============================================================
@@ -983,6 +1153,8 @@ function renderFullProfileGroups(srcProj, plan, usedGroupNames) {
 
   // 1) 入口组
   const entryName = groupNameMap.get(ENTRY_GROUP_LABEL);
+  plan.entryGroupName = entryName;
+  plan.hasProxySource = hasSource;
   const entry = ["  - name: " + q(entryName), "    type: select", "    proxies:"];
   for (const code of codes) entry.push("      - " + q(groupNameMap.get(REGIONS[code].label)));
   if (codes.length > 0) entry.push("      - " + q(groupNameMap.get(OTHER_GROUP_LABEL)));
@@ -1086,6 +1258,8 @@ function renderPresetMemberGroups(rootProject, plan, usedGroupNames) {
   const hasSource = plan.usesInlineCarrier || plan.nsProviderIds.length > 0;
   if (member.rulePreset === "direct" && !hasSource) {
     plan.presetEntryName = memberEntryGroupName(member);
+    plan.entryGroupName = "";
+    plan.hasProxySource = false;
     return [];
   }
 
@@ -1094,6 +1268,7 @@ function renderPresetMemberGroups(rootProject, plan, usedGroupNames) {
   usedGroupNames.add(entryName);
   plan.presetEntryName = entryName;
   plan.entryGroupName = entryName;
+  plan.hasProxySource = hasSource;
   plan.jpGroupName = "";
   plan.jpGroupHasNodes = false;
   plan.customJpGroupName = "";
@@ -1437,7 +1612,7 @@ function buildMemberSubRuleLines(rootProject, plan, hoistedDirectDomains) {
   return rules;
 }
 
-function renderTopRulesAndSubRules(rootProject, nikki, compiledPlan, carrierDohHosts, extraTopRules) {
+function renderTopRulesAndSubRules(rootProject, nikki, compiledPlan, carrierDohHosts, extraTopRules, fallbackTopRules) {
   const topDohHosts = dedupe(
     (compiledPlan.dohDirectHosts || []).concat(Array.isArray(carrierDohHosts) ? carrierDohHosts : [])
   );
@@ -1480,6 +1655,15 @@ function renderTopRulesAndSubRules(rootProject, nikki, compiledPlan, carrierDohH
     const blockLines = ["  " + subName + ":"];
     for (const r of memberRules) blockLines.push("    - " + q(r));
     subRuleSections.push(blockLines.join("\n"));
+  }
+
+  if (Array.isArray(fallbackTopRules)) {
+    for (const rawRule of fallbackTopRules) {
+      const line = String(rawRule == null ? "" : rawRule).trim();
+      if (!line || seenTopRules.has(line)) continue;
+      seenTopRules.add(line);
+      topRules.push(line);
+    }
   }
 
   const fallbackAction = NIKKI_FALLBACK_ACTIONS.indexOf(nikki.fallbackAction) >= 0 ? nikki.fallbackAction : "DIRECT";
@@ -1756,41 +1940,25 @@ export function buildNikkiConfig(project, options = {}) {
   const hostLines = renderHostsLines(mergedHosts);
   if (hostLines.length > 0) baseLines.push.apply(baseLines, hostLines);
 
-  // DNS 段
-  const dnsLines = [
-    "dns:",
-    "  enable: true",
-    "  listen: " + q("[::]:" + dnsPort),
-    "  ipv6: " + ipv6Flag,
-    "  prefer-h3: true",
-    "  enhanced-mode: " + enhancedMode,
-    "  fake-ip-range: " + fakeIpRange,
-    "  respect-rules: true"
-  ];
-  if (hostLines.length > 0) {
-    dnsLines.push("  use-hosts: true");
-  }
-  if (hasDomainDnsServer(mergedPolicy, [proxyServerNameservers, mainNameservers, dnsForeign]) || defaultNameservers.length > 0) {
-    dnsLines.push("  default-nameserver:");
-    for (const addr of defaultNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
-  }
-  dnsLines.push("  fake-ip-filter:");
-  for (const pat of fakeIpFilters) dnsLines.push("    - " + q(pat));
-
-  dnsLines.push("  proxy-server-nameserver:");
-  for (const addr of proxyServerNameservers) dnsLines.push("    - " + renderDnsEntry(addr, true));
-
-  const policyLines = renderPolicyLines(mergedPolicy);
-  if (policyLines.length > 0) dnsLines.push.apply(dnsLines, policyLines);
-
-  dnsLines.push("  nameserver-policy:");
-  dnsLines.push('    "geosite:cn,private":');
-  for (const addr of dnsCn) dnsLines.push("      - " + renderDnsEntry(addr, false));
-  dnsLines.push('    "geosite:geolocation-!cn":');
-  for (const addr of dnsForeign) dnsLines.push("      - " + renderDnsEntry(addr, true));
-
-  dnsLines.push("  nameserver:");
-  for (const addr of mainNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
+  // DNS 段（含 direct-nameserver 防止 DIRECT 出站走海外 DNS 超时，及海外 DNS 显式代理出站防 SUB-RULE 死锁）
+  const fallbackAction = NIKKI_FALLBACK_ACTIONS.indexOf(nikki.fallbackAction) >= 0 ? nikki.fallbackAction : "DIRECT";
+  const foreignDnsProxyGroup = resolveNikkiForeignDnsProxyGroup(compiled);
+  const { dnsLines, foreignDnsFallbackRules } = buildNikkiDnsBlock({
+    dnsPort,
+    ipv6Flag,
+    enhancedMode,
+    fakeIpRange,
+    hasHosts: hostLines.length > 0,
+    defaultNameservers,
+    fakeIpFilters,
+    proxyServerNameservers,
+    mergedPolicy,
+    dnsCn,
+    dnsForeign,
+    mainNameservers,
+    foreignDnsProxyGroup,
+    fallbackAction
+  });
 
   baseLines.push.apply(baseLines, dnsLines);
 
@@ -1816,7 +1984,14 @@ export function buildNikkiConfig(project, options = {}) {
   if (compiled.ruleProvidersPart) parts.push(compiled.ruleProvidersPart);
 
   // 5) rules 与 sub-rules
-  const { rulesPart, subRulesPart } = renderTopRulesAndSubRules(p, nikki, compiled, carrierDohHosts);
+  const { rulesPart, subRulesPart } = renderTopRulesAndSubRules(
+    p,
+    nikki,
+    compiled,
+    carrierDohHosts,
+    null,
+    foreignDnsFallbackRules
+  );
   parts.push(rulesPart, subRulesPart);
 
   const output = parts.join("\n\n") + "\n";
@@ -2004,6 +2179,7 @@ function renderFlattenedFullProfileGroups(srcProj, plan, memberEntries, usedGrou
   // 1) 入口组
   const entryName = groupNameMap.get(ENTRY_GROUP_LABEL);
   plan.entryGroupName = entryName;
+  plan.hasProxySource = memberEntries.length > 0;
   plan.jpGroupName = "";
   plan.jpGroupHasNodes = false;
   plan.customJpGroupName = "";
@@ -2118,6 +2294,8 @@ function renderFlattenedPresetMemberGroups(rootProject, plan, memberEntries, use
   const hasSource = memberEntries.length > 0 || plan.nsProviderIds.length > 0;
   if (member.rulePreset === "direct" && !hasSource) {
     plan.presetEntryName = memberEntryGroupName(member);
+    plan.entryGroupName = "";
+    plan.hasProxySource = false;
     return [];
   }
 
@@ -2126,6 +2304,7 @@ function renderFlattenedPresetMemberGroups(rootProject, plan, memberEntries, use
   usedGroupNames.add(entryName);
   plan.presetEntryName = entryName;
   plan.entryGroupName = entryName;
+  plan.hasProxySource = memberEntries.length > 0;
   plan.jpGroupName = "";
   plan.jpGroupHasNodes = false;
   plan.customJpGroupName = "";
@@ -2426,53 +2605,7 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
   const hostLines = renderHostsLines(mergedHosts);
   if (hostLines.length > 0) baseLines.push.apply(baseLines, hostLines);
 
-  const dnsLines = [
-    "dns:",
-    "  enable: true",
-    "  listen: " + q("[::]:" + dnsPort),
-    "  ipv6: " + ipv6Flag,
-    "  prefer-h3: true",
-    "  enhanced-mode: " + enhancedMode,
-    "  fake-ip-range: 198.18.0.1/16",
-    "  respect-rules: true"
-  ];
-  if (hostLines.length > 0) {
-    dnsLines.push("  use-hosts: true");
-  }
-  if (hasDomainDnsServer(mergedPolicy, [proxyServerNameservers, mainNameservers, dnsForeign]) || defaultNameservers.length > 0) {
-    dnsLines.push("  default-nameserver:");
-    for (const addr of defaultNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
-  }
-  dnsLines.push("  fake-ip-filter:");
-  for (const pat of fakeIpFilters) dnsLines.push("    - " + q(pat));
-
-  dnsLines.push("  proxy-server-nameserver:");
-  for (const addr of proxyServerNameservers) dnsLines.push("    - " + renderDnsEntry(addr, true));
-
-  const policyLines = renderPolicyLines(mergedPolicy);
-  if (policyLines.length > 0) dnsLines.push.apply(dnsLines, policyLines);
-
-  dnsLines.push("  nameserver-policy:");
-  dnsLines.push('    "geosite:cn,private":');
-  for (const addr of dnsCn) dnsLines.push("      - " + renderDnsEntry(addr, false));
-  dnsLines.push('    "geosite:geolocation-!cn":');
-  for (const addr of dnsForeign) dnsLines.push("      - " + renderDnsEntry(addr, true));
-
-  dnsLines.push("  nameserver:");
-  for (const addr of mainNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
-
-  baseLines.push.apply(baseLines, dnsLines);
-
-  // 4) 顶层 proxies（展开 hosts 域名别名，不含 proxy-providers）
-  const parts = [header, baseLines.join("\n")];
-  const aliasMap = buildDomainAliasMap(mergedHosts);
-  if (entries.length === 0) {
-    parts.push("proxies: []");
-  } else {
-    parts.push("proxies:\n" + entries.map((e) => renderFlattenedProxyBlock(expandProxyServerFromHosts(e.proxy, aliasMap))).join("\n\n"));
-  }
-
-  // 5) 严格多人隔离的扁平化 proxy-groups（使用 v1.3.4 [<username>] 前缀与重名消歧）
+  // 先渲染扁平化策略组以确认各成员真实节点与最终组名，再渲染 DNS 段（输出顺序不变）
   const usedGroupNames = new Set();
   const groupBlocks = [];
   for (const plan of compiled.memberPlans) {
@@ -2486,6 +2619,38 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
       groupBlocks.push.apply(groupBlocks, renderFlattenedPresetMemberGroups(p, plan, memberEntries, usedGroupNames));
     }
   }
+
+  const fallbackAction = NIKKI_FALLBACK_ACTIONS.indexOf(nikki.fallbackAction) >= 0 ? nikki.fallbackAction : "DIRECT";
+  const foreignDnsProxyGroup = resolveNikkiForeignDnsProxyGroup(compiled);
+  const { dnsLines, foreignDnsFallbackRules } = buildNikkiDnsBlock({
+    dnsPort,
+    ipv6Flag,
+    enhancedMode,
+    fakeIpRange: "198.18.0.1/16",
+    hasHosts: hostLines.length > 0,
+    defaultNameservers,
+    fakeIpFilters,
+    proxyServerNameservers,
+    mergedPolicy,
+    dnsCn,
+    dnsForeign,
+    mainNameservers,
+    foreignDnsProxyGroup,
+    fallbackAction
+  });
+
+  baseLines.push.apply(baseLines, dnsLines);
+
+  // 4) 顶层 proxies（展开 hosts 域名别名，不含 proxy-providers）
+  const parts = [header, baseLines.join("\n")];
+  const aliasMap = buildDomainAliasMap(mergedHosts);
+  if (entries.length === 0) {
+    parts.push("proxies: []");
+  } else {
+    parts.push("proxies:\n" + entries.map((e) => renderFlattenedProxyBlock(expandProxyServerFromHosts(e.proxy, aliasMap))).join("\n\n"));
+  }
+
+  // 5) 严格多人隔离的扁平化 proxy-groups（使用 v1.3.4 [<username>] 前缀与重名消歧）
   parts.push(groupBlocks.length > 0 ? ("proxy-groups:\n" + groupBlocks.join("\n\n")) : "proxy-groups: []");
 
   // 6) rule-providers（全员去重共享）
@@ -2505,7 +2670,14 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
       extraTopRules.push("DOMAIN," + domain + "," + targetGroup);
     }
   }
-  const { rulesPart, subRulesPart } = renderTopRulesAndSubRules(p, nikki, compiled, extraDohHosts, extraTopRules);
+  const { rulesPart, subRulesPart } = renderTopRulesAndSubRules(
+    p,
+    nikki,
+    compiled,
+    extraDohHosts,
+    extraTopRules,
+    foreignDnsFallbackRules
+  );
   parts.push(rulesPart, subRulesPart);
 
   const output = parts.join("\n\n") + "\n";
@@ -2607,6 +2779,9 @@ export function buildNikkiMixin(project, options = {}) {
   if (policyLines.length > 0) {
     dnsLines.push.apply(dnsLines, policyLines);
   }
+  dnsLines.push("  direct-nameserver:");
+  for (const addr of proxyServerNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
+  dnsLines.push("  direct-nameserver-follow-policy: false");
   baseLines.push.apply(baseLines, dnsLines);
 
   const parts = [header, baseLines.join("\n")];
@@ -3173,6 +3348,19 @@ export function verifyNikkiConfig(yamlText, project) {
     }
   }
 
+  const topDirectNs = toStringArray(dnsMap["direct-nameserver"]);
+  if (topDirectNs.length === 0) {
+    throw new Error("Nikki 配置自检失败：必须声明 dns.direct-nameserver（防止 DIRECT 出站走海外 DNS 超时）");
+  }
+  for (const srv of topDirectNs) {
+    if (isLoopbackDnsServer(srv)) {
+      throw new Error("Nikki 配置自检失败：dns.direct-nameserver 不应包含回环地址 " + JSON.stringify(srv));
+    }
+  }
+  if (dnsMap["direct-nameserver-follow-policy"] !== false) {
+    throw new Error("Nikki 配置自检失败：dns.direct-nameserver-follow-policy 必须显式设为 false");
+  }
+
   const loopbackPortRe = /(?:(?:udp|tcp):\/\/)?(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|0\.0\.0\.0|\[::1\]):(\d+)/gi;
   for (const rawLine of dnsLines) {
     const cleaned = stripInlineComment(rawLine);
@@ -3211,6 +3399,36 @@ export function verifyNikkiConfig(yamlText, project) {
       const target = String(parsed.target || "").trim();
       if (!definedSubRules.has(target)) {
         throw new Error("Nikki 配置自检失败：SUB-RULE 引用的 sub-rules 目标不存在: " + JSON.stringify(target));
+      }
+    }
+  }
+
+  // 5) SUB-RULE + respect-rules 防海外 DNS 掉入 MATCH,DIRECT/REJECT 死锁检查
+  if (!isMixin && dnsMap["respect-rules"] === true) {
+    const nsPolicy = dnsMap["nameserver-policy"] && typeof dnsMap["nameserver-policy"] === "object"
+      ? dnsMap["nameserver-policy"]
+      : {};
+    const foreignNs = toStringArray(nsPolicy["geosite:geolocation-!cn"]);
+    const topProxyRuleHosts = new Set();
+    for (const rule of ruleEntries) {
+      const parsed = parseRuleLine(rule);
+      if (!parsed || parsed.error || parsed.match || parsed.type === "SUB-RULE") continue;
+      const targetUpper = String(parsed.target || "").trim().toUpperCase();
+      if (!targetUpper || targetUpper === "DIRECT" || targetUpper === "REJECT") continue;
+      if (parsed.type === "IP-CIDR" || parsed.type === "IP-CIDR6") {
+        topProxyRuleHosts.add(String(parsed.content || "").trim().replace(/\/(?:32|128)$/, "").toLowerCase());
+      } else if (parsed.type === "DOMAIN") {
+        topProxyRuleHosts.add(String(parsed.content || "").trim().replace(/\.+$/, "").toLowerCase());
+      }
+    }
+    for (const srv of foreignNs) {
+      if (dnsServerHasExplicitOutbound(srv)) continue;
+      const ep = extractDnsServerEndpoint(srv);
+      if (!ep || !topProxyRuleHosts.has(ep.host)) {
+        throw new Error(
+          "Nikki 配置自检失败：respect-rules 开启且顶层兜底为 " + expectedFallback +
+          " 时，geosite:geolocation-!cn 上游 " + JSON.stringify(srv) + " 必须指定代理出站或顶层代理规则"
+        );
       }
     }
   }
