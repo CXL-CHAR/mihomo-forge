@@ -14,14 +14,55 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
-  release:
-    name: Build & Publish Windows Release
+  prepare:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve tag and version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            let tag;
+            if (process.env.REF_TYPE === "tag" && process.env.REF_NAME) {
+              tag = process.env.REF_NAME.trim();
+            } else if (process.env.INPUT_TAG && process.env.INPUT_TAG.trim()) {
+              tag = process.env.INPUT_TAG.trim();
+            } else {
+              tag = `v${pkg.version}`;
+            }
+            if (!tag.startsWith("v")) tag = `v${tag}`;
+            const version = tag.slice(1);
+            if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
+              throw new Error(`Invalid release version resolved from tag "${tag}"`);
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nversion=${version}\n`);
+            console.log(`[prepare] tag=${tag} version=${version}`);
+          '
+
+  build-desktop:
+    name: Build Desktop (Windows x64)
+    needs: prepare
     runs-on: windows-latest
     defaults:
       run:
         shell: pwsh
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -57,101 +98,295 @@ jobs:
             throw "desktop/publish/MihomoForge.exe not found"
           }
 
-      - name: Prepare release assets & notes
-        id: prep
+      - name: Upload Desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-desktop
+          path: desktop/publish/MihomoForge.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  build-router:
+    name: Build Router (OpenWrt APK)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build and stage OpenWrt router package assets
+        run: npm run stage:openwrt
+
+      - name: Build luci-app-mihomo-forge .apk with OpenWrt 25.12 SDK
         env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-router
+          chmod 777 release-router
+
+          docker run --rm \
+            -e RELEASE_VERSION="${RELEASE_VERSION}" \
+            -v "${{ github.workspace }}/openwrt/luci-app-mihomo-forge:/src-pkg:ro" \
+            -v "${{ github.workspace }}/router/ucode:/src-ucode:ro" \
+            -v "${{ github.workspace }}/release-router:/out" \
+            openwrt/sdk:x86-64-openwrt-25.12 \
+            bash -euo pipefail -c '
+              # 1. Initialize OpenWrt SDK if container uses dynamic setup.sh
+              if [ ! -d ./scripts ]; then
+                ./setup.sh
+              fi
+
+              # 2. Fetch luci feed only (provides feeds/luci/luci.mk without heavy target build deps)
+              ./scripts/feeds update luci
+
+              # 3. Copy staged package into SDK package tree & align PKG_VERSION to release tag
+              rm -rf package/luci-app-mihomo-forge
+              cp -a /src-pkg package/luci-app-mihomo-forge
+              sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${RELEASE_VERSION}/" package/luci-app-mihomo-forge/Makefile
+
+              # 4. Run ucode unit tests & handler template compile check if host ucode is present
+              UCODE_BIN=""
+              for cand in staging_dir/host/bin/ucode staging_dir/hostpkg/bin/ucode /usr/bin/ucode; do
+                if [ -x "$cand" ]; then
+                  UCODE_BIN="$cand"
+                  break
+                fi
+              done
+              if [ -n "$UCODE_BIN" ]; then
+                UCODE_LIB="$(dirname "$(dirname "$UCODE_BIN")")/lib/ucode"
+                echo "[router] Running ucode unit tests via $UCODE_BIN"
+                "$UCODE_BIN" -L "$UCODE_LIB" /src-ucode/test/run.uc
+                "$UCODE_BIN" -L "$UCODE_LIB" -T -c -o /dev/null package/luci-app-mihomo-forge/root/usr/share/mihomo-forge/handler.uc
+                echo "[router] ucode unit tests & handler.uc template compile OK"
+              else
+                echo "[router] Note: host ucode not prebuilt in SDK image; skipping ucode unit tests"
+              fi
+
+              # 5. Configure and compile luci-app-mihomo-forge (.apk, arch: noarch)
+              make defconfig
+              printf "%s\n" \
+                "CONFIG_PACKAGE_luci-app-mihomo-forge=m" \
+                "# CONFIG_SIGNED_PACKAGES is not set" \
+                "# CONFIG_SIGN_EACH_PACKAGE is not set" \
+                "# CONFIG_LUCI_CSSTIDY is not set" \
+                "# CONFIG_LUCI_SRCDIET is not set" \
+                "# CONFIG_LUCI_UTMIN is not set" \
+                "# CONFIG_LUCI_JSMIN is not set" >> .config
+              make defconfig
+              make package/luci-app-mihomo-forge/compile V=s
+
+              # 6. Locate generated .apk
+              APK_FILE="$(find bin/packages -type f -name "luci-app-mihomo-forge-${RELEASE_VERSION}-r*.apk" | awk "NR==1{print}")"
+              if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
+                echo "[router] FAIL: luci-app-mihomo-forge-${RELEASE_VERSION}-r*.apk not found under bin/packages" >&2
+                find bin -maxdepth 5 -ls || true
+                exit 1
+              fi
+              echo "[router] Built APK: $APK_FILE ($(stat -c%s "$APK_FILE") B)"
+
+              # 7. Verify APK metadata & embedded files via apk adbdump
+              APK_BIN="staging_dir/host/bin/apk"
+              if [ -x "$APK_BIN" ]; then
+                DUMP="$("$APK_BIN" adbdump "$APK_FILE")"
+                printf "%s\n" "$DUMP" | sed -n "1,45p"
+                printf "%s\n" "$DUMP" | grep -Fq "name: luci-app-mihomo-forge"
+                printf "%s\n" "$DUMP" | grep -Fq "version: ${RELEASE_VERSION}-r"
+                printf "%s\n" "$DUMP" | grep -Fq "arch: noarch"
+                printf "%s\n" "$DUMP" | grep -Fq "handler.uc"
+                printf "%s\n" "$DUMP" | grep -Fq "index.html.gz"
+                printf "%s\n" "$DUMP" | grep -Fq -- "- nikki"
+                printf "%s\n" "$DUMP" | grep -Fq -- "- luci-base"
+                printf "%s\n" "$DUMP" | grep -Fq -- "- uhttpd-mod-ucode"
+                echo "[router] apk adbdump verification OK"
+              fi
+
+              cp -f "$APK_FILE" /out/
+            '
+
+          ls -lh release-router/*.apk
+
+      - name: Upload Router artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-router
+          path: release-router/luci-app-mihomo-forge-*.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  build-server:
+    name: Build Server (Linux Tarball)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run server & flattened engine tests
+        run: node --test tests/flattened.test.mjs tests/server-pipeline.test.mjs
+
+      - name: Package standalone server bundle
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/package-server.mjs --version "${RELEASE_VERSION}" --out-dir dist-server
+
+          # Smoke-test extracted tarball (offline ESM load + lean npm ci --omit=dev)
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          tar -xzf "dist-server/mihomo-forge-server-v${RELEASE_VERSION}.tar.gz" -C "$TMP_DIR"
+          cd "$TMP_DIR/mihomo-forge-server-v${RELEASE_VERSION}"
+          node -e 'import("./server/bundle.mjs").then((m) => { if (typeof m.fetchAndAssembleBundle !== "function") process.exit(1); console.log("[server-smoke] offline import OK"); })'
+          npm ci --omit=dev --offline --dry-run || npm ci --omit=dev --dry-run
+
+      - name: Upload Server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-server
+          path: dist-server/mihomo-forge-server-v*.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish Three-Edition GitHub Release
+    needs: [prepare, build-desktop, build-router, build-server]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and release notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $pkg = Get-Content -Raw "package.json" | ConvertFrom-Json
-          if ($env:REF_TYPE -eq "tag" -and $env:REF_NAME) {
-            $tag = $env:REF_NAME.Trim()
-          } elseif ($env:INPUT_TAG -and $env:INPUT_TAG.Trim()) {
-            $tag = $env:INPUT_TAG.Trim()
-          } else {
-            $tag = "v$($pkg.version)"
-          }
-          $ver = $tag.TrimStart("v")
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const path = require("node:path");
 
-          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
-          Copy-Item -Path "desktop/publish/MihomoForge.exe" -Destination "release-assets/MihomoForge.exe" -Force
+            const tag = process.env.TAG;
+            const ver = process.env.VERSION;
+            const repo = process.env.REPO;
+            const dir = "release-assets";
 
-          $exeItem = Get-Item "release-assets/MihomoForge.exe"
-          $exeBytes = $exeItem.Length
-          $exeMb = [math]::Round($exeBytes / 1MB, 2)
-          $exeHash = (Get-FileHash "release-assets/MihomoForge.exe" -Algorithm SHA256).Hash
+            const entries = fs.readdirSync(dir);
+            const exeName = "MihomoForge.exe";
+            const apkName = entries.find((f) => /^luci-app-mihomo-forge-.*\.apk$/.test(f));
+            const srvName = `mihomo-forge-server-v${ver}.tar.gz`;
 
-          @(
-            "$exeHash  MihomoForge.exe"
-          ) | Set-Content -Path "release-assets/SHA256SUMS.txt" -Encoding UTF8
+            if (!entries.includes(exeName)) throw new Error(`Missing ${exeName}`);
+            if (!apkName) throw new Error("Missing luci-app-mihomo-forge-*.apk");
+            if (!entries.includes(srvName)) throw new Error(`Missing ${srvName}`);
 
-          $changelog = Get-Content -Raw "CHANGELOG.md" -Encoding UTF8
-          $pattern = "(?ms)^## \[" + [regex]::Escape($ver) + "\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
-          $m = [regex]::Match($changelog, $pattern)
-          if ($m.Success) {
-            $notesBody = $m.Groups[1].Value.Trim()
-          } else {
-            $notesBody = "Mihomo Forge $tag 正式发布版本。"
-          }
-
-          $notesBody = [regex]::Replace(
-            $notesBody,
-            '\[([^\]]+)\]\(((?!https?://|#)[^)]+)\)',
-            {
-              param($match)
-              $label = $match.Groups[1].Value
-              $rel = $match.Groups[2].Value.TrimStart("./")
-              $encoded = ($rel.Split("/") | ForEach-Object { [uri]::EscapeDataString($_) }) -join "/"
-              "[$label](https://github.com/$($env:REPO)/blob/$tag/$encoded)"
+            function inspect(fileName) {
+              const buf = fs.readFileSync(path.join(dir, fileName));
+              const bytes = buf.length;
+              const sha256 = crypto.createHash("sha256").update(buf).digest("hex").toUpperCase();
+              const human = bytes >= 1024 * 1024
+                ? `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+                : `${(bytes / 1024).toFixed(1)} KB`;
+              return { fileName, bytes, human, sha256 };
             }
-          )
 
-          $guideUrl = "https://github.com/$($env:REPO)/blob/$tag/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md"
+            const exe = inspect(exeName);
+            const apk = inspect(apkName);
+            const srv = inspect(srvName);
 
-          $lines = @(
-            "## Mihomo Forge $tag"
-            ""
-            $notesBody
-            ""
-            "---"
-            ""
-            "### 下载与校验（Windows x64）"
-            ""
-            "| 文件 | 体积 | SHA256 |"
-            "|---|---|---|"
-            ('| `MihomoForge.exe` | {0} MB ({1} B) | `{2}` |' -f $exeMb, $exeBytes, $exeHash)
-            ""
-            "### 运行环境要求"
-            ""
-            "- [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)（框架依赖单文件必须）"
-            "- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 通常自带）"
-            "- 使用说明：[docs/使用说明.md]($guideUrl)"
-          )
-          $lines -join "`n" | Set-Content -Path "release-assets/release-notes.md" -Encoding UTF8
+            const sums = [exe, apk, srv].map((a) => `${a.sha256}  ${a.fileName}`).join("\n") + "\n";
+            fs.writeFileSync(path.join(dir, "SHA256SUMS.txt"), sums, "utf8");
 
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
+            const escapedVer = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const m = changelog.match(new RegExp(`^## \\[${escapedVer}\\][^\\r\\n]*\\r?\\n([\\s\\S]*?)(?=^## \\[|$)`, "m"));
+            let notesBody = m ? m[1].trim() : `Mihomo Forge ${tag} 正式发布版本。`;
+
+            notesBody = notesBody.replace(
+              /\[([^\]]+)\]\(((?!https?:\/\/|#)[^)]+)\)/g,
+              (_, label, rawRel) => {
+                const rel = rawRel.replace(/^\.\//, "");
+                const encoded = rel.split("/").map(encodeURIComponent).join("/");
+                return `[${label}](https://github.com/${repo}/blob/${tag}/${encoded})`;
+              }
+            );
+
+            const guideUrl = `https://github.com/${repo}/blob/${tag}/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md`;
+            const serverGuideUrl = `https://github.com/${repo}/blob/${tag}/docs/SERVER_DEPLOY.md`;
+
+            const notes = [
+              `## Mihomo Forge ${tag}`,
+              "",
+              notesBody,
+              "",
+              "---",
+              "",
+              "### 三端下载与校验",
+              "",
+              "| 平台 | 文件 | 体积 | SHA256 |",
+              "|---|---|---|---|",
+              `| Windows x64 桌面端 | \`${exe.fileName}\` | ${exe.human} (${exe.bytes} B) | \`${exe.sha256}\` |`,
+              `| OpenWrt / ImmortalWrt 路由器端 (\`noarch\`) | \`${apk.fileName}\` | ${apk.human} (${apk.bytes} B) | \`${apk.sha256}\` |`,
+              `| Linux / Docker 服务端 | \`${srv.fileName}\` | ${srv.human} (${srv.bytes} B) | \`${srv.sha256}\` |`,
+              "",
+              "### 安装与运行环境要求",
+              "",
+              `- **Windows 桌面端**：需要 [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) 与 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 通常自带）；使用说明见 [docs/使用说明.md](${guideUrl})`,
+              `- **OpenWrt / ImmortalWrt 路由器端**：适用于基于 \`apk\` 包管理器的 OpenWrt 25.x / ImmortalWrt（\`noarch\` 全架构通用），上传后执行 \`apk add --allow-untrusted ${apk.fileName}\``,
+              `- **服务端（Linux VPS / Docker）**：解压 \`${srv.fileName}\` 后可零依赖直接裸机运行（需 Node.js >= 20 与 \`mihomo\` 二进制，已预打包唯一依赖 \`yaml\`），或执行 \`docker compose up -d --build\`；部署指南见 [docs/SERVER_DEPLOY.md](${serverGuideUrl})`
+            ].join("\n") + "\n";
+
+            fs.writeFileSync("release-notes.md", notes, "utf8");
+            console.log(sums);
+          '
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.prep.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          $ErrorActionPreference = "Continue"
-          gh release view "$env:TAG" 2>&1 | Out-Null
-          $exists = ($LASTEXITCODE -eq 0)
-          $ErrorActionPreference = "Stop"
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(
+            release-assets/MihomoForge.exe
+            release-assets/luci-app-mihomo-forge-*.apk
+            release-assets/mihomo-forge-server-v*.tar.gz
+            release-assets/SHA256SUMS.txt
+          )
+          if [ "${#ASSETS[@]}" -ne 4 ]; then
+            echo "Expected 4 release assets, got ${#ASSETS[@]}: ${ASSETS[*]}" >&2
+            exit 1
+          fi
 
-          if ($exists) {
-            gh release upload "$env:TAG" "release-assets/MihomoForge.exe" "release-assets/SHA256SUMS.txt" --clobber
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release edit "$env:TAG" --title "Mihomo Forge $env:TAG" --notes-file "release-assets/release-notes.md"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            gh release create "$env:TAG" "release-assets/MihomoForge.exe" "release-assets/SHA256SUMS.txt" --title "Mihomo Forge $env:TAG" --notes-file "release-assets/release-notes.md" --latest
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --title "Mihomo Forge $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --title "Mihomo Forge $TAG" --notes-file release-notes.md --latest
+          fi

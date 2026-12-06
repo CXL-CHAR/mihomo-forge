@@ -10,6 +10,7 @@
     "build": "vite build && node scripts/verify-dist.mjs",
     "build:router": "node scripts/build-router.mjs",
     "stage:openwrt": "node scripts/stage-openwrt-pkg.mjs",
+    "package:server": "node scripts/package-server.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test",
     "smoke": "vitest run",
