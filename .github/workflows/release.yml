@@ -328,8 +328,8 @@ jobs:
 
             const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
             const escapedVer = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const m = changelog.match(new RegExp(`^## \\[${escapedVer}\\][^\\r\\n]*\\r?\\n([\\s\\S]*?)(?=^## \\[|$)`, "m"));
-            let notesBody = m ? m[1].trim() : `Mihomo Forge ${tag} 正式发布版本。`;
+            const m = changelog.match(new RegExp(`^## \\[${escapedVer}\\][^\\r\\n]*\\r?\\n([\\s\\S]*?)(?=\\r?\\n## \\[|(?![\\s\\S]))`, "m"));
+            let notesBody = m && m[1].trim() ? m[1].trim() : `Mihomo Forge ${tag} 正式发布版本。`;
 
             notesBody = notesBody.replace(
               /\[([^\]]+)\]\(((?!https?:\/\/|#)[^)]+)\)/g,
