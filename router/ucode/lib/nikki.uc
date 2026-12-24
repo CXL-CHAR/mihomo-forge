@@ -36,6 +36,20 @@ const MIHOMO_BIN = '/usr/libexec/mihomo';
 
 const DEFAULT_FALLBACK_DNS = ['https://223.5.5.5/dns-query', 'https://1.12.12.12/dns-query'];
 const DEFAULT_BOOTSTRAP_DNS = ['223.5.5.5', '119.29.29.29'];
+const DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER = [
+	'+.dl.eccdnx.com',
+	'+.clngaa.com',
+	'+.cyngaa.com',
+	'+.nsclouds.cn',
+	'+.pphimalayanrt.com',
+	'+.dl.bscstorage.net',
+	'+.st.dl.pinyuncloud.com',
+	'+.ksyna.com',
+	'+.queniujq.cn',
+	'+.8686c.com',
+	'+.tnkjmec.com',
+	'+.steamchina.com'
+];
 
 function resolve_active_profile_path(profile_val) {
 	let val = trim(profile_val || '');
@@ -329,6 +343,7 @@ function sanitize_dns_list(arr, defaults) {
 export function render_mixin_hook_script(fallback_dns, bootstrap_dns) {
 	let fb_json = sprintf('%J', sanitize_dns_list(fallback_dns, DEFAULT_FALLBACK_DNS));
 	let bs_json = sprintf('%J', sanitize_dns_list(bootstrap_dns, DEFAULT_BOOTSTRAP_DNS));
+	let steam_json = sprintf('%J', DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER);
 	return join('\n', [
 		'#!/bin/sh',
 		'# Mihomo Forge 动态 hosts / DNS 分流 Hook（路由器原生维护）',
@@ -346,7 +361,8 @@ export function render_mixin_hook_script(fallback_dns, bootstrap_dns) {
 		'HAS_HOSTS=$(yq -r \'((.hosts // {}) | length) > 0\' "$CFG" 2>/dev/null || echo "false")',
 		'HAS_LOOP_PSN=$(yq -r \'((.dns."proxy-server-nameserver" // []) | any_c(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])")))\' "$CFG" 2>/dev/null || echo "false")',
 		'HAS_LOOP_POL=$(yq -r \'((.dns."proxy-server-nameserver-policy" // {}) | to_entries | map(.value) | flatten | any_c(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])")))\' "$CFG" 2>/dev/null || echo "false")',
-		'if [ "$HAS_HOSTS" != "true" ] && [ "$HAS_LOOP_PSN" != "true" ] && [ "$HAS_LOOP_POL" != "true" ]; then',
+		'NEED_STEAM_FILTER=$(yq -r \'((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") and (((' + steam_json + ' - (.dns."fake-ip-filter" // [])) | length) > 0)\' "$CFG" 2>/dev/null || echo "false")',
+		'if [ "$HAS_HOSTS" != "true" ] && [ "$HAS_LOOP_PSN" != "true" ] && [ "$HAS_LOOP_POL" != "true" ] && [ "$NEED_STEAM_FILTER" != "true" ]; then',
 		'  exit 0',
 		'fi',
 		'',
@@ -383,9 +399,9 @@ export function render_mixin_hook_script(fallback_dns, bootstrap_dns) {
 		'      ) * $existing',
 		'    )',
 		'  else . end |',
-		'  if ((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") and (((.hosts // {}) | length) > 0) then',
+		'  if ((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") then',
 		'    .dns."fake-ip-filter" = (',
-		'      ((.dns."fake-ip-filter" // []) + (',
+		'      ((.dns."fake-ip-filter" // []) + ' + steam_json + ' + (',
 		'        (.hosts // {})',
 		'        | to_entries',
 		'        | map(.value)',

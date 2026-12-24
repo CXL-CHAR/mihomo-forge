@@ -57,6 +57,49 @@ export const DEFAULT_FULL_CONFIG_PORT = 7890;
 export const DEFAULT_DNS_CN = ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"];
 export const DEFAULT_DNS_FOREIGN = ["tls://8.8.8.8", "tls://1.1.1.1"];
 export const DEFAULT_BOOTSTRAP_DNS = ["223.5.5.5", "119.29.29.29"];
+// Steam 国内下载 CDN 及 302 跳转域名：避开 Fake-IP，让透明代理国内 IP 直通、降低内核 CPU 占用。
+// 切勿加入 alibaba.cdn.steampipe.steamcontent.com 或 +.steamcontent.com（含海外缓存节点）。
+export const DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER = [
+  "+.dl.eccdnx.com",
+  "+.clngaa.com",
+  "+.cyngaa.com",
+  "+.nsclouds.cn",
+  "+.pphimalayanrt.com",
+  "+.dl.bscstorage.net",
+  "+.st.dl.pinyuncloud.com",
+  "+.ksyna.com",
+  "+.queniujq.cn",
+  "+.8686c.com",
+  "+.tnkjmec.com",
+  "+.steamchina.com"
+];
+export const DEFAULT_FAKE_IP_FILTER = [
+  "*.lan",
+  "*.local",
+  "*.localhost",
+  "time.*.com",
+  "time.nist.gov",
+  "+.stun.*.*",
+  "+.stun.*.*.*",
+  "+.xboxlive.com",
+  "+.nintendo.net",
+  "+.push.apple.com",
+  ...DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER
+];
+// 默认域名嗅探配置：TLS 补全 Steam WebSocket CM 端口段 27017-27039（不设 TLS override-destination），
+// 避免加速器/本地 DNS 缓存绕过 Fake-IP 时因无域名而落入兜底代理。
+export const DEFAULT_SNIFFER_LINES = [
+  "sniffer:",
+  "  enable: true",
+  "  sniff:",
+  "    HTTP:",
+  "      ports: [80, 8080-8880]",
+  "      override-destination: true",
+  "    TLS:",
+  '      ports: [443, 8443, "27017-27039"]',
+  "    QUIC:",
+  "      ports: [443, 8443]"
+];
 export const DEFAULT_FULL_CONFIG = { base: "verge", tun: false };
 
 // ------------------------------------------------------------

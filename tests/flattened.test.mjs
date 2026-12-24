@@ -6,6 +6,7 @@ import {
   buildFlattenedNikkiConfig,
   collectNikkiFetchSources,
   defaultProject,
+  DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER,
   ENTRY_GROUP_LABEL,
   INFO_GROUP_LABEL,
   OTHER_GROUP_LABEL
@@ -474,4 +475,15 @@ test("扁平化客户端与 Nikki DNS 均输出 direct-nameserver，且 Nikki �
     "https://223.5.5.5/dns-query",
     "https://doh.pub/dns-query"
   ]);
+
+  // 扁平化客户端与 Nikki 均补齐 Steam CM TLS 端口嗅探与 12 条国内 Steam CDN fake-ip-filter（且不含海外 steamcontent）
+  for (const [label, doc] of [["client", fullDoc], ["nikki", nikkiDoc]]) {
+    assert.deepEqual(doc.sniffer.sniff.TLS, { ports: [443, 8443, "27017-27039"] }, `${label} TLS 嗅探端口应包含 27017-27039`);
+    assert.equal(doc.sniffer.sniff.TLS["override-destination"], undefined);
+    for (const cdn of DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER) {
+      assert.ok(doc.dns["fake-ip-filter"].includes(cdn), `${label} fake-ip-filter 缺少 ${cdn}`);
+    }
+    assert.ok(!doc.dns["fake-ip-filter"].includes("alibaba.cdn.steampipe.steamcontent.com"));
+    assert.ok(!doc.dns["fake-ip-filter"].includes("+.steamcontent.com"));
+  }
 });

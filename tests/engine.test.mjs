@@ -42,6 +42,8 @@ import {
   DEFAULT_EXCLUDE_FILTER,
   DEFAULT_DNS_CN,
   DEFAULT_BOOTSTRAP_DNS,
+  DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER,
+  DEFAULT_FAKE_IP_FILTER,
   TEST_URL,
   CUSTOM_GROUP_TYPES,
   CUSTOM_GROUP_BUILTIN_PROXIES,
@@ -3334,4 +3336,50 @@ test("extraProxyDns 校验、主副订阅合并（hosts + 专属 DoH）、forge-
     "node-a.relay.example.com": ["https://should-not-override-carrier.example.com/dns-query"]
   });
   assert.equal(parsedYaml.rules[0], "DOMAIN,doh.alpha.example.com,DIRECT");
+});
+
+test("buildFullConfig（mihomo）：sniffer 补齐 Steam CM TLS 端口段且 fake-ip-filter 含 12 条国内 Steam CDN 通配（不含海外 steamcontent）", () => {
+  const expectedSteamCnCdn = [
+    "+.dl.eccdnx.com",
+    "+.clngaa.com",
+    "+.cyngaa.com",
+    "+.nsclouds.cn",
+    "+.pphimalayanrt.com",
+    "+.dl.bscstorage.net",
+    "+.st.dl.pinyuncloud.com",
+    "+.ksyna.com",
+    "+.queniujq.cn",
+    "+.8686c.com",
+    "+.tnkjmec.com",
+    "+.steamchina.com"
+  ];
+  assert.deepEqual(DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER, expectedSteamCnCdn);
+
+  const fullYaml = buildFullConfig(defaultProject(), { now: FIXED_NOW, base: "mihomo" });
+  const doc = parseYaml(fullYaml);
+
+  assert.equal(doc.sniffer.enable, true);
+  assert.deepEqual(doc.sniffer.sniff.HTTP, {
+    ports: [80, "8080-8880"],
+    "override-destination": true
+  });
+  assert.deepEqual(doc.sniffer.sniff.TLS, {
+    ports: [443, 8443, "27017-27039"]
+  });
+  assert.equal(doc.sniffer.sniff.TLS["override-destination"], undefined);
+  assert.deepEqual(doc.sniffer.sniff.QUIC, {
+    ports: [443, 8443]
+  });
+
+  const filters = doc.dns["fake-ip-filter"];
+  assert.deepEqual(filters, DEFAULT_FAKE_IP_FILTER);
+  for (const baseEntry of ["*.lan", "*.local", "*.localhost", "+.xboxlive.com", "+.push.apple.com"]) {
+    assert.ok(filters.includes(baseEntry), `原有 fake-ip-filter 条目不得丢失: ${baseEntry}`);
+  }
+  for (const cdn of expectedSteamCnCdn) {
+    assert.ok(filters.includes(cdn), `fake-ip-filter 缺少国内 Steam CDN 条目: ${cdn}`);
+  }
+  for (const forbidden of ["alibaba.cdn.steampipe.steamcontent.com", "+.steamcontent.com", "*.steamcontent.com", "steamcontent.com"]) {
+    assert.ok(!filters.includes(forbidden), `fake-ip-filter 禁止加入海外 Steam CDN 域名: ${forbidden}`);
+  }
 });

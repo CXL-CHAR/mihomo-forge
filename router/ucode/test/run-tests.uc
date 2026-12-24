@@ -104,6 +104,9 @@ fs.writefile(tmp_hook, hook_src);
 let syn = common.run_argv_capture(['/bin/sh', '-n', tmp_hook]);
 fs.unlink(tmp_hook);
 assert(syn.ok, 'rendered forge-mixin-hook.sh passes POSIX sh -n: ' + (syn.output || ''));
+assert(index(hook_src, 'NEED_STEAM_FILTER') >= 0, 'mixin hook checks missing Steam CN CDN fake-ip-filter');
+assert(index(hook_src, '+.clngaa.com') >= 0 && index(hook_src, '+.steamchina.com') >= 0, 'mixin hook includes Steam CN CDN fake-ip-filter entries');
+assert(index(hook_src, '+.steamcontent.com') < 0, 'mixin hook must not include overseas +.steamcontent.com');
 
 // 5. Mutual exclusion lock
 let locked_ok = common.with_apply_lock(() => {

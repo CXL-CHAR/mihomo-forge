@@ -6,6 +6,7 @@ import {
   INFO_FILTER, TEST_URL, CUSTOM_GROUP_TYPES, CUSTOM_GROUP_BUILTIN_PROXIES, CUSTOM_GROUP_LB_STRATEGIES, CUSTOM_GROUP_LB_STRATEGY_DEFAULT,
   CUSTOM_GROUP_INTERVAL, CUSTOM_GROUP_TOLERANCE,
   DEFAULT_FULL_CONFIG_PORT, DEFAULT_DNS_CN, DEFAULT_DNS_FOREIGN, DEFAULT_BOOTSTRAP_DNS,
+  DEFAULT_FAKE_IP_FILTER, DEFAULT_SNIFFER_LINES,
   RULE_PROVIDER_DEFS, BASE_RULES, MATCH_RULE
 } from "./01-constants.mjs";
 import {
@@ -413,72 +414,6 @@ const VERGE_BASE_LINES = [
   "ipv6: false"
 ];
 
-const MIHOMO_BASE_LINES = [
-  "mixed-port: 7890",
-  "allow-lan: false",
-  "mode: rule",
-  "log-level: warning",
-  "ipv6: false",
-  "unified-delay: true",
-  "tcp-concurrent: true",
-  "keep-alive-interval: 30",
-  "keep-alive-idle: 600",
-  "profile:",
-  "  store-selected: true",
-  "  store-fake-ip: true",
-  "geox-url:",
-  "  geoip: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
-  "  geosite: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
-  "  mmdb: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
-  "dns:",
-  "  enable: true",
-  "  listen: 127.0.0.1:1053",
-  "  ipv6: false",
-  "  prefer-h3: true",
-  "  enhanced-mode: fake-ip",
-  "  fake-ip-range: 198.18.0.1/16",
-  "  respect-rules: true",
-  "  fake-ip-filter:",
-  '    - "*.lan"',
-  '    - "*.local"',
-  '    - "*.localhost"',
-  '    - "time.*.com"',
-  '    - "time.nist.gov"',
-  '    - "+.stun.*.*"',
-  '    - "+.stun.*.*.*"',
-  '    - "+.xboxlive.com"',
-  '    - "+.nintendo.net"',
-  '    - "+.push.apple.com"',
-  "  proxy-server-nameserver:",
-  "    - https://223.5.5.5/dns-query",
-  "    - https://doh.pub/dns-query",
-  "  direct-nameserver:",
-  "    - https://223.5.5.5/dns-query",
-  "    - https://doh.pub/dns-query",
-  "  direct-nameserver-follow-policy: false",
-  "  nameserver-policy:",
-  '    "geosite:cn,private":',
-  "      - https://223.5.5.5/dns-query",
-  "      - https://doh.pub/dns-query",
-  '    "geosite:geolocation-!cn":',
-  '      - "tls://8.8.8.8"',
-  '      - "tls://1.1.1.1"',
-  "  nameserver:",
-  "    - system",
-  "    - https://223.5.5.5/dns-query",
-  "    - https://doh.pub/dns-query",
-  "sniffer:",
-  "  enable: true",
-  "  sniff:",
-  "    HTTP:",
-  "      ports: [80, 8080-8880]",
-  "      override-destination: true",
-  "    TLS:",
-  "      ports: [443, 8443]",
-  "    QUIC:",
-  "      ports: [443, 8443]"
-];
-
 const TUN_LINES = [
   "tun:",
   "  enable: true",
@@ -712,20 +647,9 @@ function renderMihomoBaseLines(fc, extraHosts, extraProxyDns, logLevel = "warnin
   if (hostLines.length > 0) {
     lines.push("  use-hosts: true");
   }
-  lines.push(
-    "  fake-ip-filter:",
-    '    - "*.lan"',
-    '    - "*.local"',
-    '    - "*.localhost"',
-    '    - "time.*.com"',
-    '    - "time.nist.gov"',
-    '    - "+.stun.*.*"',
-    '    - "+.stun.*.*.*"',
-    '    - "+.xboxlive.com"',
-    '    - "+.nintendo.net"',
-    '    - "+.push.apple.com"',
-    "  proxy-server-nameserver:"
-  );
+  lines.push("  fake-ip-filter:");
+  for (const pat of DEFAULT_FAKE_IP_FILTER) lines.push("    - " + q(pat));
+  lines.push("  proxy-server-nameserver:");
   for (const addr of dnsCn) lines.push("    - " + renderDnsEntry(addr, false));
   if (policyLines.length > 0) {
     lines.push.apply(lines, policyLines);
@@ -748,18 +672,7 @@ function renderMihomoBaseLines(fc, extraHosts, extraProxyDns, logLevel = "warnin
   if (hostLines.length > 0) {
     lines.push.apply(lines, hostLines);
   }
-  lines.push(
-    "sniffer:",
-    "  enable: true",
-    "  sniff:",
-    "    HTTP:",
-    "      ports: [80, 8080-8880]",
-    "      override-destination: true",
-    "    TLS:",
-    "      ports: [443, 8443]",
-    "    QUIC:",
-    "      ports: [443, 8443]"
-  );
+  lines.push.apply(lines, DEFAULT_SNIFFER_LINES);
   return lines;
 }
 

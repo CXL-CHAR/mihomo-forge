@@ -17,6 +17,7 @@ import {
   INFO_GROUP_LABEL,
   DEFAULT_DNS_CN,
   DEFAULT_BOOTSTRAP_DNS,
+  DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER,
   NIKKI_PROFILE_MODES,
   NIKKI_PROXY_MODES,
   NIKKI_MEMBER_GROUP_PRESETS,
@@ -1462,4 +1463,47 @@ test("Nikki SUB-RULE 防 DIRECT DNS 死锁：输出 direct-nameserver + 海外 D
     () => verifyNikkiConfig(yamlText.replace(`tls://8.8.8.8#[我] ${ENTRY_GROUP_LABEL}`, "tls://8.8.8.8"), proj),
     /geosite:geolocation-!cn/
   );
+});
+
+test("Nikki 配置（Standalone / Carrier / Mixin）：Sniffer 嗅探 Steam CM TLS 端口段并放行 12 条国内 Steam CDN 出 Fake-IP", () => {
+  const proj = makeMultiUserProject();
+  const standaloneDoc = parseYaml(buildNikkiConfig(proj, { now: FIXED_NOW }));
+  const carrierDoc = parseYaml(buildNikkiConfig(proj, { now: FIXED_NOW, carrierYaml: makeSyntheticCarrierYaml() }));
+
+  for (const [label, doc] of [["standalone", standaloneDoc], ["carrier", carrierDoc]]) {
+    assert.equal(doc.sniffer.enable, true, `${label} 应开启 sniffer`);
+    assert.deepEqual(doc.sniffer.sniff.HTTP, {
+      ports: [80, "8080-8880"],
+      "override-destination": true
+    }, `${label} HTTP sniffer 应保持不变`);
+    assert.deepEqual(doc.sniffer.sniff.TLS, {
+      ports: [443, 8443, "27017-27039"]
+    }, `${label} TLS sniffer 应补齐 27017-27039 且不设 override-destination`);
+    assert.equal(doc.sniffer.sniff.TLS["override-destination"], undefined);
+    assert.deepEqual(doc.sniffer.sniff.QUIC, { ports: [443, 8443] });
+
+    const filters = doc.dns["fake-ip-filter"];
+    for (const orig of ["*.lan", "*.local", "+.xboxlive.com", "+.push.apple.com"]) {
+      assert.ok(filters.includes(orig), `${label} 原有 fake-ip-filter 不可丢失: ${orig}`);
+    }
+    for (const cdn of DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER) {
+      assert.ok(filters.includes(cdn), `${label} fake-ip-filter 应包含 ${cdn}`);
+    }
+    assert.ok(!filters.includes("alibaba.cdn.steampipe.steamcontent.com"), `${label} 不得加入 alibaba.cdn.steampipe.steamcontent.com`);
+    assert.ok(!filters.includes("+.steamcontent.com"), `${label} 不得加入 +.steamcontent.com`);
+  }
+
+  // Mixin 叠层输出 sniffer（含 27017-27039），且部署 Hook 在非 whitelist 模式下追加 Steam 国内 CDN 至 fake-ip-filter
+  const mixinProj = makeMultiUserProject();
+  mixinProj.nikki.profileMode = "mixin";
+  const mixinDoc = parseYaml(buildNikkiMixin(mixinProj, { now: FIXED_NOW }));
+  assert.deepEqual(mixinDoc.sniffer.sniff.TLS, { ports: [443, 8443, "27017-27039"] });
+  assert.equal(mixinDoc.sniffer.sniff.TLS["override-destination"], undefined);
+  assert.equal(mixinDoc.dns["fake-ip-filter"], undefined, "Mixin 叠层不得直接覆盖远程主订阅的 fake-ip-filter 数组");
+
+  const mixinDeploy = buildNikkiDeployScript(mixinProj, { now: FIXED_NOW });
+  assert.ok(mixinDeploy.includes("NEED_STEAM_FILTER"), "Mixin Hook 应检测缺失的国内 Steam CDN fake-ip-filter");
+  for (const cdn of DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER) {
+    assert.ok(mixinDeploy.includes(cdn), `Mixin Hook 应追加 ${cdn}`);
+  }
 });

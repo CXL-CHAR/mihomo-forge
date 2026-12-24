@@ -8,6 +8,7 @@ import {
   CUSTOM_GROUP_TYPES, CUSTOM_GROUP_BUILTIN_PROXIES, CUSTOM_GROUP_LB_STRATEGIES,
   CUSTOM_GROUP_LB_STRATEGY_DEFAULT, CUSTOM_GROUP_INTERVAL, CUSTOM_GROUP_TOLERANCE,
   DEFAULT_DNS_CN, DEFAULT_DNS_FOREIGN, DEFAULT_BOOTSTRAP_DNS,
+  DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER, DEFAULT_FAKE_IP_FILTER, DEFAULT_SNIFFER_LINES,
   RULE_PROVIDER_DEFS, RESERVED_YAML_WORDS, NIKKI_FALLBACK_ACTIONS
 } from "./01-constants.mjs";
 import {
@@ -31,19 +32,6 @@ import {
   buildCustomNodeObject
 } from "./06-render.mjs";
 import { parseClashYamlNodes } from "./07-nodes.mjs";
-
-const DEFAULT_NIKKI_FAKE_IP_FILTER = [
-  "*.lan",
-  "*.local",
-  "*.localhost",
-  "time.*.com",
-  "time.nist.gov",
-  "+.stun.*.*",
-  "+.stun.*.*.*",
-  "+.xboxlive.com",
-  "+.nintendo.net",
-  "+.push.apple.com"
-];
 
 // ============================================================
 // §1 通用时间 / YAML / 镜像工具
@@ -1749,7 +1737,7 @@ export function buildNikkiConfig(project, options = {}) {
   const mergedPolicy = {};
   let proxyServerNameservers = dnsCn.slice();
   let carrierDohHosts = [];
-  let fakeIpFilters = DEFAULT_NIKKI_FAKE_IP_FILTER.slice();
+  let fakeIpFilters = DEFAULT_FAKE_IP_FILTER.slice();
   let fakeIpRange = "198.18.0.1/16";
   let fakeIpFilterMode = "";
   let defaultNameservers = DEFAULT_BOOTSTRAP_DNS.slice();
@@ -1923,18 +1911,7 @@ export function buildNikkiConfig(project, options = {}) {
   }
 
   // Sniffer 段
-  baseLines.push(
-    "sniffer:",
-    "  enable: true",
-    "  sniff:",
-    "    HTTP:",
-    "      ports: [80, 8080-8880]",
-    "      override-destination: true",
-    "    TLS:",
-    "      ports: [443, 8443]",
-    "    QUIC:",
-    "      ports: [443, 8443]"
-  );
+  baseLines.push.apply(baseLines, DEFAULT_SNIFFER_LINES);
 
   // Hosts 段
   const hostLines = renderHostsLines(mergedHosts);
@@ -2508,7 +2485,7 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
     }
   }
 
-  const fakeIpFilters = DEFAULT_NIKKI_FAKE_IP_FILTER.slice();
+  const fakeIpFilters = DEFAULT_FAKE_IP_FILTER.slice();
   if (enhancedMode === "fake-ip") {
     for (const hk of Object.keys(mergedHosts)) {
       const targets = Array.isArray(mergedHosts[hk]) ? mergedHosts[hk] : [mergedHosts[hk]];
@@ -2589,18 +2566,7 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
     );
   }
 
-  baseLines.push(
-    "sniffer:",
-    "  enable: true",
-    "  sniff:",
-    "    HTTP:",
-    "      ports: [80, 8080-8880]",
-    "      override-destination: true",
-    "    TLS:",
-    "      ports: [443, 8443]",
-    "    QUIC:",
-    "      ports: [443, 8443]"
-  );
+  baseLines.push.apply(baseLines, DEFAULT_SNIFFER_LINES);
 
   const hostLines = renderHostsLines(mergedHosts);
   if (hostLines.length > 0) baseLines.push.apply(baseLines, hostLines);
@@ -2756,6 +2722,8 @@ export function buildNikkiMixin(project, options = {}) {
     );
   }
 
+  baseLines.push.apply(baseLines, DEFAULT_SNIFFER_LINES);
+
   const hostLines = renderHostsLines(extraHosts);
   if (hostLines.length > 0) baseLines.push.apply(baseLines, hostLines);
 
@@ -2827,6 +2795,7 @@ function buildMixinHostsDnsHookLines(proxyServerNameservers) {
   );
   const fallbackDnsJson = JSON.stringify(safeDns.length > 0 ? safeDns : DEFAULT_DNS_CN);
   const bootstrapDnsJson = JSON.stringify(DEFAULT_BOOTSTRAP_DNS);
+  const steamFilterJson = JSON.stringify(DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER);
 
   return [
     "#!/bin/sh",
@@ -2835,7 +2804,7 @@ function buildMixinHostsDnsHookLines(proxyServerNameservers) {
     "#   1) 读取合并后生效的 dns.listen 端口（兼容 1053 / 7874 等任意端口）",
     "#   2) 剥离顶层 dns.proxy-server-nameserver 中的回环地址（清空时补国内 DoH），避免其余订阅撞 Fake-IP 或死端口",
     "#   3) 重写 proxy-server-nameserver-policy 中旧回环端口，并将最新主订阅 .hosts 全部非 IP 域名动态分流至本机端口（保留已有专属 DoH）",
-    "#   4) 在 fake-ip 黑名单模式下将 .hosts 的非 IP CNAME 目标补入 dns.fake-ip-filter 防回环撞 Fake-IP",
+    "#   4) 在 fake-ip 黑名单模式下将 Steam 国内 CDN 域名与 .hosts 的非 IP CNAME 目标补入 dns.fake-ip-filter",
     "set -eu",
     "",
     'CFG="${1:-/etc/nikki/run/config.yaml}"',
@@ -2850,7 +2819,8 @@ function buildMixinHostsDnsHookLines(proxyServerNameservers) {
     'HAS_HOSTS=$(yq -r \'((.hosts // {}) | length) > 0\' "$CFG" 2>/dev/null || echo "false")',
     'HAS_LOOP_PSN=$(yq -r \'((.dns."proxy-server-nameserver" // []) | any_c(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])")))\' "$CFG" 2>/dev/null || echo "false")',
     'HAS_LOOP_POL=$(yq -r \'((.dns."proxy-server-nameserver-policy" // {}) | to_entries | map(.value) | flatten | any_c(test("(?i)(127\\\\.|localhost|0\\\\.0\\\\.0\\\\.0|\\\\[::1\\\\])")))\' "$CFG" 2>/dev/null || echo "false")',
-    'if [ "$HAS_HOSTS" != "true" ] && [ "$HAS_LOOP_PSN" != "true" ] && [ "$HAS_LOOP_POL" != "true" ]; then',
+    'NEED_STEAM_FILTER=$(yq -r \'((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") and (((' + steamFilterJson + ' - (.dns."fake-ip-filter" // [])) | length) > 0)\' "$CFG" 2>/dev/null || echo "false")',
+    'if [ "$HAS_HOSTS" != "true" ] && [ "$HAS_LOOP_PSN" != "true" ] && [ "$HAS_LOOP_POL" != "true" ] && [ "$NEED_STEAM_FILTER" != "true" ]; then',
     "  exit 0",
     "fi",
     "",
@@ -2887,9 +2857,9 @@ function buildMixinHostsDnsHookLines(proxyServerNameservers) {
     "      ) * $existing",
     "    )",
     "  else . end |",
-    '  if ((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") and (((.hosts // {}) | length) > 0) then',
+    '  if ((.dns."enhanced-mode" // "fake-ip") == "fake-ip") and (((.dns."fake-ip-filter-mode" // "blacklist") | downcase) != "whitelist") then',
     '    .dns."fake-ip-filter" = (',
-    '      ((.dns."fake-ip-filter" // []) + (',
+    '      ((.dns."fake-ip-filter" // []) + ' + steamFilterJson + ' + (',
     "        (.hosts // {})",
     "        | to_entries",
     "        | map(.value)",
