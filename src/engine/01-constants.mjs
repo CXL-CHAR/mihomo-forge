@@ -215,28 +215,39 @@ export const RULE_SOURCES = ["default", "custom", "imported"];
 
 // 规则类型元数据（UI 下拉 + 校验共用）。needsContent=false 的只有 MATCH/FINAL。
 // noResolve=true 表示该类型允许追加 no-resolve 后缀（校验白名单另行限制）。
+const rt = (type, desc, placeholder, noResolve = false, needsContent = true) => ({
+  type,
+  label: type + "（" + desc + "）",
+  needsContent,
+  noResolve,
+  placeholder
+});
 export const RULE_TYPES = [
-  { type: "DOMAIN", label: "DOMAIN（精确域名）", needsContent: true, noResolve: false, placeholder: "example.com" },
-  { type: "DOMAIN-SUFFIX", label: "DOMAIN-SUFFIX（域名后缀）", needsContent: true, noResolve: false, placeholder: "google.com" },
-  { type: "DOMAIN-KEYWORD", label: "DOMAIN-KEYWORD（域名关键词）", needsContent: true, noResolve: false, placeholder: "google" },
-  { type: "DOMAIN-REGEX", label: "DOMAIN-REGEX（域名正则）", needsContent: true, noResolve: false, placeholder: "^ads?\\." },
-  { type: "GEOSITE", label: "GEOSITE（GeoSite 分类）", needsContent: true, noResolve: false, placeholder: "cn" },
-  { type: "GEOIP", label: "GEOIP（IP 归属地）", needsContent: true, noResolve: true, placeholder: "CN" },
-  { type: "IP-CIDR", label: "IP-CIDR（IPv4 网段）", needsContent: true, noResolve: true, placeholder: "203.0.113.0/24" },
-  { type: "IP-CIDR6", label: "IP-CIDR6（IPv6 网段）", needsContent: true, noResolve: true, placeholder: "2001:db8::/32" },
-  { type: "SRC-IP-CIDR", label: "SRC-IP-CIDR（来源 IPv4 网段）", needsContent: true, noResolve: true, placeholder: "192.168.1.0/24" },
-  { type: "SRC-IP-CIDR6", label: "SRC-IP-CIDR6（来源 IPv6 网段）", needsContent: true, noResolve: true, placeholder: "2001:db8::/32" },
-  { type: "IP-ASN", label: "IP-ASN（自治系统号）", needsContent: true, noResolve: true, placeholder: "13335" },
-  { type: "SRC-GEOIP", label: "SRC-GEOIP（来源 IP 归属地）", needsContent: true, noResolve: false, placeholder: "LAN" },
-  { type: "SRC-IP-ASN", label: "SRC-IP-ASN（来源自治系统号）", needsContent: true, noResolve: true, placeholder: "13335" },
-  { type: "SRC-PORT", label: "SRC-PORT（来源端口）", needsContent: true, noResolve: false, placeholder: "6881" },
-  { type: "DST-PORT", label: "DST-PORT（目标端口）", needsContent: true, noResolve: false, placeholder: "443" },
-  { type: "PROCESS-NAME", label: "PROCESS-NAME（进程名）", needsContent: true, noResolve: false, placeholder: "chrome.exe" },
-  { type: "PROCESS-PATH", label: "PROCESS-PATH（进程路径）", needsContent: true, noResolve: false, placeholder: "C:/Program Files/App/app.exe" },
-  { type: "RULE-SET", label: "RULE-SET（规则集）", needsContent: true, noResolve: true, placeholder: "private" },
-  { type: "SCRIPT", label: "SCRIPT（脚本）", needsContent: true, noResolve: false, placeholder: "script-name" },
-  { type: "MATCH", label: "MATCH（兜底，必须最后）", needsContent: false, noResolve: false, placeholder: "" },
-  { type: "FINAL", label: "FINAL（MATCH 别名）", needsContent: false, noResolve: false, placeholder: "" }
+  rt("DOMAIN", "精确域名", "example.com"),
+  rt("DOMAIN-SUFFIX", "域名后缀", "google.com"),
+  rt("DOMAIN-KEYWORD", "域名关键词", "google"),
+  rt("DOMAIN-REGEX", "域名正则", "^ads?\\."),
+  rt("GEOSITE", "GeoSite 分类", "cn"),
+  rt("GEOIP", "IP 归属地", "CN", true),
+  rt("IP-CIDR", "IPv4 网段", "203.0.113.0/24", true),
+  rt("IP-CIDR6", "IPv6 网段", "2001:db8::/32", true),
+  rt("SRC-IP-CIDR", "来源 IPv4 网段", "192.168.1.0/24", true),
+  rt("SRC-IP-CIDR6", "来源 IPv6 网段", "2001:db8::/32", true),
+  rt("IP-ASN", "自治系统号", "13335", true),
+  rt("SRC-GEOIP", "来源 IP 归属地", "LAN"),
+  rt("SRC-IP-ASN", "来源自治系统号", "13335", true),
+  rt("SRC-PORT", "来源端口", "6881"),
+  rt("DST-PORT", "目标端口", "443"),
+  rt("NETWORK", "传输协议", "udp"),
+  rt("AND", "逻辑与", "((NETWORK,UDP),(DST-PORT,443))"),
+  rt("OR", "逻辑或", "((DOMAIN,a.com),(DOMAIN,b.com))"),
+  rt("NOT", "逻辑非", "((DOMAIN,a.com))"),
+  rt("PROCESS-NAME", "进程名", "chrome.exe"),
+  rt("PROCESS-PATH", "进程路径", "C:/Program Files/App/app.exe"),
+  rt("RULE-SET", "规则集", "private", true),
+  rt("SCRIPT", "脚本", "script-name"),
+  rt("MATCH", "兜底，必须最后", "", false, false),
+  rt("FINAL", "MATCH 别名", "", false, false)
 ];
 
 export const RULE_TYPE_MAP = {};

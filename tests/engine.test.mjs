@@ -1883,6 +1883,24 @@ test("v0.11 RULE_TYPES / RULE_TEMPLATES / parseRuleLine / splitRuleSegments", ()
   assert.equal(domain.noResolve, false);
   assert.equal(domain.error, undefined);
 
+  assert.ok(typeNames.has("NETWORK") && typeNames.has("AND") && typeNames.has("OR") && typeNames.has("NOT"));
+  const quicRule = parseRuleLine("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT");
+  assert.equal(quicRule.type, "AND");
+  assert.equal(quicRule.content, "((NETWORK,UDP),(DST-PORT,443))");
+  assert.equal(quicRule.target, "REJECT");
+  assert.equal(quicRule.error, undefined);
+  const quicProj = normalizeProject({
+    ...defaultProject(),
+    rules: {
+      items: [
+        { raw: "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT", source: "custom" },
+        ...defaultProject().rules.items
+      ]
+    }
+  });
+  const quicCheck = validateProject(quicProj);
+  assert.deepEqual(quicCheck.errors, [], "AND/NETWORK 逻辑规则应通过校验");
+
   const geo = parseRuleLine("GEOIP,CN,DIRECT,no-resolve");
   assert.equal(geo.noResolve, true);
   assert.equal(geo.content, "CN");

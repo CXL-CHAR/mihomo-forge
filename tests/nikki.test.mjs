@@ -1506,4 +1506,13 @@ test("Nikki 配置（Standalone / Carrier / Mixin）：Sniffer 嗅探 Steam CM T
   for (const cdn of DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER) {
     assert.ok(mixinDeploy.includes(cdn), `Mixin Hook 应追加 ${cdn}`);
   }
+
+  // AND/NETWORK 逻辑规则（如拦截 UDP 443 QUIC 防止 udp:false 节点穿透 SUB-RULE）可正常校验并渲染进 sub-rules
+  const quicProj = makeMultiUserProject();
+  quicProj.rules.items.unshift({ raw: "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT", source: "custom", modified: false });
+  assert.deepEqual(validateProject(quicProj).errors, []);
+  const quicYaml = buildNikkiConfig(quicProj, { now: FIXED_NOW });
+  assert.equal(verifyNikkiConfig(quicYaml, quicProj), true);
+  const quicDoc = parseYaml(quicYaml);
+  assert.equal(quicDoc["sub-rules"].user_me[0], "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT");
 });
