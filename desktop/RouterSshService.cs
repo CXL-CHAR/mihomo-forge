@@ -26,6 +26,7 @@ internal static partial class RouterSshService
 
     // Base64 回退路径每批仅写入约 1.85 KB（24 行 * 77 字节），严格低于 OpenWrt Dropbear 编译期 MAX_CMD_LEN 上限。
     private const int Base64LinesPerChunk = 24;
+    private const int MaxRemoteBackupsToKeep = 5;
 
     [GeneratedRegex(@"^[a-zA-Z0-9._-]+\.ya?ml$", RegexOptions.CultureInvariant)]
     private static partial Regex ProfileFileNameRegex();
@@ -318,6 +319,21 @@ internal static partial class RouterSshService
         return ProfileFileNameRegex().IsMatch(trimmed);
     }
 
+    /// <summary>
+    /// 拉取路由器现有配置时的只读文件名校验：兼容 LuCI-app-nikki 上传的含中文/空格的 .yaml/.yml 文件名，
+    /// 同时严禁路径穿越、路径分隔符与控制字符（后续路径始终经 ShQuote 转义）。
+    /// </summary>
+    internal static bool IsSafeRemoteProfileReadName(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        var trimmed = fileName.Trim();
+        if (trimmed.StartsWith('.') || trimmed.Contains("..", StringComparison.Ordinal)) return false;
+        if (trimmed.Contains('/') || trimmed.Contains('\\') || trimmed.Contains('\0')) return false;
+        if (trimmed.Any(char.IsControl)) return false;
+        return trimmed.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.EndsWith(".yml", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static bool IsValidBackupId(string? backupId)
     {
         if (string.IsNullOrWhiteSpace(backupId)) return false;
@@ -501,7 +517,7 @@ printf '\n===END===\n'
             {
                 profileSource = "file";
                 var candidate = profileSpec["file:".Length..].Trim();
-                if (IsValidProfileFileName(candidate))
+                if (IsSafeRemoteProfileReadName(candidate))
                 {
                     profileFileName = candidate;
                     profileYaml = await ReadRemoteFileOrEmptyAsync(
@@ -613,13 +629,16 @@ printf '\n===END===\n'
             using var session = await ConnectAsync(configInput, "router-push-deploy", trustFingerprint, cancellationToken).ConfigureAwait(false);
             AppendLog($"已连接 {session.Host}（指纹 {session.Fingerprint}），backupId={backupId}，模式={profileMode}，目标={targetFile}");
 
-            // Stage 1: 远端备份至 /tmp（绝不占用 /overlay 闪存）
+            // Stage 1: 远端备份至 /tmp（umask 077 收紧权限，绝不占用 /overlay 闪存，并按最大数量裁剪旧快照）
             reportProgress("backup", "running", "正在路由器 /tmp 创建推送前安全备份...");
-            var backupCmd = $"""
+            var backupCmd = $$"""
 set -eu
-BACKUP_DIR={ShQuote(backupDir)}
-TARGET_FILE={ShQuote(targetFile)}
-mkdir -p "$BACKUP_DIR"
+umask 077
+BACKUP_ROOT='/tmp/mihomo-forge-backup'
+BACKUP_DIR={{ShQuote(backupDir)}}
+TARGET_FILE={{ShQuote(targetFile)}}
+mkdir -p "$BACKUP_ROOT" "$BACKUP_DIR"
+chmod 700 "$BACKUP_ROOT" "$BACKUP_DIR"
 TARGET_EXISTED=0
 if [ -f "$TARGET_FILE" ]; then
   cp -p "$TARGET_FILE" "$BACKUP_DIR/target.yaml"
@@ -638,20 +657,63 @@ for _cfg in nikki dhcp firewall; do
     cp -p "/etc/config/$_cfg" "$BACKUP_DIR/config-$_cfg"
   fi
 done
-printf 'TARGET_FILE=%s\nPROFILE_MODE=%s\nTARGET_EXISTED=%s\nHOOK_EXISTED=%s\n' "$TARGET_FILE" {ShQuote(profileMode)} "$TARGET_EXISTED" "$HOOK_EXISTED" > "$BACKUP_DIR/meta.env"
+printf 'TARGET_FILE=%s\nPROFILE_MODE=%s\nTARGET_EXISTED=%s\nHOOK_EXISTED=%s\n' "$TARGET_FILE" {{ShQuote(profileMode)}} "$TARGET_EXISTED" "$HOOK_EXISTED" > "$BACKUP_DIR/meta.env"
+_bk_keep=0
+for _old in $(ls -1r "$BACKUP_ROOT" 2>/dev/null || true); do
+  case "$_old" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*)
+      _bk_keep=$((_bk_keep + 1))
+      if [ "$_bk_keep" -gt {{MaxRemoteBackupsToKeep}} ]; then
+        rm -rf -- "$BACKUP_ROOT/$_old" 2>/dev/null || true
+      fi
+      ;;
+  esac
+done
 echo "BACKUP_OK:$BACKUP_DIR:EXISTED=$TARGET_EXISTED"
 """;
-            var backupRes = await RunCommandAsync(session.Client, backupCmd, StandardCommandTimeout, cancellationToken).ConfigureAwait(false);
+            CommandResult backupRes;
+            try
+            {
+                backupRes = await RunCommandAsync(session.Client, backupCmd, StandardCommandTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var err = "远端备份异常：" + ex.Message;
+                AppendLog(err);
+                reportProgress("backup", "error", err);
+                if (session.Client.IsConnected)
+                {
+                    await TryRemoveBackupDirAsync(session.Client, backupDir, cancellationToken).ConfigureAwait(false);
+                }
+                return new RouterPushResult
+                {
+                    Ok = false,
+                    AbortedAtPrecheck = false,
+                    BackupId = string.Empty,
+                    Error = err,
+                    Log = log.ToString().TrimEnd(),
+                    FingerprintUpdated = session.NewlyTrusted
+                };
+            }
+
             if (backupRes.ExitCode != 0)
             {
                 var err = FormatCommandError("远端备份失败", backupRes);
                 AppendLog(err);
                 reportProgress("backup", "error", err);
+                if (session.Client.IsConnected)
+                {
+                    await TryRemoveBackupDirAsync(session.Client, backupDir, cancellationToken).ConfigureAwait(false);
+                }
                 return new RouterPushResult
                 {
                     Ok = false,
                     AbortedAtPrecheck = false,
-                    BackupId = backupId,
+                    BackupId = string.Empty,
                     Error = err,
                     Log = log.ToString().TrimEnd(),
                     FingerprintUpdated = session.NewlyTrusted
@@ -673,17 +735,25 @@ echo "BACKUP_OK:$BACKUP_DIR:EXISTED=$TARGET_EXISTED"
                     payload.YamlContent,
                     cancellationToken).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 var err = "上传暂存配置失败：" + ex.Message;
                 AppendLog(err);
                 reportProgress("upload", "error", err);
-                await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, stagingFile + ".b64", mergedFile).ConfigureAwait(false);
+                if (session.Client.IsConnected)
+                {
+                    await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, stagingFile + ".b64", mergedFile).ConfigureAwait(false);
+                    await TryRemoveBackupDirAsync(session.Client, backupDir, cancellationToken).ConfigureAwait(false);
+                }
                 return new RouterPushResult
                 {
                     Ok = false,
                     AbortedAtPrecheck = false,
-                    BackupId = backupId,
+                    BackupId = string.Empty,
                     Error = err,
                     Log = log.ToString().TrimEnd(),
                     FingerprintUpdated = session.NewlyTrusted
@@ -694,6 +764,7 @@ echo "BACKUP_OK:$BACKUP_DIR:EXISTED=$TARGET_EXISTED"
 
             // Stage 3: 远端真机 mihomo -t 预检（独立 /tmp/mf-testdir 隔离，避开运行中 mihomo 的 bbolt cache.db 排他锁；失败立即中止，绝不修改线上文件）
             reportProgress("precheck", "running", "正在路由器独立沙箱目录执行 mihomo -t 配置预检...");
+            var yqErrFile = mergedFile + ".yq.err";
             CommandResult precheckRes;
             try
             {
@@ -716,7 +787,8 @@ SAFE_PATHS="/etc/nikki/run:/tmp" mihomo -t -d "$TEST_DIR" -f {{ShQuote(stagingFi
                     var mixinPrecheckCmd = $$"""
 set -eu
 TEST_DIR={{ShQuote(testDir)}}
-trap 'rm -rf -- "$TEST_DIR" 2>/dev/null || true' EXIT
+YQ_ERR={{ShQuote(yqErrFile)}}
+trap 'rm -rf -- "$TEST_DIR" "$YQ_ERR" 2>/dev/null || true' EXIT
 ACTIVE_SPEC=$(uci -q get nikki.config.profile 2>/dev/null || true)
 ACTIVE_FILE=""
 case "$ACTIVE_SPEC" in
@@ -744,11 +816,16 @@ if ! command -v yq >/dev/null 2>&1; then
   echo "Mixin 预检失败：路由器未安装 yq，无法模拟合并 /etc/nikki/mixin.yaml" >&2
   exit 3
 fi
-if ! yq eval-all '... comments="" | . as $item ireduce ({}; . * $item) | .proxies = .nikki-proxies + .proxies | del(.nikki-proxies) | .proxy-groups = .nikki-proxy-groups + .proxy-groups | del(.nikki-proxy-groups) | .rules = .nikki-rules + .rules | del(.nikki-rules) | explode(.)' "$ACTIVE_FILE" {{ShQuote(stagingFile)}} > {{ShQuote(mergedFile)}} 2>&1; then
-  if ! yq eval-all 'select(fileIndex == 0) * select(fileIndex == 1)' "$ACTIVE_FILE" {{ShQuote(stagingFile)}} > {{ShQuote(mergedFile)}} 2>&1; then
-    yq -M ". * load(\"{{stagingFile}}\")" "$ACTIVE_FILE" > {{ShQuote(mergedFile)}} 2>&1
+if ! yq eval-all '... comments="" | . as $item ireduce ({}; . * $item) | .proxies = .nikki-proxies + .proxies | del(.nikki-proxies) | .proxy-groups = .nikki-proxy-groups + .proxy-groups | del(.nikki-proxy-groups) | .rules = .nikki-rules + .rules | del(.nikki-rules) | explode(.)' "$ACTIVE_FILE" {{ShQuote(stagingFile)}} > {{ShQuote(mergedFile)}} 2>"$YQ_ERR"; then
+  if ! yq eval-all 'select(fileIndex == 0) * select(fileIndex == 1)' "$ACTIVE_FILE" {{ShQuote(stagingFile)}} > {{ShQuote(mergedFile)}} 2>"$YQ_ERR"; then
+    if ! yq -M ". * load(\"{{stagingFile}}\")" "$ACTIVE_FILE" > {{ShQuote(mergedFile)}} 2>"$YQ_ERR"; then
+      echo "Mixin 预检失败：yq 合并配置失败" >&2
+      cat -- "$YQ_ERR" >&2 2>/dev/null || true
+      exit 4
+    fi
   fi
 fi
+rm -f -- "$YQ_ERR" 2>/dev/null || true
 _LISTEN_RAW=$(yq -r '.dns.listen // ""' {{ShQuote(mergedFile)}} 2>/dev/null || true)
 _DNS_PORT=$(printf '%s\n' "$_LISTEN_RAW" | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' | head -n 1)
 [ -n "$_DNS_PORT" ] || _DNS_PORT="1053"
@@ -819,13 +896,14 @@ SAFE_PATHS="/etc/nikki/run:/tmp" mihomo -t -d "$TEST_DIR" -f {{ShQuote(mergedFil
                 reportProgress("precheck", "error", err);
                 if (session.Client.IsConnected)
                 {
-                    await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, mergedFile, stagingFile + ".b64", testDir).ConfigureAwait(false);
+                    await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, mergedFile, yqErrFile, stagingFile + ".b64", testDir).ConfigureAwait(false);
+                    await TryRemoveBackupDirAsync(session.Client, backupDir, cancellationToken).ConfigureAwait(false);
                 }
                 return new RouterPushResult
                 {
                     Ok = false,
                     AbortedAtPrecheck = true,
-                    BackupId = backupId,
+                    BackupId = string.Empty,
                     Error = err,
                     Log = log.ToString().TrimEnd(),
                     FingerprintUpdated = session.NewlyTrusted
@@ -841,7 +919,11 @@ SAFE_PATHS="/etc/nikki/run:/tmp" mihomo -t -d "$TEST_DIR" -f {{ShQuote(mergedFil
 
             if (precheckRes.ExitCode != 0)
             {
-                await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, mergedFile, stagingFile + ".b64", testDir).ConfigureAwait(false);
+                if (session.Client.IsConnected)
+                {
+                    await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, mergedFile, yqErrFile, stagingFile + ".b64", testDir).ConfigureAwait(false);
+                    await TryRemoveBackupDirAsync(session.Client, backupDir, cancellationToken).ConfigureAwait(false);
+                }
                 var errSummary = string.IsNullOrWhiteSpace(precheckOutput)
                     ? $"远端 mihomo -t 预检失败（退出码 {precheckRes.ExitCode}），已中止推送，线上配置未被修改。"
                     : $"远端 mihomo -t 预检未通过（线上配置未被修改）：{FirstMeaningfulErrorLine(precheckOutput)}";
@@ -850,14 +932,14 @@ SAFE_PATHS="/etc/nikki/run:/tmp" mihomo -t -d "$TEST_DIR" -f {{ShQuote(mergedFil
                 {
                     Ok = false,
                     AbortedAtPrecheck = true,
-                    BackupId = backupId,
+                    BackupId = string.Empty,
                     Error = errSummary,
                     Log = log.ToString().TrimEnd(),
                     FingerprintUpdated = session.NewlyTrusted
                 };
             }
 
-            await TryCleanTempFilesAsync(session.Client, cancellationToken, mergedFile, testDir).ConfigureAwait(false);
+            await TryCleanTempFilesAsync(session.Client, cancellationToken, mergedFile, yqErrFile, testDir).ConfigureAwait(false);
             reportProgress("precheck", "done", "远端 mihomo -t 预检通过");
 
             // Stage 4: 同文件系统原子替换目标文件 + 按勾选执行部署脚本 / 重启 Nikki
@@ -873,12 +955,43 @@ mv -f {ShQuote(sameFsTemp)} {ShQuote(targetFile)}
 rm -f -- {ShQuote(stagingFile)}
 echo "APPLIED_FILE:{targetFile}"
 """;
-            var installRes = await RunCommandAsync(session.Client, installFileCmd, StandardCommandTimeout, cancellationToken).ConfigureAwait(false);
+            CommandResult installRes;
+            try
+            {
+                installRes = await RunCommandAsync(session.Client, installFileCmd, StandardCommandTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var err = "原子替换目标配置文件异常（可使用「回滚到推送前」恢复）：" + ex.Message;
+                AppendLog(err);
+                if (session.Client.IsConnected)
+                {
+                    await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, sameFsTemp).ConfigureAwait(false);
+                }
+                reportProgress("apply", "error", err);
+                return new RouterPushResult
+                {
+                    Ok = false,
+                    AbortedAtPrecheck = false,
+                    BackupId = backupId,
+                    Error = err,
+                    Log = log.ToString().TrimEnd(),
+                    FingerprintUpdated = session.NewlyTrusted
+                };
+            }
+
             if (installRes.ExitCode != 0)
             {
                 var err = FormatCommandError("原子替换目标配置文件失败", installRes);
                 AppendLog(err);
-                await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, sameFsTemp).ConfigureAwait(false);
+                if (session.Client.IsConnected)
+                {
+                    await TryCleanTempFilesAsync(session.Client, cancellationToken, stagingFile, sameFsTemp).ConfigureAwait(false);
+                }
                 reportProgress("apply", "error", err);
                 return new RouterPushResult
                 {
@@ -936,18 +1049,64 @@ echo "APPLIED_FILE:{targetFile}"
                             };
                         }
                     }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        var err = $"执行部署脚本期间 SSH 异常或超时（目标配置已写入，可使用「回滚到推送前」恢复）：{ex.Message}";
+                        AppendLog(err);
+                        reportProgress("apply", "error", err);
+                        return new RouterPushResult
+                        {
+                            Ok = false,
+                            AbortedAtPrecheck = false,
+                            BackupId = backupId,
+                            Error = err,
+                            Log = log.ToString().TrimEnd(),
+                            FingerprintUpdated = session.NewlyTrusted
+                        };
+                    }
                     finally
                     {
-                        await TryCleanTempFilesAsync(session.Client, cancellationToken, deployScriptFile, deployScriptFile + ".b64").ConfigureAwait(false);
+                        if (session.Client.IsConnected)
+                        {
+                            await TryCleanTempFilesAsync(session.Client, cancellationToken, deployScriptFile, deployScriptFile + ".b64").ConfigureAwait(false);
+                        }
                     }
                 }
                 else if (payload.RestartNikki)
                 {
-                    var restartRes = await RunCommandAsync(
-                        session.Client,
-                        "/etc/init.d/nikki restart 2>&1",
-                        DeployCommandTimeout,
-                        cancellationToken).ConfigureAwait(false);
+                    CommandResult restartRes;
+                    try
+                    {
+                        restartRes = await RunCommandAsync(
+                            session.Client,
+                            "/etc/init.d/nikki restart 2>&1",
+                            DeployCommandTimeout,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        var err = $"重启 Nikki 服务期间 SSH 异常或超时（可使用「回滚到推送前」恢复）：{ex.Message}";
+                        AppendLog(err);
+                        reportProgress("apply", "error", err);
+                        return new RouterPushResult
+                        {
+                            Ok = false,
+                            AbortedAtPrecheck = false,
+                            BackupId = backupId,
+                            Error = err,
+                            Log = log.ToString().TrimEnd(),
+                            FingerprintUpdated = session.NewlyTrusted
+                        };
+                    }
+
                     var restartOut = CombineOutput(restartRes);
                     if (!string.IsNullOrWhiteSpace(restartOut)) AppendLog(restartOut);
                     if (restartRes.ExitCode != 0)
@@ -972,11 +1131,6 @@ echo "APPLIED_FILE:{targetFile}"
 
             // Stage 5: 实机回验（Nikki 状态、nftables 白名单链、overlay/RAM、app.log）
             reportProgress("verify", "running", "正在采集 Nikki 状态、nftables 隔离链与资源回验...");
-            if (payload.RestartNikki)
-            {
-                await Task.Delay(1500, cancellationToken).ConfigureAwait(false);
-            }
-
             const string verifyScript = """
 printf '===NIKKI_STATUS===\n'
 if [ -x /etc/init.d/nikki ]; then /etc/init.d/nikki status 2>&1 || true; else printf 'not-installed\n'; fi
@@ -1003,7 +1157,35 @@ fi
 printf '\n===END===\n'
 """;
 
-            var verifyRes = await RunCommandAsync(session.Client, verifyScript, StandardCommandTimeout, cancellationToken).ConfigureAwait(false);
+            CommandResult verifyRes;
+            try
+            {
+                if (payload.RestartNikki)
+                {
+                    await Task.Delay(1500, cancellationToken).ConfigureAwait(false);
+                }
+
+                verifyRes = await RunCommandAsync(session.Client, verifyScript, StandardCommandTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var err = $"配置已应用，但实机回验阶段 SSH 异常或超时（如需恢复可使用备份 {backupId} 一键回滚）：{ex.Message}";
+                AppendLog(err);
+                reportProgress("verify", "error", err);
+                return new RouterPushResult
+                {
+                    Ok = false,
+                    AbortedAtPrecheck = false,
+                    BackupId = backupId,
+                    Error = err,
+                    Log = log.ToString().TrimEnd(),
+                    FingerprintUpdated = session.NewlyTrusted
+                };
+            }
             var verifySections = SplitSections(verifyRes.Stdout);
 
             var nikkiStatus = NormalizeNikkiStatus(GetSection(verifySections, "NIKKI_STATUS"));
@@ -1633,6 +1815,32 @@ fi
         catch
         {
             // 临时文件清理失败不掩盖主错误。
+        }
+    }
+
+    private static async Task TryRemoveBackupDirAsync(
+        SshClient client,
+        string backupDir,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(backupDir) ||
+            !backupDir.StartsWith("/tmp/mihomo-forge-backup/", StringComparison.Ordinal) ||
+            backupDir.Contains("..", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        try
+        {
+            await RunCommandAsync(
+                client,
+                $"rm -rf -- {ShQuote(backupDir)} 2>/dev/null || true",
+                TimeSpan.FromSeconds(10),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 备份目录清理失败不掩盖主错误。
         }
     }
 

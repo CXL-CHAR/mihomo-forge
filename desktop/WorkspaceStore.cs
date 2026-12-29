@@ -9,6 +9,8 @@ namespace MihomoForge.Desktop;
 /// </summary>
 internal static class WorkspaceStore
 {
+    private const int IoRetryCount = 3;
+    private static readonly int[] IoRetryDelaysMs = [50, 120, 250];
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
 
     internal static string WorkspaceFile => Path.Combine(AppHost.LocalAppDataRoot, "workspace.json");
@@ -19,36 +21,62 @@ internal static class WorkspaceStore
 
     internal static string BackupsDirectory => Path.Combine(AppHost.LocalAppDataRoot, "backups");
 
-    internal static string LoadWorkspaceJson() => ReadFileOrEmpty(WorkspaceFile);
+    internal static Task<string> LoadWorkspaceJsonAsync(CancellationToken cancellationToken)
+        => ReadFileOrEmptyAsync(WorkspaceFile, cancellationToken);
 
     internal static Task SaveWorkspaceJsonAsync(string json, CancellationToken cancellationToken)
         => WriteTextAtomicAsync(WorkspaceFile, json, cancellationToken);
 
-    internal static string LoadNikkiWorkspaceJson() => ReadFileOrEmpty(NikkiWorkspaceFile);
+    internal static Task<string> LoadNikkiWorkspaceJsonAsync(CancellationToken cancellationToken)
+        => ReadFileOrEmptyAsync(NikkiWorkspaceFile, cancellationToken);
 
     internal static Task SaveNikkiWorkspaceJsonAsync(string json, CancellationToken cancellationToken)
         => WriteTextAtomicAsync(NikkiWorkspaceFile, json, cancellationToken);
 
-    internal static string LoadNodeCacheJson() => ReadFileOrEmpty(NodeCacheFile);
+    internal static Task<string> LoadNodeCacheJsonAsync(CancellationToken cancellationToken)
+        => ReadFileOrEmptyAsync(NodeCacheFile, cancellationToken);
 
     internal static Task SaveNodeCacheJsonAsync(string json, CancellationToken cancellationToken)
         => WriteTextAtomicAsync(NodeCacheFile, json, cancellationToken);
 
-    private static string ReadFileOrEmpty(string path)
+    /// <summary>
+    /// 严格区分文件不存在（返回空串）与读取异常：对瞬时 IOException（防病毒/并发替换锁）以
+    /// FileShare.ReadWrite | FileShare.Delete 短重试 3 次，仍失败时抛出异常，防止上游误将其当空文件覆写清空。
+    /// </summary>
+    private static async Task<string> ReadFileOrEmptyAsync(string path, CancellationToken cancellationToken)
     {
-        try
+        if (!File.Exists(path))
         {
-            if (File.Exists(path))
-            {
-                return File.ReadAllText(path, Utf8NoBom);
-            }
-        }
-        catch
-        {
-            // 读取失败回退为空串，交由前端尝试从 localStorage 迁移或新建。
+            return string.Empty;
         }
 
-        return string.Empty;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await using var stream = new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    bufferSize: 4096,
+                    useAsync: true);
+                using var reader = new StreamReader(stream, Utf8NoBom, detectEncodingFromByteOrderMarks: true);
+                return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (FileNotFoundException)
+            {
+                return string.Empty;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return string.Empty;
+            }
+            catch (IOException) when (attempt < IoRetryCount)
+            {
+                await Task.Delay(IoRetryDelaysMs[attempt], cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     internal static async Task<int> WriteTextAtomicAsync(
@@ -63,8 +91,32 @@ internal static class WorkspaceStore
         var tmpPath = targetPath + ".tmp." + Guid.NewGuid().ToString("N");
         try
         {
-            await File.WriteAllBytesAsync(tmpPath, bytes, cancellationToken);
-            File.Move(tmpPath, targetPath, overwrite: true);
+            await using (var fs = new FileStream(
+                tmpPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: 8192,
+                useAsync: true))
+            {
+                await fs.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                await fs.FlushAsync(cancellationToken).ConfigureAwait(false);
+                fs.Flush(flushToDisk: true);
+            }
+
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tmpPath, targetPath, overwrite: true);
+                    break;
+                }
+                catch (IOException) when (attempt < IoRetryCount)
+                {
+                    await Task.Delay(IoRetryDelaysMs[attempt], cancellationToken).ConfigureAwait(false);
+                }
+            }
+
             return bytes.Length;
         }
         catch

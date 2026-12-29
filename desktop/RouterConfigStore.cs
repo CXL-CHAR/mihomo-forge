@@ -17,6 +17,8 @@ internal static class RouterConfigStore
     private const string DefaultUsername = "root";
     private const string DefaultAuthMode = "password";
 
+    private const int IoRetryCount = 3;
+    private static readonly int[] IoRetryDelaysMs = [50, 120, 250];
     private static readonly object StoreLock = new();
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("MihomoForge.RouterConfigStore.v1");
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
@@ -123,6 +125,9 @@ internal static class RouterConfigStore
         {
             var state = LoadStateUnsafe();
             var previousHost = state.Host;
+            var previousPort = NormalizePort(state.Port);
+            var previousUsername = state.Username;
+            var previousKeyPath = state.KeyPath;
 
             var host = string.IsNullOrWhiteSpace(input.Host) ? DefaultHost : input.Host.Trim();
             var port = NormalizePort(input.Port);
@@ -131,7 +136,14 @@ internal static class RouterConfigStore
             var keyPath = (input.KeyPath ?? string.Empty).Trim();
             var rememberSecret = input.RememberSecret ?? state.RememberSecret;
 
-            var hostChanged = !string.Equals(previousHost, host, StringComparison.OrdinalIgnoreCase);
+            var endpointChanged =
+                !string.Equals(previousHost, host, StringComparison.OrdinalIgnoreCase) ||
+                previousPort != port ||
+                !string.Equals(previousUsername, username, StringComparison.Ordinal);
+
+            var keyChanged =
+                endpointChanged ||
+                !string.Equals(previousKeyPath, keyPath, StringComparison.OrdinalIgnoreCase);
 
             state.Host = host;
             state.Port = port;
@@ -140,14 +152,15 @@ internal static class RouterConfigStore
             state.KeyPath = keyPath;
             state.RememberSecret = rememberSecret;
 
-            if (clearSavedSecret || !rememberSecret)
+            if (clearSavedSecret || !rememberSecret || authMode == "none")
             {
                 state.SavedPassword = string.Empty;
                 state.SavedKeyPassphrase = string.Empty;
             }
-            else
+            else if (authMode == "password")
             {
-                if (hostChanged && string.IsNullOrEmpty(input.Password))
+                state.SavedKeyPassphrase = string.Empty;
+                if (endpointChanged && string.IsNullOrEmpty(input.Password))
                 {
                     state.SavedPassword = string.Empty;
                 }
@@ -155,8 +168,11 @@ internal static class RouterConfigStore
                 {
                     state.SavedPassword = input.Password;
                 }
-
-                if (hostChanged && string.IsNullOrEmpty(input.KeyPassphrase))
+            }
+            else if (authMode == "key")
+            {
+                state.SavedPassword = string.Empty;
+                if (keyChanged && string.IsNullOrEmpty(input.KeyPassphrase))
                 {
                     state.SavedKeyPassphrase = string.Empty;
                 }
@@ -172,7 +188,8 @@ internal static class RouterConfigStore
     }
 
     /// <summary>
-    /// 在 C# 侧解析实际连接凭据：当请求中密码/口令为空且存在已保存的同主机 DPAPI 凭据时自动补齐。
+    /// 在 C# 侧解析实际连接凭据：仅当 (Host, Port, Username)（及私钥模式的 KeyPath）
+    /// 与已保存记录完全匹配时才复用本机 DPAPI 凭据，避免跨端口/跨账号/跨私钥串用。
     /// </summary>
     internal static ResolvedRouterCredentials ResolveCredentials(RouterConfigInput? input)
     {
@@ -187,16 +204,24 @@ internal static class RouterConfigStore
                 : NormalizeAuthMode(input.AuthMode);
             var keyPath = string.IsNullOrWhiteSpace(input?.KeyPath) ? state.KeyPath : input.KeyPath.Trim();
 
-            var sameHost = string.IsNullOrEmpty(state.Host) ||
-                           string.Equals(host, state.Host, StringComparison.OrdinalIgnoreCase);
+            var sameEndpoint =
+                !string.IsNullOrEmpty(state.Host) &&
+                string.Equals(host, state.Host, StringComparison.OrdinalIgnoreCase) &&
+                port == NormalizePort(state.Port) &&
+                string.Equals(username, state.Username, StringComparison.Ordinal);
+
+            var sameKey =
+                sameEndpoint &&
+                !string.IsNullOrEmpty(state.KeyPath) &&
+                string.Equals(keyPath, state.KeyPath, StringComparison.OrdinalIgnoreCase);
 
             var password = !string.IsNullOrEmpty(input?.Password)
                 ? input.Password
-                : (sameHost ? state.SavedPassword : string.Empty);
+                : (sameEndpoint ? state.SavedPassword : string.Empty);
 
             var keyPassphrase = !string.IsNullOrEmpty(input?.KeyPassphrase)
                 ? input.KeyPassphrase
-                : (sameHost ? state.SavedKeyPassphrase : string.Empty);
+                : (sameKey ? state.SavedKeyPassphrase : string.Empty);
 
             return new ResolvedRouterCredentials
             {
@@ -305,24 +330,55 @@ internal static class RouterConfigStore
 
     private static PersistedState LoadStateUnsafe()
     {
+        if (!File.Exists(StoreFile))
+        {
+            return new PersistedState();
+        }
+
+        byte[] protectedBytes;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(
+                    StoreFile,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                using var ms = new MemoryStream();
+                fs.CopyTo(ms);
+                protectedBytes = ms.ToArray();
+                break;
+            }
+            catch (FileNotFoundException)
+            {
+                return new PersistedState();
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return new PersistedState();
+            }
+            catch (IOException) when (attempt < IoRetryCount)
+            {
+                Thread.Sleep(IoRetryDelaysMs[attempt]);
+            }
+            // 超出重试次数的 IOException / UnauthorizedAccessException 向上抛出：
+            // 绝不静默回退为空状态（防止 TOFU 指纹变更告警被降级为首次连接，或在写回时清空全部已存指纹与凭据）。
+        }
+
+        if (protectedBytes.Length == 0)
+        {
+            return new PersistedState();
+        }
+
         try
         {
-            if (!File.Exists(StoreFile))
-            {
-                return new PersistedState();
-            }
-
-            var protectedBytes = File.ReadAllBytes(StoreFile);
-            if (protectedBytes.Length == 0)
-            {
-                return new PersistedState();
-            }
-
             var plainBytes = ProtectedData.Unprotect(protectedBytes, Entropy, DataProtectionScope.CurrentUser);
             var json = Utf8NoBom.GetString(plainBytes);
             var parsed = JsonSerializer.Deserialize<PersistedState>(json, JsonOptions);
             if (parsed == null)
             {
+                BackupCorruptStoreUnsafe();
                 return new PersistedState();
             }
 
@@ -331,10 +387,26 @@ internal static class RouterConfigStore
                 : new Dictionary<string, string>(parsed.TrustedFingerprints, StringComparer.OrdinalIgnoreCase);
             return parsed;
         }
+        catch (Exception ex) when (ex is CryptographicException or JsonException)
+        {
+            // 文件损坏或切换 Windows 用户后 DPAPI 解密失败：先备份坏文件，再安全回退为默认空配置。
+            BackupCorruptStoreUnsafe();
+            return new PersistedState();
+        }
+    }
+
+    private static void BackupCorruptStoreUnsafe()
+    {
+        try
+        {
+            if (!File.Exists(StoreFile)) return;
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+            var backupPath = StoreFile + $".corrupt.{stamp}.bak";
+            File.Copy(StoreFile, backupPath, overwrite: true);
+        }
         catch
         {
-            // 文件损坏或切换 Windows 用户后 DPAPI 解密失败时安全回退为默认空配置。
-            return new PersistedState();
+            // 坏文件备份失败不阻断回退。
         }
     }
 
@@ -348,8 +420,24 @@ internal static class RouterConfigStore
         var tmpPath = StoreFile + ".tmp." + Guid.NewGuid().ToString("N");
         try
         {
-            File.WriteAllBytes(tmpPath, protectedBytes);
-            File.Move(tmpPath, StoreFile, overwrite: true);
+            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(protectedBytes, 0, protectedBytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tmpPath, StoreFile, overwrite: true);
+                    break;
+                }
+                catch (IOException) when (attempt < IoRetryCount)
+                {
+                    Thread.Sleep(IoRetryDelaysMs[attempt]);
+                }
+            }
         }
         finally
         {

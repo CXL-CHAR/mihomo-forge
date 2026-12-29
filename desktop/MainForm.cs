@@ -32,6 +32,9 @@ internal sealed class MainForm : Form
     private readonly SemaphoreSlim _routerLock = new(1, 1);
     private readonly SemaphoreSlim _fetchConcurrency = new(3, 3);
 
+    private int _activeOps;
+    private int _disposedFlag;
+    private int _primitivesDisposed;
     private bool _finished;
 
     internal MainForm(bool smoke, string htmlPath)
@@ -110,11 +113,11 @@ internal sealed class MainForm : Form
             var core = _webView.CoreWebView2;
             ConfigureSettings(core.Settings);
 
-            // https://app.local/index.html 是固定 origin：localStorage 跨版本保留。
+            // https://app.local/index.html 是固定 origin：localStorage 跨版本保留，同时禁止跨源读取。
             core.SetVirtualHostNameToFolderMapping(
                 AppHost.VirtualHost,
                 Path.GetDirectoryName(_htmlPath)!,
-                CoreWebView2HostResourceAccessKind.Allow);
+                CoreWebView2HostResourceAccessKind.DenyCors);
 
             core.DownloadStarting += OnDownloadStarting;
             core.NewWindowRequested += OnNewWindowRequested;
@@ -150,7 +153,7 @@ internal sealed class MainForm : Form
 
     private void PostBridgeMessage(object payload)
     {
-        if (IsDisposed || Disposing || _lifetimeCts.IsCancellationRequested) return;
+        if (Volatile.Read(ref _disposedFlag) != 0 || IsDisposed || Disposing || _lifetimeCts.IsCancellationRequested) return;
         try
         {
             if (InvokeRequired)
@@ -231,15 +234,82 @@ internal sealed class MainForm : Form
         };
     }
 
+    private void PostWorkspaceError(string message)
+    {
+        PostBridgeMessage(new
+        {
+            type = "workspace-error",
+            error = message,
+            message
+        });
+    }
+
+    private static bool IsTrustedMessageSource(string? source)
+    {
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        if (!Uri.TryCreate(source, UriKind.Absolute, out var uri)) return false;
+        return string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(uri.Host, AppHost.VirtualHost, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool TryEnterAsyncOp()
+    {
+        if (Volatile.Read(ref _disposedFlag) != 0) return false;
+        Interlocked.Increment(ref _activeOps);
+        if (Volatile.Read(ref _disposedFlag) != 0)
+        {
+            ExitAsyncOp();
+            return false;
+        }
+        return true;
+    }
+
+    private void ExitAsyncOp()
+    {
+        if (Interlocked.Decrement(ref _activeOps) == 0 && Volatile.Read(ref _disposedFlag) != 0)
+        {
+            DisposeSyncPrimitives();
+        }
+    }
+
+    private void DisposeSyncPrimitives()
+    {
+        if (Interlocked.Exchange(ref _primitivesDisposed, 1) != 0) return;
+        try { _lifetimeCts.Dispose(); } catch { }
+        try { _verifyLock.Dispose(); } catch { }
+        try { _exportLock.Dispose(); } catch { }
+        try { _workspaceLock.Dispose(); } catch { }
+        try { _routerLock.Dispose(); } catch { }
+        try { _fetchConcurrency.Dispose(); } catch { }
+    }
+
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        if (!IsTrustedMessageSource(e.Source)) return;
+
+        string? raw;
+        try
+        {
+            raw = e.TryGetWebMessageAsString();
+        }
+        catch
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        if (!TryEnterAsyncOp()) return;
+
         var type = string.Empty;
         var requestId = string.Empty;
         var providerId = string.Empty;
+        var exportFileName = string.Empty;
         try
         {
-            var raw = e.TryGetWebMessageAsString();
-            if (string.IsNullOrWhiteSpace(raw)) return;
+            // 先脱离 WebView2 同步 COM 事件回调栈，避免后续 ShowDialog / MessageBox 引发 COM 重入死锁。
+            await Task.Yield();
+            if (IsDisposed || Disposing || _lifetimeCts.IsCancellationRequested) return;
+
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
             type = ReadJsonString(root, "type");
@@ -248,14 +318,7 @@ internal sealed class MainForm : Form
             switch (type)
             {
                 case "workspace-init":
-                    PostBridgeMessage(new
-                    {
-                        type = "workspace-loaded",
-                        workspaceJson = WorkspaceStore.LoadWorkspaceJson(),
-                        nikkiWorkspaceJson = WorkspaceStore.LoadNikkiWorkspaceJson(),
-                        nodeCacheJson = WorkspaceStore.LoadNodeCacheJson(),
-                        dataDir = AppHost.LocalAppDataRoot
-                    });
+                    await HandleWorkspaceInitAsync();
                     return;
 
                 case "workspace-save":
@@ -323,11 +386,11 @@ internal sealed class MainForm : Form
 
                 case "export-pick":
                 {
-                    var preferred = ReadJsonString(root, "fileName");
-                    var picked = ConfigExporter.PickTargetPath(this, DefaultDownloadsDirectory(), preferred);
+                    exportFileName = ReadJsonString(root, "fileName");
+                    var picked = ConfigExporter.PickTargetPath(this, DefaultDownloadsDirectory(), exportFileName);
                     if (!string.IsNullOrEmpty(picked))
                     {
-                        ConfigExporter.SavePath(picked);
+                        ConfigExporter.SavePath(picked, exportFileName);
                         PostBridgeMessage(new { type = "export-path", path = picked });
                     }
                     return;
@@ -337,8 +400,8 @@ internal sealed class MainForm : Form
                 {
                     var content = ReadJsonString(root, "content");
                     if (string.IsNullOrWhiteSpace(content)) content = ReadJsonString(root, "yaml");
-                    var preferred = ReadJsonString(root, "fileName");
-                    await HandleExportOverwriteAsync(content, preferred);
+                    exportFileName = ReadJsonString(root, "fileName");
+                    await HandleExportOverwriteAsync(content, exportFileName);
                     return;
                 }
 
@@ -434,6 +497,10 @@ internal sealed class MainForm : Form
                 }
             }
         }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+            // 窗口关闭过程中的取消静默退出。
+        }
         catch (Exception ex)
         {
             if (type == "sub-fetch")
@@ -451,13 +518,25 @@ internal sealed class MainForm : Form
                     error = "订阅拉取异常：" + ex.Message
                 });
             }
-            else if (type.StartsWith("router-", StringComparison.Ordinal))
+            else if (type is "router-test" or "router-fetch-devices" or "router-pull-config" or "router-push-deploy" or "router-rollback")
             {
                 PostRouterActionError(type, requestId, "路由器通信异常：" + ex.Message);
             }
+            else if (type is "router-config-init" or "router-config-save" or "router-pick-key")
+            {
+                PostWorkspaceError("路由器连接配置读写失败：" + ex.Message);
+            }
             else if (type.StartsWith("export-", StringComparison.Ordinal))
             {
-                PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(), bytes = 0, backupPath = string.Empty, message = "覆盖导出失败：" + ex.Message });
+                PostBridgeMessage(new
+                {
+                    type = "export-result",
+                    ok = false,
+                    path = ConfigExporter.ResolvePath(exportFileName),
+                    bytes = 0,
+                    backupPath = string.Empty,
+                    message = "覆盖导出失败：" + ex.Message
+                });
             }
             else if (
                 type.StartsWith("workspace-", StringComparison.Ordinal) ||
@@ -465,24 +544,70 @@ internal sealed class MainForm : Form
                 type == "node-cache-save" ||
                 type == "open-data-dir")
             {
-                PostBridgeMessage(new { type = "workspace-error", message = "本机工作区操作失败：" + ex.Message });
+                PostWorkspaceError("本机工作区操作失败：" + ex.Message);
             }
-            else
+            else if (type.StartsWith("mihomo-", StringComparison.Ordinal))
             {
-                PostBridgeMessage(new { type = "mihomo-result", ok = false, exitCode = -1, output = "校验调用异常：" + ex.Message, path = MihomoVerifier.ResolvePath() });
+                PostBridgeMessage(new
+                {
+                    type = "mihomo-result",
+                    ok = false,
+                    exitCode = -1,
+                    output = "校验调用异常：" + ex.Message,
+                    path = MihomoVerifier.ResolvePath()
+                });
             }
+        }
+        finally
+        {
+            ExitAsyncOp();
+        }
+    }
+
+    private async Task HandleWorkspaceInitAsync()
+    {
+        if (_lifetimeCts.IsCancellationRequested) return;
+        await _workspaceLock.WaitAsync(_lifetimeCts.Token);
+        try
+        {
+            var workspaceJson = await WorkspaceStore.LoadWorkspaceJsonAsync(_lifetimeCts.Token);
+            var nikkiWorkspaceJson = await WorkspaceStore.LoadNikkiWorkspaceJsonAsync(_lifetimeCts.Token);
+            var nodeCacheJson = await WorkspaceStore.LoadNodeCacheJsonAsync(_lifetimeCts.Token);
+            PostBridgeMessage(new
+            {
+                type = "workspace-loaded",
+                workspaceJson,
+                nikkiWorkspaceJson,
+                nodeCacheJson,
+                dataDir = AppHost.LocalAppDataRoot
+            });
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+            // 窗口关闭时静默退出。
+        }
+        catch (Exception ex)
+        {
+            // 严禁在读取失败时回发空串 workspace-loaded，避免前端误触首次迁移覆盖已有磁盘配置。
+            PostWorkspaceError("读取本机工作区文件失败（已中止初始化以防覆盖已有配置）：" + ex.Message);
+        }
+        finally
+        {
+            _workspaceLock.Release();
         }
     }
 
     private async Task HandleWorkspaceSaveAsync(string target, string json)
     {
-        if (_lifetimeCts.IsCancellationRequested || string.IsNullOrWhiteSpace(json)) return;
-        await _workspaceLock.WaitAsync(_lifetimeCts.Token);
+        if (string.IsNullOrWhiteSpace(json)) return;
+        // 独立短超时而非绑定 _lifetimeCts，避免关窗瞬间取消正在落盘的末次工作区保存。
+        using var saveCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await _workspaceLock.WaitAsync(saveCts.Token);
         try
         {
-            if (target == "cache") await WorkspaceStore.SaveNodeCacheJsonAsync(json, _lifetimeCts.Token);
-            else if (target == "nikki") await WorkspaceStore.SaveNikkiWorkspaceJsonAsync(json, _lifetimeCts.Token);
-            else await WorkspaceStore.SaveWorkspaceJsonAsync(json, _lifetimeCts.Token);
+            if (target == "cache") await WorkspaceStore.SaveNodeCacheJsonAsync(json, saveCts.Token);
+            else if (target == "nikki") await WorkspaceStore.SaveNikkiWorkspaceJsonAsync(json, saveCts.Token);
+            else await WorkspaceStore.SaveWorkspaceJsonAsync(json, saveCts.Token);
         }
         finally
         {
@@ -596,18 +721,18 @@ internal sealed class MainForm : Form
     {
         if (!_exportLock.Wait(0))
         {
-            PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(), bytes = 0, backupPath = string.Empty, message = "正在写入目标文件，请勿重复点击。" });
+            PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(preferredFileName), bytes = 0, backupPath = string.Empty, message = "正在写入目标文件，请勿重复点击。" });
             return;
         }
         try
         {
             if (string.IsNullOrWhiteSpace(content))
             {
-                PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(), bytes = 0, backupPath = string.Empty, message = "配置内容为空，请先点击「⚡ 生成配置」。" });
+                PostBridgeMessage(new { type = "export-result", ok = false, path = ConfigExporter.ResolvePath(preferredFileName), bytes = 0, backupPath = string.Empty, message = "配置内容为空，请先点击「⚡ 生成配置」。" });
                 return;
             }
-            var targetPath = ConfigExporter.ResolvePath();
-            if (string.IsNullOrEmpty(targetPath))
+            var targetPath = ConfigExporter.ResolvePath(preferredFileName);
+            if (string.IsNullOrEmpty(targetPath) || !ConfigExporter.AreExtensionsCompatible(targetPath, preferredFileName))
             {
                 targetPath = ConfigExporter.PickTargetPath(this, DefaultDownloadsDirectory(), preferredFileName);
                 if (string.IsNullOrEmpty(targetPath))
@@ -615,7 +740,7 @@ internal sealed class MainForm : Form
                     PostBridgeMessage(new { type = "export-result", ok = false, path = "", bytes = 0, backupPath = string.Empty, message = "未选择导出保存路径。" });
                     return;
                 }
-                ConfigExporter.SavePath(targetPath);
+                ConfigExporter.SavePath(targetPath, preferredFileName);
             }
 
             var (bytes, backupPath) = await ConfigExporter.WriteAtomicAsync(targetPath, content, _lifetimeCts.Token);
@@ -932,41 +1057,72 @@ internal sealed class MainForm : Form
 
     private void OnDownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)
     {
-        try
+        e.Handled = true;
+        var deferral = e.GetDeferral();
+        var suggestedName = string.IsNullOrWhiteSpace(e.ResultFilePath)
+            ? string.Empty
+            : Path.GetFileName(e.ResultFilePath);
+        if (string.IsNullOrWhiteSpace(suggestedName))
         {
-            e.Handled = true;
+            suggestedName = "mihomo-forge-download.txt";
+        }
 
-            var suggestedName = string.IsNullOrWhiteSpace(e.ResultFilePath)
-                ? string.Empty
-                : Path.GetFileName(e.ResultFilePath);
-            if (string.IsNullOrWhiteSpace(suggestedName))
+        void CompleteDownload()
+        {
+            try
             {
-                suggestedName = "mihomo-forge-download.txt";
+                if (Volatile.Read(ref _disposedFlag) != 0 || IsDisposed || Disposing || _lifetimeCts.IsCancellationRequested)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+
+                using var dialog = new SaveFileDialog
+                {
+                    Title = "保存下载文件",
+                    FileName = suggestedName,
+                    Filter = BuildFilter(suggestedName),
+                    InitialDirectory = DefaultDownloadsDirectory(),
+                    AddExtension = true,
+                    OverwritePrompt = true,
+                    RestoreDirectory = true,
+                };
+
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+
+                e.ResultFilePath = dialog.FileName;
             }
-
-            using var dialog = new SaveFileDialog
-            {
-                Title = "保存下载文件",
-                FileName = suggestedName,
-                Filter = BuildFilter(suggestedName),
-                InitialDirectory = DefaultDownloadsDirectory(),
-                AddExtension = true,
-                OverwritePrompt = true,
-                RestoreDirectory = true,
-            };
-
-            if (dialog.ShowDialog(this) != DialogResult.OK)
+            catch (Exception ex)
             {
                 e.Cancel = true;
-                return;
+                ShowError($"下载保存失败：{ex.Message}");
             }
-
-            e.ResultFilePath = dialog.FileName;
+            finally
+            {
+                deferral.Complete();
+            }
         }
-        catch (Exception ex)
+
+        try
+        {
+            if (IsHandleCreated && !IsDisposed && !Disposing)
+            {
+                BeginInvoke(CompleteDownload);
+            }
+            else
+            {
+                e.Cancel = true;
+                deferral.Complete();
+            }
+        }
+        catch
         {
             e.Cancel = true;
-            ShowError($"下载保存失败：{ex.Message}");
+            deferral.Complete();
         }
     }
 
@@ -977,6 +1133,7 @@ internal sealed class MainForm : Form
         {
             ".yaml" or ".yml" => "YAML 配置 (*.yaml;*.yml)|*.yaml;*.yml|所有文件 (*.*)|*.*",
             ".js" => "JavaScript 脚本 (*.js)|*.js|所有文件 (*.*)|*.*",
+            ".sh" => "Shell 脚本 (*.sh)|*.sh|所有文件 (*.*)|*.*",
             ".json" => "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*",
             ".txt" or ".md" => "文本文件 (*.txt;*.md)|*.txt;*.md|所有文件 (*.*)|*.*",
             _ => "所有文件 (*.*)|*.*",
@@ -1016,9 +1173,8 @@ internal sealed class MainForm : Form
             return true;
         }
 
-        return uri.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
-               uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
-               uri.StartsWith("blob:", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(uri, "about:blank", StringComparison.OrdinalIgnoreCase) ||
+               uri.StartsWith("blob:https://app.local/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void OpenInSystemBrowser(string? uri)
@@ -1135,7 +1291,29 @@ internal sealed class MainForm : Form
 
     private void ShowError(string message)
     {
-        MessageBox.Show(this, message, Program.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        if (IsDisposed || Disposing) return;
+
+        void ShowCore()
+        {
+            if (IsDisposed || Disposing) return;
+            MessageBox.Show(this, message, Program.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        // 避免在 WebView2 同步 COM 事件回调栈内开启嵌套模态消息循环。
+        if (IsHandleCreated)
+        {
+            try
+            {
+                BeginInvoke(ShowCore);
+                return;
+            }
+            catch
+            {
+                return;
+            }
+        }
+
+        ShowCore();
     }
 
     private void FailSmoke(string message)
@@ -1198,13 +1376,13 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             try { if (!_lifetimeCts.IsCancellationRequested) _lifetimeCts.Cancel(); } catch { }
-            _lifetimeCts.Dispose();
-            _verifyLock.Dispose();
-            _exportLock.Dispose();
-            _workspaceLock.Dispose();
-            _routerLock.Dispose();
-            _fetchConcurrency.Dispose();
             _smokeTimer.Dispose();
+
+            // 若仍有在途异步桥接任务，延后至最后一个任务退出时再释放 SemaphoreSlim 与 CTS，防止 ObjectDisposedException。
+            if (Interlocked.Exchange(ref _disposedFlag, 1) == 0 && Volatile.Read(ref _activeOps) == 0)
+            {
+                DisposeSyncPrimitives();
+            }
         }
 
         base.Dispose(disposing);

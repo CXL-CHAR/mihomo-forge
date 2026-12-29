@@ -93,7 +93,7 @@ internal static class MihomoVerifier
 
         try
         {
-            await File.WriteAllTextAsync(tempFile, yaml, new UTF8Encoding(false), cancellationToken);
+            await File.WriteAllTextAsync(tempFile, yaml, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
@@ -128,32 +128,114 @@ internal static class MihomoVerifier
 
             using var timeoutCts = new CancellationTokenSource(VerifyTimeout);
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+            // 同步注册进程树强杀回调：窗口关闭时立即中止子进程，不依赖 UI 消息循环调度续体。
+            using var killReg = linkedCts.Token.Register(() =>
+            {
+                try
+                {
+                    if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // 忽略进程已退出时的竞态异常。
+                }
+            });
+
+            var hostCancelled = false;
+            var timedOut = false;
             try
             {
-                await proc.WaitForExitAsync(linkedCts.Token);
+                await proc.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                try { proc.Kill(entireProcessTree: true); } catch { }
-                if (cancellationToken.IsCancellationRequested)
+                hostCancelled = cancellationToken.IsCancellationRequested;
+                timedOut = !hostCancelled;
+                try
                 {
-                    return (false, -1, "窗口已关闭，mihomo -t 校验已取消。");
+                    if (!proc.HasExited) proc.Kill(entireProcessTree: true);
                 }
+                catch
+                {
+                    // 忽略进程已退出时的竞态异常。
+                }
+
+                // 等待 OS 完成进程退出与句柄释放，防止删除 tempDir 时因 WorkingDirectory 被占而残留明文配置。
+                using var exitWaitCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try
+                {
+                    await proc.WaitForExitAsync(exitWaitCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // 超时或取消时仍继续收尾清理。
+                }
+            }
+
+            // 无论正常退出还是超时强杀，都观察流读取任务，避免 proc 释放后产生未观察任务异常。
+            var stdout = await ObserveStreamReadAsync(stdoutTask).ConfigureAwait(false);
+            var stderr = await ObserveStreamReadAsync(stderrTask).ConfigureAwait(false);
+
+            if (hostCancelled)
+            {
+                return (false, -1, "窗口已关闭，mihomo -t 校验已取消。");
+            }
+            if (timedOut)
+            {
                 return (false, -1, "mihomo -t 校验超时（超过 20 秒），已终止进程。");
             }
 
-            var combined = (await stdoutTask + "\n" + await stderrTask).Trim();
+            var combined = (stdout + "\n" + stderr).Trim();
             return (proc.ExitCode == 0, proc.ExitCode, combined);
         }
         finally
         {
+            TryDeleteTempDirectory(tempDir);
+        }
+    }
+
+    private static async Task<string> ObserveStreamReadAsync(Task<string> readTask)
+    {
+        try
+        {
+            var completed = await Task.WhenAny(readTask, Task.Delay(1000)).ConfigureAwait(false);
+            if (completed == readTask)
+            {
+                return await readTask.ConfigureAwait(false);
+            }
+
+            _ = readTask.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default);
+            return string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static void TryDeleteTempDirectory(string tempDir)
+    {
+        int[] delays = [40, 100, 200, 350];
+        for (var attempt = 0; attempt <= delays.Length; attempt++)
+        {
             try
             {
-                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+                if (!Directory.Exists(tempDir)) return;
+                Directory.Delete(tempDir, recursive: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < delays.Length)
+            {
+                Thread.Sleep(delays[attempt]);
             }
             catch
             {
                 // 临时目录清理失败不影响结果。
+                return;
             }
         }
     }

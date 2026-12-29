@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Text;
@@ -11,7 +12,23 @@ namespace MihomoForge.Desktop;
 internal static class SubscriptionFetcher
 {
     private const int MaxPayloadBytes = 4 * 1024 * 1024;
+    private const int MaxCachedCustomClients = 16;
     private const string DefaultUserAgent = "clash-verge/v2.5.10";
+    private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(15);
+
+    private static readonly Lazy<HttpClient> SystemClient = new(() => CreatePooledClient(useProxy: true, HttpClient.DefaultProxy));
+    private static readonly Lazy<HttpClient> DirectClient = new(() => CreatePooledClient(useProxy: false, proxy: null));
+    private static readonly ConcurrentDictionary<string, HttpClient> CustomProxyClients = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> AllowedProxySchemes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "http",
+        "https",
+        "socks5",
+        "socks5h",
+        "socks4",
+        "socks4a"
+    };
 
     internal sealed record FetchResult(
         bool Ok,
@@ -23,6 +40,47 @@ internal static class SubscriptionFetcher
         long? Total,
         long? Expire,
         string Error);
+
+    private static HttpClient CreatePooledClient(bool useProxy, IWebProxy? proxy)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = true,
+            MaxAutomaticRedirections = 5,
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
+            UseCookies = false,
+            UseProxy = useProxy
+        };
+
+        if (useProxy && proxy != null)
+        {
+            handler.Proxy = proxy;
+        }
+
+        // 超时统一由单次请求 linkedCts 控制，确保覆盖连接、响应头与完整响应体读取。
+        return new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+    }
+
+    private static bool TryParseProxyUri(string rawProxy, out Uri proxyUri)
+    {
+        if (Uri.TryCreate(rawProxy, UriKind.Absolute, out var parsed) &&
+            AllowedProxySchemes.Contains(parsed.Scheme) &&
+            !string.IsNullOrWhiteSpace(parsed.Host) &&
+            parsed.Port > 0)
+        {
+            proxyUri = parsed;
+            return true;
+        }
+
+        proxyUri = null!;
+        return false;
+    }
 
     internal static async Task<FetchResult> FetchAsync(
         string url,
@@ -39,49 +97,54 @@ internal static class SubscriptionFetcher
             return Fail(0, sw, "订阅地址必须是 http:// 或 https:// 链接");
         }
 
-        var handler = new SocketsHttpHandler
-        {
-            AutomaticDecompression = DecompressionMethods.All,
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 5,
-            ConnectTimeout = TimeSpan.FromSeconds(10)
-        };
-
+        HttpClient client;
+        HttpClient? transientClient = null;
         var mode = (proxyMode ?? "system").Trim().ToLowerInvariant();
         if (mode == "direct")
         {
-            handler.UseProxy = false;
+            client = DirectClient.Value;
         }
         else if (mode == "custom")
         {
             var rawProxy = (proxyUrl ?? string.Empty).Trim();
-            if (!Uri.TryCreate(rawProxy, UriKind.Absolute, out var pUri))
+            if (!TryParseProxyUri(rawProxy, out var pUri))
             {
-                handler.Dispose();
-                return Fail(0, sw, "自定义代理地址格式无效（例如 http://127.0.0.1:7897）");
+                return Fail(0, sw, "自定义代理地址格式无效，须包含协议前缀（例如 http://127.0.0.1:7897 或 socks5://127.0.0.1:7897）");
             }
-            handler.UseProxy = true;
-            handler.Proxy = new WebProxy(pUri);
+
+            var cacheKey = pUri.AbsoluteUri;
+            if (CustomProxyClients.TryGetValue(cacheKey, out var cached))
+            {
+                client = cached;
+            }
+            else if (CustomProxyClients.Count < MaxCachedCustomClients)
+            {
+                client = CustomProxyClients.GetOrAdd(cacheKey, _ => CreatePooledClient(useProxy: true, new WebProxy(pUri)));
+            }
+            else
+            {
+                transientClient = CreatePooledClient(useProxy: true, new WebProxy(pUri));
+                client = transientClient;
+            }
         }
         else
         {
-            handler.UseProxy = true;
-            handler.Proxy = HttpClient.DefaultProxy;
+            client = SystemClient.Value;
         }
+
+        using var _ = transientClient;
+        using var timeoutCts = new CancellationTokenSource(FetchTimeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        var token = linkedCts.Token;
 
         try
         {
-            using var client = new HttpClient(handler, disposeHandler: true)
-            {
-                Timeout = TimeSpan.FromSeconds(15)
-            };
-
             using var request = new HttpRequestMessage(HttpMethod.Get, targetUri);
             var effectiveUa = string.IsNullOrWhiteSpace(ua) ? DefaultUserAgent : ua.Trim();
             request.Headers.TryAddWithoutValidation("User-Agent", effectiveUa);
             request.Headers.TryAddWithoutValidation("Accept", "*/*");
 
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             var status = (int)response.StatusCode;
             var (upload, download, total, expire) = ParseUserinfo(response);
 
@@ -104,11 +167,11 @@ internal static class SubscriptionFetcher
                 return Fail(status, sw, $"订阅响应体过大（{declaredLen:N0} 字节），超过 4 MB 安全上限");
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             using var buffer = new MemoryStream();
             var chunk = new byte[16384];
             int read;
-            while ((read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
+            while ((read = await stream.ReadAsync(chunk, token).ConfigureAwait(false)) > 0)
             {
                 if (buffer.Length + read > MaxPayloadBytes)
                 {
@@ -133,7 +196,7 @@ internal static class SubscriptionFetcher
         {
             return Fail(0, sw, "窗口已关闭，拉取已取消");
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException)
         {
             return Fail(0, sw, "拉取超时（超过 15 秒），可尝试切换代理模式或检查机场链接");
         }
