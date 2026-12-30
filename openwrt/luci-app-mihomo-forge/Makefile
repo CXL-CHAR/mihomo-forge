@@ -1,6 +1,6 @@
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.3.5
+PKG_VERSION:=1.3.6
 PKG_RELEASE:=1
 
 LUCI_TITLE:=Mihomo Forge — Low-Memory Nikki Configuration Workbench

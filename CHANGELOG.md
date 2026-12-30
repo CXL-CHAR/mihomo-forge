@@ -2,6 +2,36 @@
 
 版本规则（遵循语义化版本）：**破坏性变更升 major，功能新增升 minor，修复与调优升 patch**。技术架构与工程规范详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
+## [1.3.6] — 2026-12-30
+
+面向全仓库（核心引擎、桌面/路由器前端、Node.js 服务端、Windows C# 宿主、OpenWrt ucode 后端与 Release CI）完成系统性深度审查与稳定性加固，**累计修复 103 项真实缺陷**，并解决 Nikki 多用户 `SUB-RULE` 场景下的海外域名直连 DNS 死锁、Steam 非 443 CM 嗅探与国内 CDN 旁路以及 `NETWORK`/`AND`/`OR`/`NOT` 逻辑规则支持。
+
+### 路由与配置引擎优化（`src/engine/`、`src/cli.mjs`、`web/src/engine.d.ts`）
+
+- **Nikki `SUB-RULE` 海外直连 DNS 死锁与 Steam 深度优化**：
+  - 显式输出 `dns.direct-nameserver`（国内 DoH）与 `direct-nameserver-follow-policy: false`，并在 Nikki `fallbackAction === "DIRECT"` 时为海外上游 DNS 绑定代理出口，彻底避免 Mihomo 自身解析落入 `MATCH,DIRECT` 超时。
+  - `sniffer.sniff.TLS.ports` 补齐 Steam CM 端口段 `"27017-27039"`；`dns.fake-ip-filter` 内置 12 条 Steam 国内 CDN 及其 302 跳转通配域名（同步至 `forge-mixin-hook.sh` 与路由器 `nikki.uc`），避免 800 Mbps 级下载流量绕进用户态拉满路由器 CPU。
+  - `RULE_TYPES` 新增 `NETWORK`、`AND`、`OR`、`NOT` 逻辑规则支持（便于在 `sub-rules` 顶部拦截 QUIC `UDP/443` 防止 `udp: false` 节点跳出 `SUB-RULE`），补齐 `IP-ASN`/`SRC-IP-ASN` `no-resolve` 与 `PASS` 内置目标。
+- **核心引擎 27 项缺陷修复**：
+  - 修复 `buildOverrideScript` 注释换行注入、自建节点嵌套 YAML 键转义与 `{}` 渲染、`q()` 控制符转义及 `[IPv6]:port` DNS 引号包裹。
+  - 修复 Nikki 多用户自建节点 `dialer-proxy` 未随组前缀重命名与扁平化重名串线、根工程同签名 `rule-providers` 去重悬空 `RULE-SET`、逻辑规则内嵌 `RULE-SET` 未命名空间重映射、`buildNikkiMixin` `hasDomainDnsServer` 传参维度错误、`dnsCn` 回环过滤与 `domain:` CNAME 误判。
+  - 修复分享链接 `safeDecodeUri` 误将 `+` 转空格损坏 SS Base64/密码、Go `yaml.v3` 同缩进列表丢失、`09-nikki-pull.mjs` 主用户导入方案丢失与 `imp_*` 规则集往返校验失败；修正 `engine.d.ts` `effectiveRegionOrder` 签名并补齐 10 个缺失导出。
+
+### 前端工作台与路由器专版 SPA（`web/src/`）
+
+- **路由器专版关键修复与体积优化**：修复全站被 `overflow: hidden` 截断无法滚动、暗黑/语义色 CSS 变量缺失、刷新页面清空未保存 `nikkiWorkspace`、切换方案静默部署旧方案及多处死按钮/弹窗 `Esc` 穿透；补齐 `__ROUTER_EDITION__` Tree-Shaking 守卫并懒加载 `SourcesView`，首屏压缩体积降至 `174.4 / 185 KB gz`。
+- **桌面端与规则工作台修复**：修复客户端模式 `generate()` 被未校验 Nikki 自检阻断、Nikki 校验误验旧客户端 YAML、并发拉取订阅丢失节点缓存、React 19 `setState` updater 副作用错位；修复正则助手产出 Go RE2 非法 `\u4e00-\u9fff` 与 `appendBranch` 括号错位；全面补齐规则编辑器对 `NETWORK`/`AND`/`OR`/`NOT`、停用规则保留及嵌套 `RULE-SET` 的保护；修复 `CustomNodeDrawer` VLESS `Reality Short ID` 与 `Flow` 混绑及 `ShareLinkImportDialog` 覆盖开关未重置。
+
+### 服务端托管（`server/`、`scripts/`、`Dockerfile`）
+
+- **安全与抗崩溃加固**：补齐 `server/http.mjs` 顶层 `async` 异常捕获（消除畸形 URL/Host 远程崩溃）、`server/fetcher.mjs` 3xx 畸形 `Location` 捕获、解压炸弹 `maxOutputLength` 防护、直连模式 SSRF 与禁止 `https -> http` 降级（保留本机 `PROXY_URL` 代理并支持 `ALLOW_PRIVATE_FETCH`）、URL/Proxy 凭据日志脱敏及 SHA-256 恒定时间令牌比对。
+- **并发与控制台修复**：`runBuildPipeline` 改为串行单飞 + 尾随重跑并阻塞 `DELETE /admin/nikki-project` 防止旧构建复活已删配置；`server/verifier.mjs` 改为异步 `spawn` 消除事件循环冻结；隔离 Nikki 与客户端快照缓存键；修复 `admin.html` 地区（`TH`）/规则源/停用规则漂移与表单脏态；加固 `sync-fetch-proxy.mjs`、`Dockerfile`（非 root 用户、动态 `PORT` 健康检查与 `.dockerignore`）与容器信号优雅退出；支持 `NIKKI_TOP_PROXY_DOMAINS` 顶层直出代理规则。
+
+### Windows 桌面端、OpenWrt 路由器端与三端 Release CI（`desktop/`、`router/ucode/`、`.github/workflows/release.yml`）
+
+- **桌面端（14 项）**：修复 `SubscriptionFetcher` `ResponseHeadersRead` 绕过超时导致拉取信号量永久死锁；修复 `workspace-init` 无锁读取吞 `IOException` 触发清空工程（新增 `workspace-error` 协议保护）；修复 `RouterSshService` Stage 4/5 异常丢失 `backupId` 致一键回滚失效、`/tmp` 备份裁剪与 Mixin `yq` 错误丢失；修复 WebView2 同步回调弹窗 COM 重入死锁、来源校验/`DenyCors`、导出路径按类型隔离、DPAPI 凭据作用域与 `MihomoVerifier` 孤儿进程/敏感临时文件残留。
+- **路由器端与 CI（16 项）**：修复 `nikki.uc` `mihomo -t` 缺 `SAFE_PATHS` 与 `ruleset`/`geoip.metadb` 软链、`local-cache` 扫错路径、预检前淘汰闪存回滚点、UCI 返回值漏检与回滚遗留文件；`auth.uc` 补齐 `dhcp`/`firewall` 写 ACL 校验；`40_luci-app-mihomo-forge` 升级后自动重启 `uhttpd`；自动化三端 Release 流水线（Windows `.exe`、OpenWrt `.apk`、Linux 服务端 `.tar.gz` + `SHA256SUMS.txt`），补齐四处版本号一致性门禁、预发布 tag 处理与 `ucode` 单元测试路径修复。
+
 ## [1.3.5] — 2026-12-03
 
 正式合入**低内存全量扁平化聚合服务端（Mihomo Forge Server）**，并新增面向 OpenWrt 路由器的 **`nikki` 独立输出类型**与 **v1.3.4 Nikki 专用工程文件导入流水线**，支持客户端 (`mihomo.yaml`) 与路由器 (`nikki.yaml`) 彻底解耦管理、共享单轮上游拉取并经 `mihomo -t` 真机校验原子发布。
