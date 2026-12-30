@@ -25,6 +25,8 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      apk_version: ${{ steps.meta.outputs.apk_version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,6 +41,20 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const constants = fs.readFileSync("src/engine/01-constants.mjs", "utf8");
+            const csproj = fs.readFileSync("desktop/MihomoForge.Desktop.csproj", "utf8");
+            const makefile = fs.readFileSync("openwrt/luci-app-mihomo-forge/Makefile", "utf8");
+
+            const engineVer = constants.match(/export const VERSION = "([^"]+)"/)?.[1]?.trim() || "";
+            const csprojVer = csproj.match(/<Version>([^<]+)<\/Version>/)?.[1]?.trim() || "";
+            const makefileVer = makefile.match(/^PKG_VERSION:=([^\r\n]+)/m)?.[1]?.trim() || "";
+
+            if (engineVer !== pkg.version || csprojVer !== pkg.version || makefileVer !== pkg.version) {
+              throw new Error(
+                `Version mismatch across repository files: package.json=${pkg.version}, 01-constants.mjs=${engineVer}, Desktop.csproj=${csprojVer}, OpenWrt Makefile=${makefileVer}`
+              );
+            }
+
             let tag;
             if (process.env.REF_TYPE === "tag" && process.env.REF_NAME) {
               tag = process.env.REF_NAME.trim();
@@ -52,8 +68,39 @@ jobs:
             if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
               throw new Error(`Invalid release version resolved from tag "${tag}"`);
             }
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nversion=${version}\n`);
-            console.log(`[prepare] tag=${tag} version=${version}`);
+
+            const noBuild = version.replace(/\+.*$/, "");
+            const prerelease = noBuild.includes("-");
+            const baseVersion = noBuild.replace(/-.*$/, "");
+
+            // Enforce tag <-> source version alignment:
+            // - Stable release tag must exactly equal package.json version
+            // - Prerelease tag (e.g. v1.3.6-rc.1) must match either exact package.json version or its base semver
+            if (!prerelease && version !== pkg.version) {
+              throw new Error(`Release tag "${tag}" does not match repository version "${pkg.version}"`);
+            }
+            if (prerelease && version !== pkg.version && baseVersion !== pkg.version) {
+              throw new Error(`Prerelease tag "${tag}" base version "${baseVersion}" does not match repository version "${pkg.version}"`);
+            }
+
+            // Convert SemVer prerelease hyphen into valid Alpine/OpenWrt 25.12 APK version syntax (no raw hyphens in PKG_VERSION)
+            function toApkVersion(ver) {
+              const clean = ver.replace(/\+.*$/, "");
+              const m = clean.match(/^(\d+\.\d+\.\d+)(?:-(alpha|beta|pre|rc)\.?(\d+)?)?$/i);
+              if (m) {
+                return m[2] ? `${m[1]}_${m[2].toLowerCase()}${m[3] || "0"}` : m[1];
+              }
+              const base = clean.replace(/-.*$/, "");
+              const num = clean.slice(base.length).match(/(\d+)/);
+              return `${base}_pre${num ? num[1] : "0"}`;
+            }
+
+            const apkVersion = toApkVersion(version);
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `tag=${tag}\nversion=${version}\napk_version=${apkVersion}\nprerelease=${prerelease}\n`
+            );
+            console.log(`[prepare] tag=${tag} version=${version} apk_version=${apkVersion} prerelease=${prerelease}`);
           '
 
   build-desktop:
@@ -85,6 +132,8 @@ jobs:
         run: npm run verify
 
       - name: Publish .NET 10 Windows x64 single-file executable
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           dotnet publish desktop/MihomoForge.Desktop.csproj `
             -c Release `
@@ -92,6 +141,8 @@ jobs:
             --self-contained false `
             -p:PublishSingleFile=true `
             -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version="$env:RELEASE_VERSION" `
+            -p:InformationalVersion="$env:RELEASE_VERSION" `
             -o desktop/publish
           Get-ChildItem desktop/publish -Filter '*.xml' -File -ErrorAction SilentlyContinue | Remove-Item -Force
           if (-not (Test-Path "desktop/publish/MihomoForge.exe")) {
@@ -129,6 +180,7 @@ jobs:
       - name: Build luci-app-mihomo-forge .apk with OpenWrt 25.12 SDK
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          APK_VERSION: ${{ needs.prepare.outputs.apk_version }}
         run: |
           set -euo pipefail
           mkdir -p release-router
@@ -136,6 +188,7 @@ jobs:
 
           docker run --rm \
             -e RELEASE_VERSION="${RELEASE_VERSION}" \
+            -e APK_VERSION="${APK_VERSION}" \
             -e UPSTREAM_URL="https://downloads.cdn.openwrt.org" \
             -v "${{ github.workspace }}/openwrt/luci-app-mihomo-forge:/src-pkg:ro" \
             -v "${{ github.workspace }}/router/ucode:/src-ucode:ro" \
@@ -153,10 +206,10 @@ jobs:
               fi
               ./scripts/feeds update luci
 
-              # 3. Copy staged package into SDK package tree & align PKG_VERSION to release tag
+              # 3. Copy staged package into SDK package tree & align PKG_VERSION to APK-compatible release version
               rm -rf package/luci-app-mihomo-forge
               cp -a /src-pkg package/luci-app-mihomo-forge
-              sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${RELEASE_VERSION}/" package/luci-app-mihomo-forge/Makefile
+              sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${APK_VERSION}/" package/luci-app-mihomo-forge/Makefile
 
               # 4. Run ucode unit tests & handler template compile check if host ucode is present
               UCODE_BIN=""
@@ -169,7 +222,7 @@ jobs:
               if [ -n "$UCODE_BIN" ]; then
                 UCODE_LIB="$(dirname "$(dirname "$UCODE_BIN")")/lib/ucode"
                 echo "[router] Running ucode unit tests via $UCODE_BIN"
-                "$UCODE_BIN" -L "$UCODE_LIB" /src-ucode/test/run.uc
+                WWW_DIR="/src-pkg/root/usr/share/mihomo-forge/www" "$UCODE_BIN" -L "$UCODE_LIB" /src-ucode/test/run-tests.uc
                 "$UCODE_BIN" -L "$UCODE_LIB" -T -c -o /dev/null package/luci-app-mihomo-forge/root/usr/share/mihomo-forge/handler.uc
                 echo "[router] ucode unit tests & handler.uc template compile OK"
               else
@@ -190,9 +243,9 @@ jobs:
               make package/luci-app-mihomo-forge/compile V=s
 
               # 6. Locate generated .apk
-              APK_FILE="$(find bin/packages -type f -name "luci-app-mihomo-forge-${RELEASE_VERSION}-r*.apk" | awk "NR==1{print}")"
+              APK_FILE="$(find bin/packages -type f -name "luci-app-mihomo-forge-${APK_VERSION}-r*.apk" | awk "NR==1{print}")"
               if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
-                echo "[router] FAIL: luci-app-mihomo-forge-${RELEASE_VERSION}-r*.apk not found under bin/packages" >&2
+                echo "[router] FAIL: luci-app-mihomo-forge-${APK_VERSION}-r*.apk not found under bin/packages" >&2
                 find bin -maxdepth 5 -ls || true
                 exit 1
               fi
@@ -204,7 +257,7 @@ jobs:
                 DUMP="$("$APK_BIN" adbdump "$APK_FILE")"
                 printf "%s\n" "$DUMP" | sed -n "1,45p"
                 printf "%s\n" "$DUMP" | grep -Fq "name: luci-app-mihomo-forge"
-                printf "%s\n" "$DUMP" | grep -Fq "version: ${RELEASE_VERSION}-r"
+                printf "%s\n" "$DUMP" | grep -Fq "version: ${APK_VERSION}-r"
                 printf "%s\n" "$DUMP" | grep -Fq "arch: noarch"
                 printf "%s\n" "$DUMP" | grep -Fq "handler.uc"
                 printf "%s\n" "$DUMP" | grep -Fq "index.html.gz"
@@ -374,6 +427,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -390,7 +444,15 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$TAG" --title "Mihomo Forge $TAG" --notes-file release-notes.md
+            if [ "$PRERELEASE" = "true" ]; then
+              gh release edit "$TAG" --title "Mihomo Forge $TAG" --notes-file release-notes.md --prerelease
+            else
+              gh release edit "$TAG" --title "Mihomo Forge $TAG" --notes-file release-notes.md --prerelease=false
+            fi
           else
-            gh release create "$TAG" "${ASSETS[@]}" --title "Mihomo Forge $TAG" --notes-file release-notes.md --latest
+            if [ "$PRERELEASE" = "true" ]; then
+              gh release create "$TAG" "${ASSETS[@]}" --title "Mihomo Forge $TAG" --notes-file release-notes.md --prerelease
+            else
+              gh release create "$TAG" "${ASSETS[@]}" --title "Mihomo Forge $TAG" --notes-file release-notes.md --latest
+            fi
           fi

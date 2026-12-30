@@ -69,7 +69,7 @@ copyDirClean(UCODE_SRC, STAGE_TARGET, {
 // 2. Copy pre-compressed .gz frontend assets into www/
 copyDirClean(DIST_WWW, path.join(STAGE_TARGET, "www"));
 
-// 3. Ensure uci-defaults & Makefile use pure LF
+// 3. Ensure uci-defaults & Makefile use pure LF (only rewrite if CRLF is present)
 for (const rel of [
   "Makefile",
   "root/etc/uci-defaults/40_luci-app-mihomo-forge",
@@ -79,8 +79,10 @@ for (const rel of [
 ]) {
   const full = path.join(PKG_ROOT, rel);
   if (fs.existsSync(full)) {
-    const txt = fs.readFileSync(full, "utf8").replace(/\r\n/g, "\n");
-    fs.writeFileSync(full, txt, "utf8");
+    const raw = fs.readFileSync(full, "utf8");
+    if (raw.includes("\r\n")) {
+      fs.writeFileSync(full, raw.replace(/\r\n/g, "\n"), "utf8");
+    }
   }
 }
 

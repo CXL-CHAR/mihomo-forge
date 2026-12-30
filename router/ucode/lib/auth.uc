@@ -63,20 +63,22 @@ export function verify_luci_auth(env, require_csrf, ubus_conn) {
 		};
 	}
 
-	// Verify ACL write permission on nikki UCI (granted to LuCI admin & luci-app-mihomo-forge ACL)
-	let acl_forge = conn.call('session', 'access', {
-		ubus_rpc_session: sid,
-		scope: 'uci',
-		object: 'nikki',
-		function: 'write'
-	});
-	if (!acl_forge?.access) {
-		return {
-			ok: false,
-			status: 403,
-			error: '当前 LuCI 账户缺少管理 Nikki 配置的写入权限。',
-			loginUrl: '/cgi-bin/luci/'
-		};
+	// Verify ACL write permissions matching luci-app-mihomo-forge.json (nikki, dhcp, firewall)
+	for (let uci_obj in ['nikki', 'dhcp', 'firewall']) {
+		let acl_forge = conn.call('session', 'access', {
+			ubus_rpc_session: sid,
+			scope: 'uci',
+			object: uci_obj,
+			function: 'write'
+		});
+		if (!acl_forge?.access) {
+			return {
+				ok: false,
+				status: 403,
+				error: sprintf('当前 LuCI 账户缺少管理 %s 配置的写入权限。', uci_obj),
+				loginUrl: '/cgi-bin/luci/'
+			};
+		}
 	}
 
 	if (require_csrf) {

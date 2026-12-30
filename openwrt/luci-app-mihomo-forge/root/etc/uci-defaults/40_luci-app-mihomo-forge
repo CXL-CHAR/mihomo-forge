@@ -6,8 +6,9 @@ if [ -f /etc/config/uhttpd ]; then
 	if ! uci -q get uhttpd.main.ucode_prefix 2>/dev/null | grep -Fq "$ENTRY"; then
 		uci add_list "uhttpd.main.ucode_prefix=${ENTRY}"
 		uci commit uhttpd
-		/etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true
 	fi
+	# Always restart uhttpd on install and apk upgrade so uhttpd-mod-ucode drops cached handler.uc / lib/*.uc bytecode
+	/etc/init.d/uhttpd restart >/dev/null 2>&1 || /etc/init.d/uhttpd reload >/dev/null 2>&1 || true
 fi
 
 mkdir -p /etc/mihomo-forge/backups

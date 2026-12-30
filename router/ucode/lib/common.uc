@@ -24,9 +24,9 @@ export function sh_quote(s) {
 
 export function is_safe_profile_name(name) {
 	if (type(name) != 'string') return false;
-	if (length(name) < 6 || length(name) > 96) return false;
+	if (length(name) < 5 || length(name) > 96) return false;
 	if (index(name, '..') >= 0 || index(name, '/') >= 0 || index(name, '\\') >= 0) return false;
-	return match(name, /^[A-Za-z0-9._-]+\.yaml$/) != null;
+	return match(name, /^[A-Za-z0-9_-][A-Za-z0-9._-]*\.ya?ml$/) != null;
 }
 
 export function is_safe_backup_id(id) {
@@ -38,6 +38,7 @@ export function is_safe_backup_id(id) {
 export function is_safe_provider_id(id) {
 	if (type(id) != 'string') return false;
 	if (length(id) < 1 || length(id) > 64) return false;
+	if (index(id, '..') >= 0) return false;
 	return match(id, /^[A-Za-z0-9._-]+$/) != null;
 }
 
@@ -109,23 +110,34 @@ export function rm_rf(target) {
 export function atomic_write(path, content, mode) {
 	let dir = fs.dirname(path);
 	if (!mkdir_p(dir, 0755)) return { ok: false, error: '无法创建目录: ' + dir };
+	let data = sprintf('%s', content ?? '');
+	let expected = length(data);
 	let tmp = sprintf('%s/.mf-tmp-%s', dir, unique_suffix());
 	let fp = fs.open(tmp, 'wb');
 	if (!fp) return { ok: false, error: '无法打开临时文件: ' + (fs.error() || tmp) };
-	let written = fp.write(content);
-	fp.flush();
-	fp.close();
-	if (written == null || written < 0) {
-		fs.unlink(tmp);
-		return { ok: false, error: '写入临时文件失败: ' + (fs.error() || path) };
+	let written = fp.write(data);
+	let flush_ok = fp.flush();
+	let sync_ok = true;
+	if (type(fp.fsync) == 'function') {
+		sync_ok = fp.fsync();
 	}
-	if (mode != null) fs.chmod(tmp, mode);
+	let close_ok = fp.close();
+	if (written == null || written != expected || !flush_ok || !sync_ok || !close_ok) {
+		let err = fs.error() || sprintf('written %s/%d bytes or flush/close failed', sprintf('%s', written), expected);
+		fs.unlink(tmp);
+		return { ok: false, error: '写入临时文件失败: ' + err };
+	}
+	if (mode != null && !fs.chmod(tmp, mode)) {
+		let err = fs.error() || 'chmod failed';
+		fs.unlink(tmp);
+		return { ok: false, error: '设置文件权限失败: ' + err };
+	}
 	if (!fs.rename(tmp, path)) {
 		let err = fs.error() || 'rename failed';
 		fs.unlink(tmp);
 		return { ok: false, error: '原子替换文件失败: ' + err };
 	}
-	return { ok: true, bytes: length(content) };
+	return { ok: true, bytes: expected };
 }
 
 export function overlay_stats() {

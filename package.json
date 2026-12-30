@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test",
     "smoke": "vitest run",
-    "verify": "npm run typecheck && npm run build && node --test && vitest run && node src/cli.mjs check examples/project.sample.json",
+    "verify": "npm run typecheck && npm run build && npm run build:router && node --test && vitest run && node src/cli.mjs check examples/project.sample.json",
     "server": "node --max-old-space-size=256 server/index.mjs",
     "server:once": "node --max-old-space-size=256 server/index.mjs --once"
   },

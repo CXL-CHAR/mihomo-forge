@@ -30,11 +30,19 @@ function routerSlimPlugin(): Plugin {
           `[router-slim] Forbidden heavy desktop dependency leaked into router bundle: ${source}`
         );
       }
-      if (importer && source.startsWith(".")) {
-        const resolved = path
+      let resolved: string | null = null;
+      if (source.startsWith("@/")) {
+        resolved = path
+          .resolve(ROOT, "web/src", source.slice(2))
+          .replace(/\\/g, "/")
+          .replace(/\.(tsx?|mjs|js)$/, "");
+      } else if (importer && source.startsWith(".")) {
+        resolved = path
           .resolve(path.dirname(importer), source)
           .replace(/\\/g, "/")
           .replace(/\.(tsx?|mjs|js)$/, "");
+      }
+      if (resolved) {
         if (resolved === `${UI_DIR}/CodeViewer`) return LIGHT_CODE_VIEWER;
         if (resolved === `${UI_DIR}/utils`) return LIGHT_UTILS;
         if (resolved === `${UI_DIR}/FlagIcon`) return LIGHT_FLAG;

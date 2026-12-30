@@ -77,16 +77,20 @@ function parse_kernel_ver() {
 	return m ? m[1] : v;
 }
 
-function check_root_password_empty() {
-	let shadow = fs.readfile('/etc/shadow');
-	if (!shadow) return false;
+export function is_shadow_root_empty(shadow) {
+	if (type(shadow) != 'string' || length(shadow) == 0) return false;
 	for (let line in split(shadow, '\n')) {
 		if (substr(line, 0, 5) == 'root:') {
 			let parts = split(line, ':');
-			return length(parts) >= 2 && (parts[1] == '' || parts[1] == '!');
+			// Only an empty hash field ("root::...") permits passwordless login; "!" and "*" indicate locked password (e.g. SSH key-only)
+			return length(parts) >= 2 && parts[1] == '';
 		}
 	}
 	return false;
+}
+
+function check_root_password_empty() {
+	return is_shadow_root_empty(fs.readfile('/etc/shadow'));
 }
 
 function get_cached_mihomo_version() {
@@ -103,22 +107,28 @@ function get_cached_mihomo_version() {
 	return first;
 }
 
-function count_active_hosts_quick() {
-	let cfg = fs.readfile('/etc/nikki/run/config.yaml');
-	if (!cfg) return 0;
+export function count_yaml_hosts(cfg) {
+	if (type(cfg) != 'string' || length(cfg) == 0) return 0;
 	let in_hosts = false;
 	let count = 0;
 	for (let line in split(cfg, '\n')) {
-		if (match(line, /^hosts:[[:space:]]*$/)) {
-			in_hosts = true;
+		let cleaned = replace(line, /\r$/, '');
+		if (!in_hosts) {
+			if (match(cleaned, /^hosts:[[:space:]]*(#.*)?$/)) {
+				in_hosts = true;
+			}
 			continue;
 		}
-		if (in_hosts) {
-			if (match(line, /^[A-Za-z0-9_-]+:/)) break;
-			if (match(line, /^[[:space:]]{2,4}[^[:space:]#][^:]*:/)) count++;
-		}
+		if (match(cleaned, /^[^[:space:]#][^:]*:/)) break;
+		// Skip comments and YAML sequence items (e.g. "    - 2400:3200::1" IPv6 entries)
+		if (match(cleaned, /^[[:space:]]*(#|-([[:space:]]|$))/)) continue;
+		if (match(cleaned, /^[[:space:]]{1,4}[^[:space:]#-][^:]*:/)) count++;
 	}
 	return count;
+}
+
+function count_active_hosts_quick() {
+	return count_yaml_hosts(fs.readfile('/etc/nikki/run/config.yaml'));
 }
 
 export function collect_health(ubus_conn, uci_cur) {
@@ -460,18 +470,25 @@ export function write_workspace(json_str) {
 	let uid = unique_suffix();
 	let tmp_raw = sprintf('%s/ws-%s.json', TMP_DIR, uid);
 	let tmp_gz = sprintf('%s/.ws-%s.gz', DATA_DIR, uid);
-	mkdir_p(TMP_DIR, 0700);
-	fs.writefile(tmp_raw, json_str);
+	if (!mkdir_p(TMP_DIR, 0700)) {
+		return { ok: false, error: '无法创建临时目录 ' + TMP_DIR };
+	}
+	let raw_written = fs.writefile(tmp_raw, json_str);
+	if (raw_written == null || raw_written != length(json_str)) {
+		fs.unlink(tmp_raw);
+		return { ok: false, error: '写入工作区临时文件失败: ' + (fs.error() || tmp_raw) };
+	}
+	fs.chmod(tmp_raw, 0600);
 
 	let cmd = sprintf('gzip -9 -c %s > %s', sh_quote(tmp_raw), sh_quote(tmp_gz));
 	let code = system(['/bin/sh', '-c', cmd]);
 	fs.unlink(tmp_raw);
 
-	if (code != 0) {
-		fs.unlink(tmp_gz);
-		return { ok: false, error: '压缩工作区失败 (gzip exit ' + code + ')' };
-	}
 	let st = fs.stat(tmp_gz);
+	if (code != 0 || !st || st.size <= 0) {
+		fs.unlink(tmp_gz);
+		return { ok: false, error: '压缩工作区失败 (gzip exit ' + sprintf('%s', code) + ')' };
+	}
 	fs.chmod(tmp_gz, 0600);
 	if (!fs.rename(tmp_gz, WORKSPACE_GZ)) {
 		fs.unlink(tmp_gz);

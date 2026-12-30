@@ -13,8 +13,9 @@ define Package/luci-app-mihomo-forge/prerm
 if [ -z "$${IPKG_INSTROOT}" ]; then
 	uci -q del_list uhttpd.main.ucode_prefix='/mihomo-forge=/usr/share/mihomo-forge/handler.uc' || true
 	uci commit uhttpd || true
-	/etc/init.d/uhttpd reload >/dev/null 2>&1 || true
-	rm -rf /tmp/mihomo-forge
+	/etc/init.d/uhttpd restart >/dev/null 2>&1 || /etc/init.d/uhttpd reload >/dev/null 2>&1 || true
+	rm -rf /tmp/mihomo-forge /tmp/luci-indexcache /tmp/luci-modulecache
+	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
 fi
 exit 0
 endef

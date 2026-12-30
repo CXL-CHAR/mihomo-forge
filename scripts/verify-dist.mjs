@@ -5,6 +5,8 @@ import { VERSION } from "../src/engine/01-constants.mjs";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const distPath = path.join(ROOT, "dist", "index.html");
+const csprojPath = path.join(ROOT, "desktop", "MihomoForge.Desktop.csproj");
+const openwrtMakefilePath = path.join(ROOT, "openwrt", "luci-app-mihomo-forge", "Makefile");
 
 const errors = [];
 const check = (cond, msg) => {
@@ -12,6 +14,34 @@ const check = (cond, msg) => {
 };
 
 check(VERSION === pkg.version, `引擎 VERSION (${VERSION}) 必须与 package.json (${pkg.version}) 一致`);
+
+if (fs.existsSync(csprojPath)) {
+  const csproj = fs.readFileSync(csprojPath, "utf8");
+  const csVer = csproj.match(/<Version>([^<]+)<\/Version>/)?.[1]?.trim() || "";
+  const csInfoVer = csproj.match(/<InformationalVersion>([^<]+)<\/InformationalVersion>/)?.[1]?.trim() || "";
+  check(
+    csVer === pkg.version,
+    `desktop/MihomoForge.Desktop.csproj <Version> (${csVer}) 必须与 package.json (${pkg.version}) 一致`
+  );
+  check(
+    csInfoVer === pkg.version,
+    `desktop/MihomoForge.Desktop.csproj <InformationalVersion> (${csInfoVer}) 必须与 package.json (${pkg.version}) 一致`
+  );
+} else {
+  errors.push(`未找到桌面端项目文件: ${csprojPath}`);
+}
+
+if (fs.existsSync(openwrtMakefilePath)) {
+  const mk = fs.readFileSync(openwrtMakefilePath, "utf8");
+  const mkVer = mk.match(/^PKG_VERSION:=([^\r\n]+)/m)?.[1]?.trim() || "";
+  check(
+    mkVer === pkg.version,
+    `openwrt/luci-app-mihomo-forge/Makefile PKG_VERSION (${mkVer}) 必须与 package.json (${pkg.version}) 一致`
+  );
+} else {
+  errors.push(`未找到 OpenWrt 包 Makefile: ${openwrtMakefilePath}`);
+}
+
 check(fs.existsSync(distPath), `未找到构建产物: ${distPath}`);
 
 if (fs.existsSync(distPath)) {
