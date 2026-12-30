@@ -152,6 +152,6 @@ export function buildArtifacts() {
     merge: "",
     script: "",
     override: "",
-    meta: { providers: 0, groups: [], rules: 0, carrierProvider: "", bytes: 0 }
+    meta: { providers: 0, regions: 0, groups: [], rules: 0, carrierProvider: "", bytes: 0 }
   };
 }

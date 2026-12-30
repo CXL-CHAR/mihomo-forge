@@ -11,6 +11,7 @@ import {
   normalizeProject,
   validateProject,
   buildNikkiConfig,
+  buildFlattenedNikkiConfig,
   buildNikkiMixin,
   verifyNikkiConfig,
   parsePulledNikkiState
@@ -606,4 +607,144 @@ test("parsePulledNikkiState（空输入）：安全返回 ok=false 与清晰提�
   assert.equal(res.carrierYaml, "");
   assert.ok(res.summary.warnings.length > 0);
   assert.ok(res.nikki && Array.isArray(res.nikki.members));
+});
+
+// ============================================================
+// 6. 审计回归 #5/#12/#23：owner importedProject、imp_* 清洗、扁平化回拉、流式 provider、no-resolve 与碰撞防护
+// ============================================================
+
+test("审计回归 #12a/#12b/#5：owner 挂载 importedProject 往返不丢，imp_* 与逻辑规则内嵌 RULE-SET 清洗后 0 error", () => {
+  // #12a: owner 挂载 importedProject 往返还原
+  const ownerSub = makeImportedRoommate("own");
+  const pOwnerImp = defaultProject();
+  pOwnerImp.nikki = {
+    enabled: true,
+    members: [{
+      id: "me",
+      name: "我",
+      role: "owner",
+      enabled: true,
+      devices: [{ name: "PC", ip: "192.168.10.50", mac: "", staticDhcp: false }],
+      providers: [],
+      importMode: "full",
+      importedProject: ownerSub
+    }]
+  };
+  const ownerYaml = buildNikkiConfig(pOwnerImp, { now: FIXED_NOW });
+  const pulledOwner = parsePulledNikkiState({ profileYaml: ownerYaml });
+  const pulledOwnerM = pulledOwner.nikki.members.find((m) => m.role === "owner");
+  assert.ok(pulledOwnerM && pulledOwnerM.importedProject, "owner 的 importedProject 不得丢失");
+  assert.equal(pulledOwnerM.importedProject.providers[0].id, "01_main");
+  assert.equal(pulledOwnerM.importedProject.customNodes.length, 1);
+
+  // #12b & #5: 含 imp_* 导入规则集与 AND 内嵌 RULE-SET 往返拉回后清洗重命名，validateProject 0 error
+  const pImp = defaultProject();
+  pImp.providers = [{ id: "p1", name: "A", url: "https://a.example/sub", prefix: "[A] " }];
+  pImp.rules.ruleProviders = [
+    "  imp_apple:",
+    "    type: http",
+    "    behavior: domain",
+    "    format: yaml",
+    '    url: "https://example.com/apple.yaml"',
+    "    interval: 86400",
+    "    path: ./ruleset/imp_apple.yaml"
+  ].join("\n");
+  pImp.rules.items.unshift(
+    { raw: "RULE-SET,imp_apple,DIRECT", source: "imported" },
+    { raw: "AND,((RULE-SET,imp_apple),(NETWORK,TCP)),DIRECT", source: "custom" }
+  );
+  pImp.nikki = {
+    enabled: true,
+    members: [{ id: "me", name: "我", role: "owner", enabled: true, devices: [{ name: "PC", ip: "192.168.10.60", mac: "", staticDhcp: false }], providers: ["p1"] }]
+  };
+  assert.deepEqual(validateProject(pImp).errors, []);
+  const impYaml = buildNikkiConfig(pImp, { now: FIXED_NOW });
+  const pulledImp = parsePulledNikkiState({ profileYaml: impYaml });
+  assert.ok(pulledImp.ownerProjectPatch.customRuleProviders.some((r) => r.name === "rs_apple"));
+  assert.ok(pulledImp.ownerProjectPatch.ruleItems.some((r) => r.raw === "RULE-SET,rs_apple,DIRECT"));
+  assert.ok(pulledImp.ownerProjectPatch.ruleItems.some((r) => r.raw === "AND,((RULE-SET,rs_apple),(NETWORK,TCP)),DIRECT"));
+  const rebuiltImp = applyPulledToProject(pulledImp);
+  assert.deepEqual(validateProject(rebuiltImp).errors, []);
+});
+
+test("审计回归 #12c/#12d/#23：扁平化回拉、流式 proxy-providers、SUB-RULE no-resolve、carrier 碰撞与空 regions 还原", () => {
+  // #12c: 扁平化 Nikki 配置回拉后不把底层节点名写入 customGroups[].proxies，且 0 error
+  const pFlat = defaultProject();
+  pFlat.providers = [{ id: "p1", name: "A", url: "https://a.example/sub", prefix: "[A] " }];
+  pFlat.regions = ["HK", "US"];
+  pFlat.customGroups = [{ name: "AI组", type: "select", filter: "(?i)US" }];
+  pFlat.rules.items.unshift({ raw: "DOMAIN-SUFFIX,openai.com,AI组", source: "custom" });
+  pFlat.nikki = {
+    enabled: true,
+    members: [{ id: "me", name: "我", role: "owner", enabled: true, devices: [{ name: "PC", ip: "192.168.10.70", mac: "", staticDhcp: false }], providers: ["p1"] }]
+  };
+  const flatYaml = buildFlattenedNikkiConfig(pFlat, {
+    nodes: [{ providerId: "p1", proxy: { name: "[A] US 01", type: "ss", server: "1.1.1.1", port: 443, cipher: "aes-128-gcm", password: "pw" } }]
+  }, { now: FIXED_NOW });
+  const pulledFlat = parsePulledNikkiState({ profileYaml: flatYaml });
+  const rebuiltFlat = applyPulledToProject(pulledFlat);
+  assert.deepEqual(validateProject(rebuiltFlat).errors, []);
+
+  // #12d: 流式 proxy-providers 与 SUB-RULE 含 ,no-resolve 正确解析
+  const extYaml = [
+    "dns:",
+    '  listen: "[::]:1053"',
+    "proxy-providers:",
+    '  sub1: { type: http, url: "https://sub1.example/clash", interval: 3600 }',
+    "proxy-groups:",
+    '  - name: "[我] 🚀 节点选择"',
+    "    type: select",
+    '    proxies: ["DIRECT"]',
+    "rules:",
+    '  - "SUB-RULE,(SRC-IP-CIDR,192.168.1.10/32,no-resolve),user_me"',
+    '  - "MATCH,DIRECT"',
+    "sub-rules:",
+    "  user_me:",
+    '    - "MATCH,[我] 🚀 节点选择"'
+  ].join("\n");
+  const pulledExt = parsePulledNikkiState({ profileYaml: extYaml });
+  assert.equal(pulledExt.ownerProjectPatch.providers[0].url, "https://sub1.example/clash");
+  assert.equal(pulledExt.nikki.members[0].devices[0].ip, "192.168.1.10");
+
+  // #23a: 01_carrier 与 00_carrier 同时存在且前缀冲突时，自动分配唯一 carrierId 与唯一 prefix
+  const collideYaml = [
+    "proxies:",
+    '  - { name: "[A] HK 01", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: x }',
+    "proxy-providers:",
+    "  01_carrier:",
+    "    type: http",
+    '    url: "https://a.example/sub"',
+    "    override:",
+    '      additional-prefix: "[A] "',
+    "  00_carrier:",
+    "    type: http",
+    '    url: "https://b.example/sub"',
+    "    override:",
+    '      additional-prefix: "[Carrier] "',
+    "proxy-groups:",
+    '  - name: "[我] 🚀 节点选择"',
+    "    type: select",
+    '    proxies: ["DIRECT"]',
+    "rules:",
+    '  - "MATCH,DIRECT"',
+    "sub-rules: {}"
+  ].join("\n");
+  const pulledCol = parsePulledNikkiState({ profileYaml: collideYaml });
+  const ids = pulledCol.ownerProjectPatch.providers.map((pr) => pr.id);
+  const prefs = pulledCol.ownerProjectPatch.providers.map((pr) => pr.prefix);
+  assert.equal(new Set(ids).size, ids.length, "provider id 不得冲突: " + JSON.stringify(ids));
+  assert.equal(new Set(prefs).size, prefs.length, "provider prefix 不得冲突: " + JSON.stringify(prefs));
+  assert.deepEqual(validateProject(applyPulledToProject(pulledCol)).errors, []);
+
+  // #23b: 显式空 regions: [] 在有 Forge 元数据时无损保留，不回退 7 个默认地区；未启用地区目标映射回入口组
+  const pNoReg = defaultProject();
+  pNoReg.providers = [{ id: "p1", name: "A", url: "https://a.example/sub", prefix: "[A] " }];
+  pNoReg.regions = [];
+  pNoReg.nikki = {
+    enabled: true,
+    members: [{ id: "me", name: "我", role: "owner", enabled: true, devices: [{ name: "PC", ip: "192.168.10.80", mac: "", staticDhcp: false }], providers: ["p1"] }]
+  };
+  const noRegYaml = buildNikkiConfig(pNoReg, { now: FIXED_NOW });
+  const pulledNoReg = parsePulledNikkiState({ profileYaml: noRegYaml });
+  assert.deepEqual(pulledNoReg.ownerProjectPatch.regions, []);
 });

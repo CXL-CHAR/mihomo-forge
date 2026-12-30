@@ -153,7 +153,17 @@ function loadProject(args) {
   }
   const { raw, file } = readProjectFile(source);
   const project = normalizeProject(raw);
-  const report = validateProject(project) || {};
+  const forceNikkiValidate = args.command === "gen" && (args.nikki || Boolean(args.carrierFile)) && !(project.nikki && project.nikki.enabled);
+  const validationInput = forceNikkiValidate
+    ? Object.assign({}, raw, {
+        nikki: Object.assign(
+          {},
+          raw && raw.nikki && typeof raw.nikki === "object" && !Array.isArray(raw.nikki) ? raw.nikki : {},
+          { enabled: true }
+        )
+      })
+    : raw;
+  const report = validateProject(validationInput) || {};
   const errors = Array.isArray(report.errors) ? report.errors : [];
   const warnings = Array.isArray(report.warnings) ? report.warnings : [];
   return { project, file, errors, warnings };
@@ -199,6 +209,20 @@ function readCarrierFile(file) {
   }
 }
 
+function writeTextFileSafe(targetPath, content) {
+  try {
+    fs.writeFileSync(targetPath, content, "utf8");
+  } catch (error) {
+    die([`无法写入输出文件: ${targetPath}`, String(error && error.message ? error.message : error)]);
+  }
+}
+
+function safeNikkiProfileFileName(raw) {
+  const base = path.basename(String(raw || DEFAULT_NIKKI_PROFILE_FILE).trim());
+  if (!base || base === "." || base === "..") return DEFAULT_NIKKI_PROFILE_FILE;
+  return base;
+}
+
 function cmdGen(args) {
   const { project, file, errors, warnings } = loadProject(args);
   printDiagnostics(errors, warnings);
@@ -215,13 +239,22 @@ function cmdGen(args) {
     carrierFilePath = loaded.file;
   }
 
-  const artifacts = buildArtifacts(project, carrierYaml ? { carrierYaml } : undefined);
+  let artifacts;
+  try {
+    artifacts = buildArtifacts(project, carrierYaml ? { carrierYaml } : undefined);
+  } catch (error) {
+    die([`生成配置失败:`, String(error && error.message ? error.message : error)]);
+  }
   const outDir = path.resolve(process.cwd(), args.outDir || DEFAULT_OUT_DIR);
-  fs.mkdirSync(outDir, { recursive: true });
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+  } catch (error) {
+    die([`无法创建输出目录: ${outDir}`, String(error && error.message ? error.message : error)]);
+  }
   const mergePath = path.join(outDir, MERGE_NAME);
   const scriptPath = path.join(outDir, SCRIPT_NAME);
-  fs.writeFileSync(mergePath, artifacts.merge, "utf8");
-  fs.writeFileSync(scriptPath, artifacts.script, "utf8");
+  writeTextFileSafe(mergePath, artifacts.merge);
+  writeTextFileSafe(scriptPath, artifacts.script);
 
   let config = "";
   let configPath = null;
@@ -229,18 +262,26 @@ function cmdGen(args) {
     const fullOptions = {};
     if (args.base) fullOptions.base = args.base;
     if (args.tun) fullOptions.tun = true;
-    config = buildFullConfig(project, fullOptions);
+    try {
+      config = buildFullConfig(project, fullOptions);
+    } catch (error) {
+      die([`生成完整配置失败:`, String(error && error.message ? error.message : error)]);
+    }
     configPath = path.join(outDir, CONFIG_NAME);
-    fs.writeFileSync(configPath, config, "utf8");
+    writeTextFileSafe(configPath, config);
   }
 
   const writeOverride = args.override || Boolean(project.carrierProvider);
   let override = "";
   let overridePath = null;
   if (writeOverride) {
-    override = artifacts.override || buildOverrideScript(project);
+    try {
+      override = artifacts.override || buildOverrideScript(project);
+    } catch (error) {
+      die([`生成覆写脚本失败:`, String(error && error.message ? error.message : error)]);
+    }
     overridePath = path.join(outDir, OVERRIDE_NAME);
-    fs.writeFileSync(overridePath, override, "utf8");
+    writeTextFileSafe(overridePath, override);
   }
 
   const writeNikki = args.nikki || Boolean(args.carrierFile) || Boolean(project.nikki && project.nikki.enabled);
@@ -255,15 +296,19 @@ function cmdGen(args) {
     }
     const nikkiFileName = profileMode === "mixin"
       ? NIKKI_MIXIN_NAME
-      : (path.basename(String((project.nikki && project.nikki.profileFileName) || DEFAULT_NIKKI_PROFILE_FILE).trim()) || DEFAULT_NIKKI_PROFILE_FILE);
-    nikkiText = artifacts.nikki || (profileMode === "mixin"
-      ? buildNikkiMixin(project)
-      : buildNikkiConfig(project, carrierYaml ? { carrierYaml } : {}));
-    nikkiDeployText = artifacts.nikkiDeploy || buildNikkiDeployScript(project);
+      : safeNikkiProfileFileName(project.nikki && project.nikki.profileFileName);
+    try {
+      nikkiText = artifacts.nikki || (profileMode === "mixin"
+        ? buildNikkiMixin(project)
+        : buildNikkiConfig(project, carrierYaml ? { carrierYaml } : {}));
+      nikkiDeployText = artifacts.nikkiDeploy || buildNikkiDeployScript(project);
+    } catch (error) {
+      die([`生成 Nikki 配置失败:`, String(error && error.message ? error.message : error)]);
+    }
     nikkiPath = path.join(outDir, nikkiFileName);
     nikkiDeployPath = path.join(outDir, NIKKI_DEPLOY_NAME);
-    fs.writeFileSync(nikkiPath, nikkiText, "utf8");
-    fs.writeFileSync(nikkiDeployPath, nikkiDeployText, "utf8");
+    writeTextFileSafe(nikkiPath, nikkiText);
+    writeTextFileSafe(nikkiDeployPath, nikkiDeployText);
   }
 
   const meta = artifacts.meta || {};

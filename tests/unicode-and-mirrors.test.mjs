@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { unquoteYaml } from "../src/engine/02-helpers.mjs";
+import { q, unquoteYaml } from "../src/engine/02-helpers.mjs";
 import {
   DEFAULT_GHPROXY_PREFIX,
   RULE_MIRROR_PRESETS,
@@ -336,4 +336,11 @@ test("parseImportedRuleProviderBlocks / updateImportedRuleProvider / rewriteImpo
   assert.equal(rewrittenAgain.matchedCount, 2);
   assert.equal(rewrittenAgain.changedCount, 0);
   assert.equal(rewrittenAgain.text, rewritten.text);
+});
+
+test("审计回归 #26：q() 完整转义 C0 控制符与 Unicode 行分隔符（\\u0085/\\u2028/\\u2029）并无损往返", () => {
+  const sample = "a\x00b\x07c\x1bd\x7fe\u0085f\u2028g\u2029h";
+  const encoded = q(sample);
+  assert.ok(!/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(encoded), "q() 输出不得残留裸控制字符或 Unicode 行分隔符");
+  assert.equal(unquoteYaml(encoded), sample);
 });

@@ -13,6 +13,7 @@ import {
 } from "./01-constants.mjs";
 import {
   dedupe, hasOwn, ruleItem, parseRuleLine, splitRuleSegments, rewriteTargetIndex,
+  rewriteNestedRuleSets,
   splitLines, indentOf, isTopLevelKeyLine, stripInlineComment, unquoteYaml,
   findTopLevelBlock, isIpLiteral, isLoopbackDnsServer, extractDnsServerHost
 } from "./02-helpers.mjs";
@@ -282,8 +283,9 @@ function parseProxyProvidersSection(sectionLines) {
       if (colon > 0) {
         const key = unquoteYaml(trimmed.slice(0, colon).trim()).trim();
         if (key) {
+          const rest = trimmed.slice(colon + 1).trim();
           if (cur) chunks.push(cur);
-          cur = { id: key, lines: [] };
+          cur = { id: key, flowValue: (rest.startsWith("{") && rest.endsWith("}")) ? rest : "", lines: [] };
           continue;
         }
       }
@@ -293,7 +295,13 @@ function parseProxyProvidersSection(sectionLines) {
   if (cur) chunks.push(cur);
 
   for (const chunk of chunks) {
-    const parsed = parseYamlSectionMap(chunk.lines);
+    let parsed = {};
+    if (chunk.flowValue) {
+      const flowObj = parseYamlFlowValue(chunk.flowValue);
+      if (flowObj && typeof flowObj === "object" && !Array.isArray(flowObj)) parsed = flowObj;
+    } else {
+      parsed = parseYamlSectionMap(chunk.lines);
+    }
     if (String(parsed.type || "").toLowerCase() === "inline") {
       // 提取 inline payload 节点（支持块式和流式 YAML 节点）
       let payloadNodes = [];
@@ -613,9 +621,37 @@ function matchNamespacedKey(key, knownMemberIds) {
   return null;
 }
 
+function sanitizePulledRuleProviderName(rawName, usedNames) {
+  const raw = String(rawName == null ? "" : rawName).trim();
+  if (/^[A-Za-z0-9_]+$/.test(raw) && !/^imp_/i.test(raw) && BUILTIN_RULE_PROVIDER_IDS.indexOf(raw) < 0 && !usedNames.has(raw)) {
+    usedNames.add(raw);
+    return raw;
+  }
+  let name = raw
+    .replace(/[^A-Za-z0-9_]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (!name) name = "ruleset";
+  if (/^imp_/i.test(name)) {
+    const stripped = name.replace(/^imp_+/i, "");
+    name = stripped ? "rs_" + stripped : "rs_ruleset";
+  }
+  if (BUILTIN_RULE_PROVIDER_IDS.indexOf(name) >= 0) {
+    name = "rs_" + name;
+  }
+  if (usedNames.has(name)) {
+    const base = name;
+    let n = 2;
+    while (usedNames.has(base + "_" + n)) n += 1;
+    name = base + "_" + n;
+  }
+  usedNames.add(name);
+  return name;
+}
+
 function parseSubRuleDirective(ruleLine) {
   const s = String(ruleLine == null ? "" : ruleLine).trim();
-  const m = /^SUB-RULE,\s*\(\s*SRC-IP-CIDR\s*,\s*([^)]+?)\s*\)\s*,\s*([a-zA-Z0-9_-]+)\s*$/i.exec(s);
+  const m = /^SUB-RULE,\s*\(\s*SRC-IP-CIDR\s*,\s*([^,)]+?)(?:\s*,\s*no-resolve)?\s*\)\s*,\s*([a-zA-Z0-9_-]+)\s*$/i.exec(s);
   if (!m) return null;
   const ip = stripCidr32(m[1].trim());
   const subName = m[2].trim();
@@ -663,7 +699,18 @@ function stripMemberGroupPrefix(name, prefixes) {
   return s;
 }
 
-function rewriteMemberRuleForImported(line, memberPrefixes, memberId, allowedTargets, remappedExternalTargets) {
+function remapRuleSetRefForPull(ref, nsRpPrefix, rpRenameMap) {
+  let next = String(ref == null ? "" : ref).trim();
+  if (nsRpPrefix && next.startsWith(nsRpPrefix)) {
+    next = next.slice(nsRpPrefix.length);
+  }
+  if (rpRenameMap && rpRenameMap.has(next)) {
+    next = rpRenameMap.get(next);
+  }
+  return next;
+}
+
+function rewriteMemberRuleForImported(line, memberPrefixes, memberId, allowedTargets, remappedExternalTargets, rpRenameMap) {
   const parsed = parseRuleLine(line);
   if (!parsed || parsed.error) return null;
   const segments = splitRuleSegments(line).map((seg) => seg.trim());
@@ -679,24 +726,29 @@ function rewriteMemberRuleForImported(line, memberPrefixes, memberId, allowedTar
     return "MATCH," + nextTarget;
   }
 
-  if (parsed.type === "RULE-SET" && segments.length >= 2 && segments[1].startsWith(nsRpPrefix)) {
-    segments[1] = segments[1].slice(nsRpPrefix.length);
+  const targetIdx = rewriteTargetIndex(segments);
+  if (parsed.type === "RULE-SET" && segments.length >= 2) {
+    segments[1] = remapRuleSetRefForPull(segments[1], nsRpPrefix, rpRenameMap);
+  } else if ((parsed.type === "AND" || parsed.type === "OR" || parsed.type === "NOT") && targetIdx >= 2) {
+    const expr = segments.slice(1, targetIdx).join(",");
+    const rewritten = rewriteNestedRuleSets(expr, (ref) => remapRuleSetRefForPull(ref, nsRpPrefix, rpRenameMap));
+    segments.splice(1, targetIdx - 1, rewritten);
   }
 
-  const targetIdx = rewriteTargetIndex(segments);
-  if (targetIdx >= 0) {
-    const origTarget = segments[targetIdx];
+  const finalTargetIdx = rewriteTargetIndex(segments);
+  if (finalTargetIdx >= 0) {
+    const origTarget = segments[finalTargetIdx];
     let nextTarget = BUILTIN_POLICY_TARGETS.has(origTarget) ? origTarget : stripMemberGroupPrefix(origTarget, memberPrefixes);
     if (!BUILTIN_POLICY_TARGETS.has(nextTarget) && !allowedTargets.has(nextTarget)) {
       remappedExternalTargets.add(origTarget);
       nextTarget = ENTRY_GROUP_LABEL;
     }
-    segments[targetIdx] = nextTarget;
+    segments[finalTargetIdx] = nextTarget;
   }
   return segments.join(",");
 }
 
-function buildRuleItemsFromLines(lines, allowedTargets, remappedExternalTargets, stripPrefixes) {
+function buildRuleItemsFromLines(lines, allowedTargets, remappedExternalTargets, stripPrefixes, rpRenameMap) {
   const prefixes = Array.isArray(stripPrefixes) ? stripPrefixes : [];
   const items = [];
   let matchLine = "";
@@ -720,15 +772,23 @@ function buildRuleItemsFromLines(lines, allowedTargets, remappedExternalTargets,
     }
     const segments = splitRuleSegments(text).map((seg) => seg.trim());
     const targetIdx = rewriteTargetIndex(segments);
-    if (targetIdx >= 0) {
-      let target = segments[targetIdx];
+    if (parsed.type === "RULE-SET" && segments.length >= 2 && rpRenameMap && rpRenameMap.has(segments[1])) {
+      segments[1] = rpRenameMap.get(segments[1]);
+    } else if ((parsed.type === "AND" || parsed.type === "OR" || parsed.type === "NOT") && targetIdx >= 2 && rpRenameMap && rpRenameMap.size > 0) {
+      const expr = segments.slice(1, targetIdx).join(",");
+      const rewritten = rewriteNestedRuleSets(expr, (ref) => (rpRenameMap.has(ref) ? rpRenameMap.get(ref) : ref));
+      segments.splice(1, targetIdx - 1, rewritten);
+    }
+    const finalTargetIdx = rewriteTargetIndex(segments);
+    if (finalTargetIdx >= 0) {
+      let target = segments[finalTargetIdx];
       if (!BUILTIN_POLICY_TARGETS.has(target) && prefixes.length > 0) {
         target = stripMemberGroupPrefix(target, prefixes);
-        segments[targetIdx] = target;
+        segments[finalTargetIdx] = target;
       }
       if (!BUILTIN_POLICY_TARGETS.has(target) && !allowedTargets.has(target)) {
         remappedExternalTargets.add(target);
-        segments[targetIdx] = ENTRY_GROUP_LABEL;
+        segments[finalTargetIdx] = ENTRY_GROUP_LABEL;
       }
     }
     const finalLine = segments.join(",");
@@ -739,12 +799,19 @@ function buildRuleItemsFromLines(lines, allowedTargets, remappedExternalTargets,
   return items;
 }
 
-function reconstructCustomGroupFromYaml(g, unprefixedName, memberId, isOwner, memberPrefixes, entryProxiesSet, carrierId, allMemberProviderIds) {
+function reconstructCustomGroupFromYaml(g, unprefixedName, memberId, isOwner, memberPrefixes, entryProxiesSet, carrierId, allMemberProviderIds, allowedGroupRefs, inlineProxyNameSet) {
   const rawType = String(g.type || "select").trim();
   const type = CUSTOM_GROUP_TYPES.indexOf(rawType) >= 0 ? rawType : "select";
-  const proxies = toStringArray(g.proxies).map((px) => (
-    BUILTIN_POLICY_TARGETS.has(px) ? px : stripMemberGroupPrefix(px, memberPrefixes)
-  ));
+  const rawProxies = toStringArray(g.proxies);
+  const proxies = [];
+  for (const rawPx of rawProxies) {
+    if (inlineProxyNameSet && inlineProxyNameSet.has(rawPx)) continue;
+    const px = BUILTIN_POLICY_TARGETS.has(rawPx) ? rawPx : stripMemberGroupPrefix(rawPx, memberPrefixes);
+    if (!px || px === unprefixedName || px === INFO_GROUP_LABEL) continue;
+    if (CUSTOM_GROUP_BUILTIN_PROXIES.indexOf(px) >= 0 || (allowedGroupRefs && allowedGroupRefs.has(px))) {
+      proxies.push(px);
+    }
+  }
   const nsPrefix = "u_" + memberId + "__";
   const providers = toStringArray(g.use).map((pid) => {
     if (!isOwner && pid === nsPrefix + "custom") return "p_custom";
@@ -760,6 +827,14 @@ function reconstructCustomGroupFromYaml(g, unprefixedName, memberId, isOwner, me
     Array.isArray(allMemberProviderIds) &&
     allMemberProviderIds.length > 0 &&
     allMemberProviderIds.every((pid) => dedupedProviders.indexOf(pid) >= 0);
+  const dedupedProxies = dedupe(proxies);
+  const hasFilter = filter.trim() !== "";
+  const effectiveProviders = (dedupedProviders.length > 0 && !coversAllMemberProvs) ? dedupedProviders : [];
+
+  // 若原配置为扁平化产物（无 filter/use，且 proxies 全是底层节点名被过滤为空），跳过失真分组避免二次校验报错
+  if (!hasFilter && dedupedProxies.length === 0 && dedupedProviders.length === 0) {
+    return null;
+  }
 
   const out = {
     name: unprefixedName,
@@ -771,8 +846,8 @@ function reconstructCustomGroupFromYaml(g, unprefixedName, memberId, isOwner, me
     interval: Number.isFinite(Number(g.interval)) && Number(g.interval) > 0 ? Math.trunc(Number(g.interval)) : CUSTOM_GROUP_INTERVAL,
     tolerance: Number.isFinite(Number(g.tolerance)) && Number(g.tolerance) >= 0 ? Math.trunc(Number(g.tolerance)) : CUSTOM_GROUP_TOLERANCE
   };
-  if (proxies.length > 0) out.proxies = dedupe(proxies);
-  if (dedupedProviders.length > 0 && !coversAllMemberProvs) out.providers = dedupedProviders;
+  if (dedupedProxies.length > 0) out.proxies = dedupedProxies;
+  if (effectiveProviders.length > 0) out.providers = effectiveProviders;
   if (typeof g.strategy === "string" && g.strategy.trim()) out.strategy = g.strategy.trim();
   return out;
 }
@@ -1106,18 +1181,34 @@ export function parsePulledNikkiState(input) {
     }
   }
 
-  // 若存在顶层内联 proxies，构造占位主订阅以保持主载体关联并确保重新生成无损
+  // 若存在顶层内联 proxies，构造唯一 ID 与唯一前缀的占位主订阅以保持主载体关联并确保重新生成无损
   let ownerCarrierId = "";
   if (inlineProxyCount > 0) {
     const existingIds = new Set(ownerProviders.map((pr) => pr.id));
-    ownerCarrierId = existingIds.has("01_carrier") ? "00_carrier" : "01_carrier";
+    if (!existingIds.has("01_carrier")) ownerCarrierId = "01_carrier";
+    else if (!existingIds.has("00_carrier")) ownerCarrierId = "00_carrier";
+    else {
+      let seq = 2;
+      while (existingIds.has("carrier_" + seq)) seq += 1;
+      ownerCarrierId = "carrier_" + seq;
+    }
+    const existingPrefixes = new Set(ownerProviders.map((pr) => pr.prefix));
+    let carrierPrefix = detectedCarrierPrefix || "[Carrier] ";
+    if (existingPrefixes.has(carrierPrefix)) {
+      carrierPrefix = "[Carrier] ";
+      let seq = 1;
+      while (existingPrefixes.has(carrierPrefix)) {
+        seq += 1;
+        carrierPrefix = "[Carrier-" + seq + "] ";
+      }
+    }
     ownerProviders.unshift({
       id: ownerCarrierId,
       name: "主载体订阅（路由器内联）",
       url: "https://carrier.local.invalid/inline-pulled",
       ua: DEFAULT_UA,
       interval: DEFAULT_INTERVAL,
-      prefix: detectedCarrierPrefix || "[Carrier] ",
+      prefix: carrierPrefix,
       excludeFilter: ""
     });
     warnings.push(
@@ -1215,25 +1306,39 @@ export function parsePulledNikkiState(input) {
     }
   }
 
-  // 9) 分类 rule-providers（内置 4 项 / 共享自定义 / 成员命名空间）
+  // 9) 分类 rule-providers（内置 4 项 / 共享自定义 / 成员命名空间，并清洗 imp_* 与非法字符名以通过二次校验）
   const rpKeys = Object.keys(effectiveDoc.ruleProviders);
   const builtinRuleProviders = {};
   for (const bid of BUILTIN_RULE_PROVIDER_IDS) {
     builtinRuleProviders[bid] = rpKeys.length === 0 ? true : hasOwn(effectiveDoc.ruleProviders, bid);
   }
   const sharedCustomRpMap = new Map();
+  const sharedRpRenameMap = new Map();
+  const sharedUsedRpNames = new Set(BUILTIN_RULE_PROVIDER_IDS);
   const memberNsRpMap = new Map();
+  const memberRpRenameMaps = new Map();
+  const memberUsedRpNames = new Map();
 
   for (const [rpName, rpDef] of Object.entries(effectiveDoc.ruleProviders)) {
     if (BUILTIN_RULE_PROVIDER_IDS.indexOf(rpName) >= 0) continue;
     const nsMatch = matchNamespacedKey(rpName, allMemberIds);
     if (nsMatch && memberIdSet.has(nsMatch.memberId)) {
       if (!memberNsRpMap.has(nsMatch.memberId)) memberNsRpMap.set(nsMatch.memberId, []);
-      memberNsRpMap.get(nsMatch.memberId).push(toForgeCustomRuleProvider(nsMatch.origId, rpDef));
+      if (!memberRpRenameMaps.has(nsMatch.memberId)) memberRpRenameMaps.set(nsMatch.memberId, new Map());
+      if (!memberUsedRpNames.has(nsMatch.memberId)) memberUsedRpNames.set(nsMatch.memberId, new Set(BUILTIN_RULE_PROVIDER_IDS));
+      const safeName = sanitizePulledRuleProviderName(nsMatch.origId, memberUsedRpNames.get(nsMatch.memberId));
+      if (safeName !== nsMatch.origId) memberRpRenameMaps.get(nsMatch.memberId).set(nsMatch.origId, safeName);
+      memberNsRpMap.get(nsMatch.memberId).push(toForgeCustomRuleProvider(safeName, rpDef));
     } else {
-      sharedCustomRpMap.set(rpName, toForgeCustomRuleProvider(rpName, rpDef));
+      const safeName = sanitizePulledRuleProviderName(rpName, sharedUsedRpNames);
+      if (safeName !== rpName) sharedRpRenameMap.set(rpName, safeName);
+      sharedCustomRpMap.set(safeName, toForgeCustomRuleProvider(safeName, rpDef));
     }
   }
+
+  const inlineProxyNameSet = new Set(
+    effectiveDoc.proxies.map((n) => (n && n.name != null ? String(n.name).trim() : "")).filter(Boolean)
+  );
 
   // 10) 还原 owner 地区、自定义分组、规则与自定义规则集（自动兼容带 [用户名] 前缀与历史无前缀配置）
   const ownerSubLines = toStringArray(effectiveDoc.subRules["user_" + ownerMeta.id] || effectiveDoc.subRules[ownerMeta.id]);
@@ -1249,27 +1354,51 @@ export function parsePulledNikkiState(input) {
   const ownerEntryProxiesSet = new Set(toStringArray(ownerEntryGroup && ownerEntryGroup.proxies));
 
   const ownerAllProvIds = ownerProviders.map((pr) => pr.id).concat(ownerCustomNodes.length > 0 ? ["p_custom"] : []);
+  const ownerCandidateGroupNames = new Set([ENTRY_GROUP_LABEL]);
+  for (const g of ownerMatchedGroups) {
+    const rawGn = String(g && g.name != null ? g.name : "").trim();
+    const gn = stripMemberGroupPrefix(rawGn, ownerPrefixes);
+    if (!gn || gn === INFO_GROUP_LABEL) continue;
+    if (hasOwn(REGION_LABEL_TO_CODE, gn)) ownerDetectedRegions.push(REGION_LABEL_TO_CODE[gn]);
+    ownerCandidateGroupNames.add(gn);
+  }
+  const skippedFlattenedOwnerGroups = [];
   for (const g of ownerMatchedGroups) {
     const rawGn = String(g && g.name != null ? g.name : "").trim();
     const gn = stripMemberGroupPrefix(rawGn, ownerPrefixes);
     if (!gn || gn === ENTRY_GROUP_LABEL || gn === OTHER_GROUP_LABEL || gn === INFO_GROUP_LABEL) continue;
-    if (hasOwn(REGION_LABEL_TO_CODE, gn)) {
-      ownerDetectedRegions.push(REGION_LABEL_TO_CODE[gn]);
-    } else if (hasForgeMeta) {
-      ownerCustomGroups.push(
-        reconstructCustomGroupFromYaml(g, gn, ownerMeta.id, true, ownerPrefixes, ownerEntryProxiesSet, ownerCarrierId, ownerAllProvIds)
+    if (hasOwn(REGION_LABEL_TO_CODE, gn)) continue;
+    if (hasForgeMeta) {
+      const rebuilt = reconstructCustomGroupFromYaml(
+        g, gn, ownerMeta.id, true, ownerPrefixes, ownerEntryProxiesSet,
+        ownerCarrierId, ownerAllProvIds, ownerCandidateGroupNames, inlineProxyNameSet
       );
+      if (rebuilt) ownerCustomGroups.push(rebuilt);
+      else skippedFlattenedOwnerGroups.push(gn);
     }
   }
+  if (skippedFlattenedOwnerGroups.length > 0) {
+    warnings.push(
+      "检测到扁平化自定义分组（" + skippedFlattenedOwnerGroups.join(", ") +
+      "）未保留原始筛选正则，已跳过重建并将相关规则目标映射回 " + ENTRY_GROUP_LABEL
+    );
+  }
 
-  const ownerAllowedTargets = new Set([ENTRY_GROUP_LABEL, OTHER_GROUP_LABEL]);
-  for (const code of REGION_ORDER) ownerAllowedTargets.add(REGIONS[code].label);
+  const ownerHasExactRegions = ownerDetectedRegions.length > 0 || Boolean(hasForgeMeta && ownerEntryGroup);
+  const ownerAllowedTargets = new Set([ENTRY_GROUP_LABEL]);
+  if (ownerHasExactRegions) {
+    for (const code of dedupe(ownerDetectedRegions)) ownerAllowedTargets.add(REGIONS[code].label);
+    if (ownerDetectedRegions.length > 0) ownerAllowedTargets.add(OTHER_GROUP_LABEL);
+  } else {
+    ownerAllowedTargets.add(OTHER_GROUP_LABEL);
+    for (const code of REGION_ORDER) ownerAllowedTargets.add(REGIONS[code].label);
+  }
   if (hasForgeMeta) {
     for (const cg of ownerCustomGroups) ownerAllowedTargets.add(cg.name);
   }
 
   const remappedOwnerTargets = new Set();
-  const ownerRuleItems = buildRuleItemsFromLines(ownerRawRules, ownerAllowedTargets, remappedOwnerTargets, ownerPrefixes);
+  const ownerRuleItems = buildRuleItemsFromLines(ownerRawRules, ownerAllowedTargets, remappedOwnerTargets, ownerPrefixes, sharedRpRenameMap);
   if (remappedOwnerTargets.size > 0) {
     warnings.push(
       "主用户规则中包含外部自定义策略组（" + Array.from(remappedOwnerTargets).join(", ") +
@@ -1277,12 +1406,18 @@ export function parsePulledNikkiState(input) {
     );
   }
 
-  // 收集主用户规则引用的共享自定义 rule-providers
+  // 收集主用户规则引用的共享自定义 rule-providers（含 AND/OR/NOT 内嵌 RULE-SET）
   const ownerReferencedRps = new Set();
   for (const item of ownerRuleItems) {
     const parsed = parseRuleLine(item.raw);
-    if (parsed && !parsed.error && parsed.type === "RULE-SET") {
+    if (!parsed || parsed.error) continue;
+    if (parsed.type === "RULE-SET") {
       ownerReferencedRps.add(parsed.content.trim());
+    } else if (parsed.type === "AND" || parsed.type === "OR" || parsed.type === "NOT") {
+      rewriteNestedRuleSets(parsed.content, (ref) => {
+        ownerReferencedRps.add(String(ref || "").trim());
+        return ref;
+      });
     }
   }
   const ownerCustomRuleProviders = [];
@@ -1292,7 +1427,114 @@ export function parsePulledNikkiState(input) {
     }
   }
 
-  // 11) 组装最终 Nikki members（含成员 importedProject 完整还原）
+  function buildMemberImportedProject(m, impProvs, impNodes, mGroups, prefixes, memberSubLines, effectiveImportMode) {
+    const impProj = defaultProject();
+    impProj.providers = impProvs;
+    impProj.customNodes = impNodes;
+
+    if (effectiveImportMode === "full") {
+      const detectedRegions = [];
+      let hasInfoGroup = false;
+      const entryGroupObj = mGroups.find((g) => {
+        const gn = String(g && g.name || "").trim();
+        return prefixes.some((pref) => gn === pref + ENTRY_GROUP_LABEL) || stripMemberGroupPrefix(gn, prefixes) === ENTRY_GROUP_LABEL;
+      });
+      const entryProxiesSet = new Set(toStringArray(entryGroupObj && entryGroupObj.proxies));
+      const candidateNames = new Set([ENTRY_GROUP_LABEL]);
+      for (const g of mGroups) {
+        const gn = String(g && g.name || "").trim();
+        const stripped = stripMemberGroupPrefix(gn, prefixes);
+        if (!stripped || stripped === INFO_GROUP_LABEL) continue;
+        if (hasOwn(REGION_LABEL_TO_CODE, stripped)) detectedRegions.push(REGION_LABEL_TO_CODE[stripped]);
+        candidateNames.add(stripped);
+      }
+
+      const customGroups = [];
+      const memberAllProvIds = impProvs.map((pr) => pr.id).concat(impNodes.length > 0 ? ["p_custom"] : []);
+      for (const g of mGroups) {
+        const gn = String(g && g.name || "").trim();
+        const stripped = stripMemberGroupPrefix(gn, prefixes);
+        if (stripped === ENTRY_GROUP_LABEL || stripped === OTHER_GROUP_LABEL) continue;
+        if (stripped === INFO_GROUP_LABEL) {
+          hasInfoGroup = true;
+          continue;
+        }
+        if (hasOwn(REGION_LABEL_TO_CODE, stripped)) continue;
+        if (gn !== stripped || m.role === "owner") {
+          const rebuilt = reconstructCustomGroupFromYaml(
+            g, stripped, m.id, false, prefixes, entryProxiesSet,
+            "", memberAllProvIds, candidateNames, inlineProxyNameSet
+          );
+          if (rebuilt) customGroups.push(rebuilt);
+        }
+      }
+
+      if (detectedRegions.length > 0) impProj.regions = dedupe(detectedRegions);
+      else if (hasForgeMeta && entryGroupObj) impProj.regions = [];
+      impProj.infoGroup = hasInfoGroup;
+      impProj.customGroups = customGroups;
+
+      const memberAllowedTargets = new Set([ENTRY_GROUP_LABEL]);
+      for (const code of impProj.regions) memberAllowedTargets.add(REGIONS[code].label);
+      if (impProj.regions.length > 0) memberAllowedTargets.add(OTHER_GROUP_LABEL);
+      for (const cg of customGroups) memberAllowedTargets.add(cg.name);
+
+      const combinedRpRename = new Map(sharedRpRenameMap);
+      const localRpRename = memberRpRenameMaps.get(m.id);
+      if (localRpRename) {
+        for (const [k, v] of localRpRename.entries()) combinedRpRename.set(k, v);
+      }
+
+      const remappedMemberTargets = new Set();
+      const rewrittenMemberLines = [];
+      for (const line of memberSubLines) {
+        const rw = rewriteMemberRuleForImported(line, prefixes, m.id, memberAllowedTargets, remappedMemberTargets, combinedRpRename);
+        if (rw) rewrittenMemberLines.push(rw);
+      }
+      if (remappedMemberTargets.size > 0) {
+        warnings.push(
+          "成员 " + JSON.stringify(m.name || m.id) + " 的规则包含未识别目标（" +
+          Array.from(remappedMemberTargets).join(", ") + "），已映射回 " + ENTRY_GROUP_LABEL
+        );
+      }
+
+      if (rewrittenMemberLines.length > 0) {
+        impProj.rules.items = buildRuleItemsFromLines(rewrittenMemberLines, memberAllowedTargets, remappedMemberTargets, [], combinedRpRename);
+      }
+
+      const memberCustomRps = (memberNsRpMap.get(m.id) || []).slice();
+      const existingMemberRpNames = new Set(memberCustomRps.map((r) => r.name));
+      const memberBuiltinMap = {};
+      for (const bid of BUILTIN_RULE_PROVIDER_IDS) memberBuiltinMap[bid] = builtinRuleProviders[bid];
+
+      const collectMemberRpRef = (rpRef) => {
+        if (BUILTIN_RULE_PROVIDER_IDS.indexOf(rpRef) >= 0) {
+          memberBuiltinMap[rpRef] = true;
+        } else if (!existingMemberRpNames.has(rpRef) && sharedCustomRpMap.has(rpRef)) {
+          memberCustomRps.push(sharedCustomRpMap.get(rpRef));
+          existingMemberRpNames.add(rpRef);
+        }
+      };
+      for (const item of impProj.rules.items) {
+        const parsed = parseRuleLine(item.raw);
+        if (!parsed || parsed.error) continue;
+        if (parsed.type === "RULE-SET") {
+          collectMemberRpRef(parsed.content.trim());
+        } else if (parsed.type === "AND" || parsed.type === "OR" || parsed.type === "NOT") {
+          rewriteNestedRuleSets(parsed.content, (ref) => {
+            collectMemberRpRef(String(ref || "").trim());
+            return ref;
+          });
+        }
+      }
+      impProj.builtinRuleProviders = memberBuiltinMap;
+      impProj.customRuleProviders = memberCustomRps;
+    }
+
+    return normalizeProject(impProj);
+  }
+
+  // 11) 组装最终 Nikki members（含主用户及普通成员 importedProject 完整还原）
   const finalMembers = [];
   let totalRuleCount = ownerRuleItems.length;
 
@@ -1301,10 +1543,30 @@ export function parsePulledNikkiState(input) {
     const impProvs = memberImportedProviders.get(m.id) || [];
     const impNodes = memberImportedCustomNodes.get(m.id) || [];
     const hasImportedData = impProvs.length > 0 || impNodes.length > 0;
-    const mGroups = memberMatchedGroups.get(m.id) || [];
+    const mGroups = m.role === "owner" ? ownerMatchedGroups : (memberMatchedGroups.get(m.id) || []);
     const prefixes = memberGroupPrefixes.get(m.id) || [];
 
     if (m.role === "owner") {
+      if (hasImportedData) {
+        const effectiveOwnerImportMode = m.importMode === "providers-only" ? "providers-only" : "full";
+        const ownerMember = {
+          id: m.id,
+          name: m.name || "我",
+          role: "owner",
+          enabled: m.enabled !== false,
+          devices,
+          providers: [],
+          groupPreset: "owner-full",
+          rulePreset: "owner-full",
+          includeDirectToggle: m.includeDirectToggle !== false,
+          importMode: effectiveOwnerImportMode,
+          importedProject: buildMemberImportedProject(m, impProvs, impNodes, mGroups, prefixes, ownerSubLines, effectiveOwnerImportMode)
+        };
+        if (m.sourceProfileName) ownerMember.sourceProfileName = m.sourceProfileName;
+        finalMembers.push(ownerMember);
+        continue;
+      }
+
       let ownerProvIds = dedupe(memberUsedRootProviders.get(m.id) || []);
       if (ownerProvIds.length === 0) {
         // 启发式兜底：未在非主用户组中独占的根订阅全部归 owner
@@ -1383,88 +1645,7 @@ export function parsePulledNikkiState(input) {
 
     if (hasImportedData) {
       memberObj.importMode = effectiveImportMode;
-      const impProj = defaultProject();
-      impProj.providers = impProvs;
-      impProj.customNodes = impNodes;
-
-      if (effectiveImportMode === "full") {
-        // 还原成员独立地区、自定义分组、信息组、规则集与规则链
-        const detectedRegions = [];
-        let hasInfoGroup = false;
-        const entryGroupObj = mGroups.find((g) => {
-          const gn = String(g && g.name || "").trim();
-          return prefixes.some((pref) => gn === pref + ENTRY_GROUP_LABEL);
-        });
-        const entryProxiesSet = new Set(toStringArray(entryGroupObj && entryGroupObj.proxies));
-        const customGroups = [];
-
-        for (const g of mGroups) {
-          const gn = String(g && g.name || "").trim();
-          const stripped = stripMemberGroupPrefix(gn, prefixes);
-          if (stripped === ENTRY_GROUP_LABEL || stripped === OTHER_GROUP_LABEL) continue;
-          if (stripped === INFO_GROUP_LABEL) {
-            hasInfoGroup = true;
-            continue;
-          }
-          if (hasOwn(REGION_LABEL_TO_CODE, stripped)) {
-            detectedRegions.push(REGION_LABEL_TO_CODE[stripped]);
-            continue;
-          }
-          if (gn !== stripped) {
-            const memberAllProvIds = impProvs.map((pr) => pr.id).concat(impNodes.length > 0 ? ["p_custom"] : []);
-            customGroups.push(
-              reconstructCustomGroupFromYaml(g, stripped, m.id, false, prefixes, entryProxiesSet, "", memberAllProvIds)
-            );
-          }
-        }
-
-        if (detectedRegions.length > 0) impProj.regions = dedupe(detectedRegions);
-        impProj.infoGroup = hasInfoGroup;
-        impProj.customGroups = customGroups;
-
-        const memberAllowedTargets = new Set([ENTRY_GROUP_LABEL, OTHER_GROUP_LABEL]);
-        for (const code of impProj.regions) memberAllowedTargets.add(REGIONS[code].label);
-        for (const cg of customGroups) memberAllowedTargets.add(cg.name);
-
-        const remappedMemberTargets = new Set();
-        const rewrittenMemberLines = [];
-        for (const line of memberSubLines) {
-          const rw = rewriteMemberRuleForImported(line, prefixes, m.id, memberAllowedTargets, remappedMemberTargets);
-          if (rw) rewrittenMemberLines.push(rw);
-        }
-        if (remappedMemberTargets.size > 0) {
-          warnings.push(
-            "成员 " + JSON.stringify(memberObj.name) + " 的规则包含未识别目标（" +
-            Array.from(remappedMemberTargets).join(", ") + "），已映射回 " + ENTRY_GROUP_LABEL
-          );
-        }
-
-        if (rewrittenMemberLines.length > 0) {
-          impProj.rules.items = buildRuleItemsFromLines(rewrittenMemberLines, memberAllowedTargets, remappedMemberTargets);
-        }
-
-        // 组装成员所需的自定义规则集（命名空间归属 + 子规则引用的共享自定义规则集）
-        const memberCustomRps = (memberNsRpMap.get(m.id) || []).slice();
-        const existingMemberRpNames = new Set(memberCustomRps.map((r) => r.name));
-        const memberBuiltinMap = {};
-        for (const bid of BUILTIN_RULE_PROVIDER_IDS) memberBuiltinMap[bid] = builtinRuleProviders[bid];
-
-        for (const item of impProj.rules.items) {
-          const parsed = parseRuleLine(item.raw);
-          if (!parsed || parsed.error || parsed.type !== "RULE-SET") continue;
-          const rpRef = parsed.content.trim();
-          if (BUILTIN_RULE_PROVIDER_IDS.indexOf(rpRef) >= 0) {
-            memberBuiltinMap[rpRef] = true;
-          } else if (!existingMemberRpNames.has(rpRef) && sharedCustomRpMap.has(rpRef)) {
-            memberCustomRps.push(sharedCustomRpMap.get(rpRef));
-            existingMemberRpNames.add(rpRef);
-          }
-        }
-        impProj.builtinRuleProviders = memberBuiltinMap;
-        impProj.customRuleProviders = memberCustomRps;
-      }
-
-      memberObj.importedProject = normalizeProject(impProj);
+      memberObj.importedProject = buildMemberImportedProject(m, impProvs, impNodes, mGroups, prefixes, memberSubLines, effectiveImportMode);
     }
 
     finalMembers.push(memberObj);
@@ -1506,7 +1687,9 @@ export function parsePulledNikkiState(input) {
       customRuleProviders: ownerCustomRuleProviders,
       builtinRuleProviders,
       ruleItems: ownerRuleItems,
-      regions: ownerDetectedRegions.length > 0 ? dedupe(ownerDetectedRegions) : undefined,
+      regions: ownerDetectedRegions.length > 0
+        ? dedupe(ownerDetectedRegions)
+        : (hasForgeMeta && ownerEntryGroup ? [] : undefined),
       customGroups: ownerCustomGroups.length > 0 ? ownerCustomGroups : undefined
     },
     carrierYaml,

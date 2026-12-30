@@ -253,8 +253,8 @@ export const RULE_TYPES = [
 export const RULE_TYPE_MAP = {};
 for (const meta of RULE_TYPES) RULE_TYPE_MAP[meta.type] = meta;
 
-// no-resolve 只允许出现在这些类型上（mihomo 语义：IP/CIDR 及含 IP 列表的 RULE-SET）。
-export const NO_RESOLVE_TYPES = ["GEOIP", "IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR", "SRC-IP-CIDR6", "RULE-SET"];
+// no-resolve 只允许出现在这些类型上（mihomo 语义：IP/CIDR/ASN 及含 IP 列表的 RULE-SET）。
+export const NO_RESOLVE_TYPES = ["GEOIP", "IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR", "SRC-IP-CIDR6", "IP-ASN", "SRC-IP-ASN", "RULE-SET"];
 
 // 规则模板：UI「从模板添加」用。每组 { id, label, items: [{type, content, defaultTarget}] }。
 export const RULE_TEMPLATES = [

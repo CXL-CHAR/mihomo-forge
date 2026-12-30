@@ -35,7 +35,7 @@ function decodeBase64Utf8(input) {
 
 function safeDecodeUri(s) {
   const raw = String(s == null ? "" : s);
-  try { return decodeURIComponent(raw.replace(/\+/g, "%20")); } catch { return raw; }
+  try { return decodeURIComponent(raw); } catch { return raw; }
 }
 
 function parseBoolParam(val) {
@@ -499,7 +499,7 @@ function findFlowColon(pair) {
 }
 
 function parseYamlBlockNodeLines(blockLines) {
-  // blockLines: 第 0 行已去掉 `- ` 前缀，其余行为该节点的后续属性行（支持最多 3 层嵌套对象/数组）
+  // blockLines: 第 0 行已去掉 `- ` 前缀，其余行为该节点的后续属性行（兼容与父键同缩进的 `- ` 列表项）
   const root = {};
   const stack = [{ indent: -1, container: root, isArray: false }];
   for (let i = 0; i < blockLines.length; i++) {
@@ -507,15 +507,20 @@ function parseYamlBlockNodeLines(blockLines) {
     if (!rawLine.trim()) continue;
     const indent = indentOf(rawLine);
     const trimmed = rawLine.trim();
+    const isListItem = trimmed.startsWith("- ") || trimmed === "-";
 
-    while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
-      stack.pop();
+    while (stack.length > 1) {
+      const top = stack[stack.length - 1];
+      if (isListItem && top.isArray && indent === top.indent) break;
+      if (indent <= top.indent) stack.pop();
+      else break;
     }
     const top = stack[stack.length - 1];
 
-    if (trimmed.startsWith("- ")) {
+    if (isListItem) {
       if (top.isArray && Array.isArray(top.container)) {
-        top.container.push(parseYamlFlowValue(trimmed.slice(2)));
+        const rest = trimmed.length > 1 ? trimmed.slice(1).trim() : "";
+        if (rest !== "") top.container.push(parseYamlFlowValue(rest));
       }
       continue;
     }
@@ -530,19 +535,33 @@ function parseYamlBlockNodeLines(blockLines) {
       // 探测下一条非空行是数组还是嵌套对象
       let nextIsArray = false;
       for (let j = i + 1; j < blockLines.length; j++) {
-        const nt = stripInlineComment(blockLines[j]).trim();
+        const nextRaw = stripInlineComment(blockLines[j]);
+        const nt = nextRaw.trim();
         if (!nt) continue;
-        nextIsArray = nt.startsWith("- ");
+        const nIndent = indentOf(nextRaw);
+        if (nIndent < indent) break;
+        if (nIndent === indent && !(nt.startsWith("- ") || nt === "-")) break;
+        nextIsArray = nt.startsWith("- ") || nt === "-";
         break;
       }
       const child = nextIsArray ? [] : {};
-      top.container[key] = child;
-      stack.push({ indent, container: child, isArray: nextIsArray });
-    } else {
+      if (!top.isArray && top.container && typeof top.container === "object") {
+        top.container[key] = child;
+        stack.push({ indent, container: child, isArray: nextIsArray });
+      }
+    } else if (!top.isArray && top.container && typeof top.container === "object") {
       top.container[key] = parseYamlFlowValue(valStr);
     }
   }
   return root;
+}
+
+function parseValidNodePort(raw) {
+  if (typeof raw === "number") return Number.isInteger(raw) && raw >= 1 && raw <= 65535 ? raw : NaN;
+  const s = String(raw == null ? "" : raw).trim();
+  if (!/^\d+$/.test(s)) return NaN;
+  const n = Number(s);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : NaN;
 }
 
 function tryParseJsonDocument(text) {
@@ -579,13 +598,18 @@ export function parseClashYamlNodes(text) {
         errors.push(tag + " 无法解析为节点对象");
         return;
       }
-      if (!item.type || !item.server || !item.port) {
+      if (!item.type || !item.server || item.port == null || String(item.port).trim() === "") {
         errors.push(tag + " 缺少必填字段（type / server / port）");
         return;
       }
+      const validPort = parseValidNodePort(item.port);
+      if (!Number.isInteger(validPort)) {
+        errors.push(tag + " port 非法（必须为 1..65535 整数）: " + JSON.stringify(item.port));
+        return;
+      }
       const copy = JSON.parse(JSON.stringify(item));
+      copy.port = validPort;
       if (!copy.name) copy.name = copy.type + "-" + copy.server + ":" + copy.port;
-      copy.port = Number(copy.port);
       nodes.push(copy);
     });
     return { nodes, errors, warnings };
@@ -614,7 +638,17 @@ export function parseClashYamlNodes(text) {
     // 也兼容用户直接粘贴单个无 `- ` 前缀的节点块（含 name: / type: / server:）
     const single = parseYamlBlockNodeLines(lines);
     if (single && single.type && single.server) {
-      if (!single.name) single.name = single.type + "-" + single.server + ":" + (single.port || "");
+      if (single.port == null || String(single.port).trim() === "") {
+        errors.push("YAML 节点 #1 缺少必填字段（port）");
+        return { nodes, errors, warnings };
+      }
+      const validPort = parseValidNodePort(single.port);
+      if (!Number.isInteger(validPort)) {
+        errors.push("YAML 节点 #1 port 非法（必须为 1..65535 整数）: " + JSON.stringify(single.port));
+        return { nodes, errors, warnings };
+      }
+      single.port = validPort;
+      if (!single.name) single.name = single.type + "-" + single.server + ":" + single.port;
       nodes.push(single);
       return { nodes, errors, warnings };
     }
@@ -655,12 +689,17 @@ export function parseClashYamlNodes(text) {
         errors.push(tag + " 无法解析为节点对象");
         return;
       }
-      if (!obj.type || !obj.server || !obj.port) {
+      if (!obj.type || !obj.server || obj.port == null || String(obj.port).trim() === "") {
         errors.push(tag + " 缺少必填字段（type / server / port）");
         return;
       }
+      const validPort = parseValidNodePort(obj.port);
+      if (!Number.isInteger(validPort)) {
+        errors.push(tag + " port 非法（必须为 1..65535 整数）: " + JSON.stringify(obj.port));
+        return;
+      }
+      obj.port = validPort;
       if (!obj.name) obj.name = obj.type + "-" + obj.server + ":" + obj.port;
-      obj.port = Number(obj.port);
       nodes.push(obj);
     } catch (err) {
       errors.push(tag + " 解析失败：" + (err && err.message ? err.message : String(err)));

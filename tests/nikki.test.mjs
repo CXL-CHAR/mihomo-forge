@@ -1516,3 +1516,136 @@ test("Nikki 配置（Standalone / Carrier / Mixin）：Sniffer 嗅探 Steam CM T
   const quicDoc = parseYaml(quicYaml);
   assert.equal(quicDoc["sub-rules"].user_me[0], "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT");
 });
+
+test("审计回归 #3/#4/#5/#8/#15/#17/#18/#19/#20/#24/#27：Nikki 隔离、规则集去重、Mixin DNS、CNAME、回环过滤与校验边界", () => {
+  // #3: customNodes dialer-proxy 指向策略组时同步重命名为带前缀组名（含 advanced["dialer-proxy"]）
+  const pDialer = makeMultiUserProject();
+  pDialer.customNodes = [
+    {
+      name: "Landing1",
+      type: "vless",
+      server: "2.2.2.2",
+      port: 443,
+      uuid: "11111111-1111-1111-1111-111111111111",
+      "dialer-proxy": "🇯🇵 日本"
+    },
+    {
+      name: "Landing2",
+      type: "vless",
+      server: "3.3.3.3",
+      port: 443,
+      uuid: "22222222-2222-2222-2222-222222222222",
+      advanced: { "dialer-proxy": "🇭🇰 香港" }
+    }
+  ];
+  pDialer.nikki.members[0].providers.push("p_custom");
+  const dialerDoc = parseYaml(buildNikkiConfig(pDialer, { now: FIXED_NOW }));
+  assert.equal(dialerDoc["proxy-providers"].p_custom.payload[0]["dialer-proxy"], "[我] 🇯🇵 日本");
+  assert.equal(dialerDoc["proxy-providers"].p_custom.payload[1]["dialer-proxy"], "[我] 🇭🇰 香港");
+  assert.ok(dialerDoc["proxy-groups"].some((g) => g.name === "[我] 🇯🇵 日本"));
+
+  // #4: 根工程同签名 customRuleProvider 去重后主用户 RULE-SET 同步重映射到保留名，不留悬空引用
+  const pDedup = makeMultiUserProject();
+  pDedup.customRuleProviders = [{
+    name: "my_cn",
+    behavior: "domain",
+    format: "mrs",
+    url: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs",
+    interval: 86400
+  }];
+  pDedup.rules.items.unshift({ raw: "RULE-SET,my_cn,DIRECT", source: "custom", modified: false });
+  assert.deepEqual(validateProject(pDedup).errors, []);
+  const dedupDoc = parseYaml(buildNikkiConfig(pDedup, { now: FIXED_NOW }));
+  assert.equal(dedupDoc["rule-providers"].my_cn, undefined);
+  assert.ok(dedupDoc["rule-providers"].direct);
+  assert.ok(dedupDoc["sub-rules"].user_me.includes("RULE-SET,direct,DIRECT"));
+  assert.ok(!dedupDoc["sub-rules"].user_me.some((r) => r.includes("my_cn")));
+
+  // #5: 导入成员逻辑规则 AND/OR/NOT 内嵌 RULE-SET 同步重映射至命名空间 u_<id>__<name>
+  const pLogic = makeMultiUserProject();
+  pLogic.customRuleProviders = [{ name: "shared_rp", behavior: "domain", format: "mrs", url: "https://example.com/owner.mrs", interval: 86400 }];
+  pLogic.rules.items.unshift({ raw: "RULE-SET,shared_rp,DIRECT", source: "custom", modified: false });
+  const bobProj = defaultProject();
+  bobProj.providers = [{ id: "01_b", name: "B", url: "https://b.example/sub", prefix: "[B] " }];
+  bobProj.customRuleProviders = [{ name: "shared_rp", behavior: "domain", format: "mrs", url: "https://example.com/bob.mrs", interval: 86400 }];
+  bobProj.rules.items.unshift({ raw: "AND,((RULE-SET,shared_rp),(NETWORK,TCP)),🚀 节点选择", source: "custom", modified: false });
+  pLogic.nikki.members = [
+    pLogic.nikki.members[0],
+    {
+      id: "bob",
+      name: "Bob",
+      role: "member",
+      enabled: true,
+      devices: [{ name: "Phone", ip: "192.168.10.120", mac: "", staticDhcp: false }],
+      providers: [],
+      importMode: "full",
+      importedProject: bobProj
+    }
+  ];
+  const logicDoc = parseYaml(buildNikkiConfig(pLogic, { now: FIXED_NOW }));
+  assert.ok(logicDoc["rule-providers"].u_bob__shared_rp);
+  assert.equal(logicDoc["sub-rules"].user_bob[0], "AND,((RULE-SET,u_bob__shared_rp),(NETWORK,TCP)),[Bob] 🚀 节点选择");
+
+  // #8: buildNikkiMixin 默认含 doh.pub 时正确输出 default-nameserver
+  const pMixin = makeMultiUserProject();
+  pMixin.nikki.profileMode = "mixin";
+  const mixinDoc = parseYaml(buildNikkiMixin(pMixin, { now: FIXED_NOW }));
+  assert.ok(Array.isArray(mixinDoc.dns["default-nameserver"]) && mixinDoc.dns["default-nameserver"].length > 0);
+
+  // #15 & #17: fullConfig.dnsCn 含回环地址与 [IPv6]:port 时均不崩溃且生成合法 YAML
+  const pDnsEdge = makeMultiUserProject();
+  pDnsEdge.fullConfig = { base: "mihomo", tun: false, dnsCn: ["127.0.0.1:5335", "[2400:3200::1]:53", "https://doh.pub/dns-query"] };
+  const dnsEdgeYaml = buildNikkiConfig(pDnsEdge, { now: FIXED_NOW });
+  const dnsEdgeDoc = parseYaml(dnsEdgeYaml);
+  assert.ok(!dnsEdgeDoc.dns["proxy-server-nameserver"].includes("127.0.0.1:5335"));
+  assert.ok(dnsEdgeDoc.dns["proxy-server-nameserver"].includes("[2400:3200::1]:53"));
+
+  // #18: domain: 前缀 hosts CNAME 在 Nikki 配置与 Mixin Hook 中均正确剥离并保护
+  const pCname = makeMultiUserProject();
+  pCname.providers[0].extraHosts = { "entry.example.com": "domain:real-cdn.example.com" };
+  const cnameDoc = parseYaml(buildNikkiConfig(pCname, { now: FIXED_NOW }));
+  assert.deepEqual(cnameDoc.dns["proxy-server-nameserver-policy"]["entry.example.com"], ["udp://127.0.0.1:1053"]);
+  assert.ok(cnameDoc.dns["fake-ip-filter"].includes("real-cdn.example.com"));
+  assert.ok(!cnameDoc.dns["fake-ip-filter"].includes("domain:real-cdn.example.com"));
+  pCname.nikki.profileMode = "mixin";
+  assert.ok(buildNikkiDeployScript(pCname, { now: FIXED_NOW }).includes('sub("(?i)^domain:"; "")'));
+
+  // #19: 排在前面的直连无源成员与主载体 owner 同名时，verifyNikkiConfig 不误报崩溃
+  const pSameName = defaultProject();
+  pSameName.providers = [{ id: "p1", name: "A", url: "https://a.example/sub", prefix: "[A] " }];
+  pSameName.carrierProvider = "p1";
+  pSameName.nikki = {
+    enabled: true,
+    profileMode: "mixin",
+    members: [
+      { id: "guest", name: "Alice", role: "member", enabled: true, devices: [{ name: "tv", ip: "192.168.10.30", mac: "", staticDhcp: false }], providers: [], rulePreset: "direct" },
+      { id: "me", name: "Alice", role: "owner", enabled: true, devices: [{ name: "pc", ip: "192.168.10.10", mac: "", staticDhcp: false }], providers: ["p1"] }
+    ]
+  };
+  assert.deepEqual(validateProject(pSameName).errors, []);
+  assert.doesNotThrow(() => buildNikkiMixin(pSameName, { now: FIXED_NOW }));
+
+  // #20 & #24b: member.name 含逗号/换行与 profileFileName="." 被 validateProject 拦截
+  const pBadMeta = makeMultiUserProject();
+  pBadMeta.nikki.profileFileName = ".";
+  pBadMeta.nikki.members[0].name = "Dad,Mom\nX";
+  const badMetaErrs = validateProject(pBadMeta).errors;
+  assert.ok(badMetaErrs.some((e) => e.includes("profileFileName")));
+  assert.ok(badMetaErrs.some((e) => e.includes("name 不得包含逗号")));
+  assert.ok(badMetaErrs.some((e) => e.includes("name 不得包含换行")));
+
+  // #27: 主载体含 fake-ip-filter-mode: whitelist 时保留 whitelist 模式且不混入黑名单默认值
+  const wlCarrier = [
+    "dns:",
+    "  enhanced-mode: fake-ip",
+    "  fake-ip-filter-mode: whitelist",
+    "  fake-ip-filter:",
+    '    - "+.google.com"',
+    "proxies:",
+    '  - { name: "HK 01", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: x }'
+  ].join("\n");
+  const pWl = makeMultiUserProject();
+  const wlDoc = parseYaml(buildNikkiConfig(pWl, { now: FIXED_NOW, carrierYaml: wlCarrier }));
+  assert.equal(wlDoc.dns["fake-ip-filter-mode"], "whitelist");
+  assert.deepEqual(wlDoc.dns["fake-ip-filter"], ["+.google.com"]);
+});

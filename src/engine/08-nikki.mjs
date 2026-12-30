@@ -9,15 +9,16 @@ import {
   CUSTOM_GROUP_LB_STRATEGY_DEFAULT, CUSTOM_GROUP_INTERVAL, CUSTOM_GROUP_TOLERANCE,
   DEFAULT_DNS_CN, DEFAULT_DNS_FOREIGN, DEFAULT_BOOTSTRAP_DNS,
   DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER, DEFAULT_FAKE_IP_FILTER, DEFAULT_SNIFFER_LINES,
-  RULE_PROVIDER_DEFS, RESERVED_YAML_WORDS, NIKKI_FALLBACK_ACTIONS
+  RULE_PROVIDER_DEFS, RESERVED_YAML_WORDS, NIKKI_FALLBACK_ACTIONS, DEFAULT_NIKKI_DNS_PORT
 } from "./01-constants.mjs";
 import {
-  q, yamlScalar, renderPort, renderInterval, dedupe, hasOwn,
+  q, safeYamlKey, renderDnsEntry, yamlScalar, renderPort, renderInterval, dedupe, hasOwn,
   selectedRegionCodes, effectiveRegex, unionExcludeFilter, customGroupsOf,
   providerExcludeFilter, ruleProviderUrl, ruleProviderPath, parseImportedRuleProviderBlocks,
-  parseRuleLine, splitRuleSegments, rewriteTargetIndex,
+  parseRuleLine, splitRuleSegments, rewriteTargetIndex, rewriteNestedRuleSets,
   compileFilter, splitLines, indentOf, isTopLevelKeyLine, stripInlineComment,
-  unquoteYaml, findTopLevelBlock, isIpLiteral, isLoopbackDnsServer, extractDnsServerHost
+  unquoteYaml, findTopLevelBlock, isIpLiteral, isLoopbackDnsServer, extractDnsServerHost,
+  fakeIpFilterCovers
 } from "./02-helpers.mjs";
 import { normalizeProject, normalizeNikkiConfig, enabledBuiltinRuleProviders } from "./04-normalize.mjs";
 import {
@@ -72,14 +73,6 @@ function safeYamlScalar(value) {
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "string") return isStrictPlainString(value) ? value : q(value);
   return yamlScalar(value);
-}
-
-function safeYamlKey(key) {
-  const k = String(key == null ? "" : key);
-  if (/^[A-Za-z0-9_-]+$/.test(k) && !RESERVED_YAML_WORDS.test(k) && !/^\d+$/.test(k)) {
-    return k;
-  }
-  return q(k);
 }
 
 function renderYamlEntryLines(key, value, indent) {
@@ -146,13 +139,6 @@ function renderProxyItemLines(node, baseIndent) {
     }
   }
   return lines;
-}
-
-function renderDnsEntry(addr, quoteIfColon) {
-  const s = String(addr == null ? "" : addr).trim();
-  if (!s) return "";
-  if (quoteIfColon || /^tls:|^quic:|^tcp:|^udp:/.test(s) || /[#\s"']/.test(s)) return q(s);
-  return s;
 }
 
 function isSafeDnsFragmentOutbound(name) {
@@ -299,6 +285,9 @@ function buildNikkiDnsBlock(cfg) {
   ) {
     dnsLines.push("  default-nameserver:");
     for (const addr of cfg.defaultNameservers) dnsLines.push("    - " + renderDnsEntry(addr, false));
+  }
+  if (String(cfg.fakeIpFilterMode || "").toLowerCase() === "whitelist") {
+    dnsLines.push("  fake-ip-filter-mode: whitelist");
   }
   dnsLines.push("  fake-ip-filter:");
   for (const pat of cfg.fakeIpFilters) dnsLines.push("    - " + q(pat));
@@ -646,31 +635,13 @@ function toStringArray(val) {
   return [];
 }
 
-function fakeIpFilterCovers(filters, domain) {
-  const d = String(domain || "").trim().toLowerCase().replace(/\.+$/, "");
-  if (!d) return true;
-  for (const raw of filters || []) {
-    if (typeof raw !== "string") continue;
-    const pat = raw.trim().toLowerCase().replace(/\.+$/, "");
-    if (!pat) continue;
-    if (pat === d || pat === "*" || pat === "+.*") return true;
-    if (pat.startsWith("+.")) {
-      const sfx = pat.slice(2);
-      if (sfx && (d === sfx || d.endsWith("." + sfx))) return true;
-    } else if (pat.startsWith(".")) {
-      const sfx = pat.slice(1);
-      if (sfx && d.endsWith("." + sfx)) return true;
-    } else if (pat.startsWith("*.")) {
-      const sfx = pat.slice(2);
-      if (sfx && d.endsWith("." + sfx) && d.slice(0, -(sfx.length + 1)).indexOf(".") < 0) return true;
-    }
-  }
-  return false;
-}
-
 function hostValueHasNonIpCname(val) {
   const list = Array.isArray(val) ? val : [val];
-  return list.some((item) => typeof item === "string" && item.trim() !== "" && !isIpLiteral(item.trim()));
+  return list.some((item) => {
+    if (typeof item !== "string") return false;
+    const t = item.trim().replace(/^domain:/i, "");
+    return t !== "" && !isIpLiteral(t);
+  });
 }
 
 function collectCarrierDohDirectHosts(carrierRules, carrierDns) {
@@ -910,14 +881,19 @@ function buildMergedRuleProviders(rootProject, memberPlans) {
     return finalName;
   }
 
-  // 优先注册根工程规则集，确保主用户与预设成员直接复用干净的内置名（private/reject/direct/proxy）
+  // 优先注册根工程规则集，确保主用户与预设成员直接复用干净的内置名（并记录同签名去重映射防悬空 RULE-SET）
+  const rootRuleProviderMap = new Map();
   for (const entry of collectRuleProviderEntriesFromProject(rootProject)) {
-    registerEntry(entry, "root");
+    const finalName = registerEntry(entry, "root");
+    rootRuleProviderMap.set(entry.name, finalName);
   }
 
   for (const plan of memberPlans) {
+    if (!plan.hasImported || plan.importMode !== "full") {
+      plan.ruleProviderMap = rootRuleProviderMap;
+      continue;
+    }
     plan.ruleProviderMap = new Map();
-    if (!plan.hasImported || plan.importMode !== "full") continue;
     for (const entry of collectRuleProviderEntriesFromProject(plan.sourceProj)) {
       const finalName = registerEntry(entry, plan.member.id);
       plan.ruleProviderMap.set(entry.name, finalName);
@@ -926,7 +902,8 @@ function buildMergedRuleProviders(rootProject, memberPlans) {
 
   return {
     sectionText: orderedBlocks.length > 0 ? ("rule-providers:\n" + orderedBlocks.join("\n")) : "",
-    registeredNames: new Set(byName.keys())
+    registeredNames: new Set(byName.keys()),
+    rootRuleProviderMap
   };
 }
 
@@ -1347,6 +1324,31 @@ function renderPresetMemberGroups(rootProject, plan, usedGroupNames) {
   return blocks;
 }
 
+function remapNodeDialerProxy(node, groupNameMap, nodeNameMap) {
+  if (!node || typeof node !== "object") return node;
+  const remapVal = (raw) => {
+    if (typeof raw !== "string") return raw;
+    const d = raw.trim();
+    if (!d) return raw;
+    if (nodeNameMap && nodeNameMap.has(d)) return nodeNameMap.get(d);
+    if (groupNameMap && groupNameMap.has(d)) return groupNameMap.get(d);
+    return raw;
+  };
+  let next = node;
+  if (typeof node["dialer-proxy"] === "string") {
+    const mapped = remapVal(node["dialer-proxy"]);
+    if (mapped !== node["dialer-proxy"]) next = Object.assign({}, next, { "dialer-proxy": mapped });
+  }
+  if (node.advanced && typeof node.advanced === "object" && !Array.isArray(node.advanced) && typeof node.advanced["dialer-proxy"] === "string") {
+    const mappedAdv = remapVal(node.advanced["dialer-proxy"]);
+    if (mappedAdv !== node.advanced["dialer-proxy"]) {
+      next = next === node ? Object.assign({}, node) : next;
+      next.advanced = Object.assign({}, node.advanced, { "dialer-proxy": mappedAdv });
+    }
+  }
+  return next;
+}
+
 function compileMultiProfilePlan(rootProject, nikki, { inlineCarrierActive, mixinCarrierActive }) {
   const primaryCarrier = selectPrimaryCarrier(rootProject, nikki);
   const carrierInlineOrMixin = Boolean(inlineCarrierActive || (mixinCarrierActive && primaryCarrier));
@@ -1372,8 +1374,8 @@ function compileMultiProfilePlan(rootProject, nikki, { inlineCarrierActive, mixi
     });
   }
 
-  // 1) proxy-providers 零冲突分配
-  const providerBlocks = [];
+  // 1) proxy-providers 零冲突分配（自建节点块延后至策略组前缀映射完成再渲染，确保 dialer-proxy 同步重写）
+  const providerSpecs = [];
   const emittedProviderIds = new Set();
   function allocateProviderId(preferredId, memberId) {
     if (!emittedProviderIds.has(preferredId)) return preferredId;
@@ -1427,11 +1429,11 @@ function compileMultiProfilePlan(rootProject, nikki, { inlineCarrierActive, mixi
       );
       absorbProviderExtras(prov, isSkippedPrimaryCarrier);
       if (isSkippedPrimaryCarrier) continue;
-      providerBlocks.push(renderProviderBlock(prov, rootProject, prov.id));
+      providerSpecs.push({ kind: "raw", text: renderProviderBlock(prov, rootProject, prov.id) });
       if (prov.id) emittedProviderIds.add(prov.id);
     }
     if (rootProject.customNodes.length > 0) {
-      providerBlocks.push(renderCustomProviderBlock(rootProject.customNodes, "p_custom"));
+      providerSpecs.push({ kind: "custom", nodes: rootProject.customNodes, overrideId: "p_custom", plan: null });
       emittedProviderIds.add("p_custom");
     }
   }
@@ -1463,14 +1465,14 @@ function compileMultiProfilePlan(rootProject, nikki, { inlineCarrierActive, mixi
         absorbProviderExtras(prov, isSkippedPrimaryCarrier);
         if (isSkippedPrimaryCarrier) continue;
         const nsId = allocateProviderId("u_" + plan.member.id + "__" + prov.id, plan.member.id);
-        providerBlocks.push(renderProviderBlock(prov, plan.sourceProj, nsId));
+        providerSpecs.push({ kind: "raw", text: renderProviderBlock(prov, plan.sourceProj, nsId) });
         emittedProviderIds.add(nsId);
         plan.origToNs.set(prov.id, nsId);
         plan.nsProviderIds.push(nsId);
       }
       if (plan.sourceProj.customNodes.length > 0) {
         const nsCustom = allocateProviderId("u_" + plan.member.id + "__custom", plan.member.id);
-        providerBlocks.push(renderCustomProviderBlock(plan.sourceProj.customNodes, nsCustom));
+        providerSpecs.push({ kind: "custom", nodes: plan.sourceProj.customNodes, overrideId: nsCustom, plan });
         emittedProviderIds.add(nsCustom);
         plan.origToNs.set("p_custom", nsCustom);
         plan.nsProviderIds.push(nsCustom);
@@ -1493,6 +1495,19 @@ function compileMultiProfilePlan(rootProject, nikki, { inlineCarrierActive, mixi
       groupBlocks.push.apply(groupBlocks, renderPresetMemberGroups(rootProject, plan, usedGroupNames));
     }
   }
+
+  // 4) 完成自建节点块渲染：按所属成员 groupNameMap 重写 dialer-proxy 指向带前缀的策略组
+  const rootCustomOwnerPlan = memberPlans.find((mp) => mp.member.role === "owner" && !mp.hasImported)
+    || memberPlans.find((mp) => !mp.hasImported)
+    || null;
+  const providerBlocks = providerSpecs.map((spec) => {
+    if (spec.kind === "raw") return spec.text;
+    const ownerPlan = spec.plan || rootCustomOwnerPlan;
+    const mappedNodes = ownerPlan && ownerPlan.groupNameMap && ownerPlan.groupNameMap.size > 0
+      ? spec.nodes.map((node) => remapNodeDialerProxy(node, ownerPlan.groupNameMap, null))
+      : spec.nodes;
+    return renderCustomProviderBlock(mappedNodes, spec.overrideId);
+  });
 
   return {
     primaryCarrier,
@@ -1525,12 +1540,17 @@ function remapRuleLine(line, groupNameMap, ruleProviderMap) {
     const mappedTarget = groupNameMap && groupNameMap.has(target) ? groupNameMap.get(target) : target;
     return parsed.type + "," + mappedTarget;
   }
+  const targetIdx = rewriteTargetIndex(segments);
   if (parsed.type === "RULE-SET" && segments.length >= 2 && ruleProviderMap && ruleProviderMap.has(segments[1])) {
     segments[1] = ruleProviderMap.get(segments[1]);
+  } else if ((parsed.type === "AND" || parsed.type === "OR" || parsed.type === "NOT") && targetIdx >= 2 && ruleProviderMap && ruleProviderMap.size > 0) {
+    const expr = segments.slice(1, targetIdx).join(",");
+    const rewritten = rewriteNestedRuleSets(expr, (ref) => (ruleProviderMap.has(ref) ? ruleProviderMap.get(ref) : ref));
+    segments.splice(1, targetIdx - 1, rewritten);
   }
-  const targetIdx = rewriteTargetIndex(segments);
-  if (targetIdx >= 0 && groupNameMap && groupNameMap.has(segments[targetIdx])) {
-    segments[targetIdx] = groupNameMap.get(segments[targetIdx]);
+  const finalTargetIdx = rewriteTargetIndex(segments);
+  if (finalTargetIdx >= 0 && groupNameMap && groupNameMap.has(segments[finalTargetIdx])) {
+    segments[finalTargetIdx] = groupNameMap.get(segments[finalTargetIdx]);
   }
   return segments.join(",");
 }
@@ -1560,7 +1580,7 @@ function buildMemberSubRuleLines(rootProject, plan, hoistedDirectDomains) {
         const host = String(parsed.content || "").trim().replace(/\.+$/, "").toLowerCase();
         if (hoistedDirectDomains.has(host)) continue;
       }
-      out.push(remapRuleLine(line, plan.groupNameMap, null));
+      out.push(remapRuleLine(line, plan.groupNameMap, plan.ruleProviderMap));
     }
     return out;
   }
@@ -1711,7 +1731,9 @@ export function buildNikkiConfig(project, options = {}) {
   const dnsPort = nikki.dnsListenPort;
   const loopbackTarget = "udp://127.0.0.1:" + dnsPort;
   const fc = p.fullConfig || {};
-  const dnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
+  const rawDnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
+  const cleanDnsCn = dedupe(rawDnsCn.filter((s) => typeof s === "string" && s.trim() && !isLoopbackDnsServer(s)));
+  const dnsCn = cleanDnsCn.length > 0 ? cleanDnsCn : DEFAULT_DNS_CN.slice();
   const dnsForeign = Array.isArray(fc.dnsForeign) && fc.dnsForeign.length ? fc.dnsForeign : DEFAULT_DNS_FOREIGN;
   const enhancedMode = fc.enhancedMode === "redir-host" ? "redir-host" : "fake-ip";
 
@@ -1757,8 +1779,12 @@ export function buildNikkiConfig(project, options = {}) {
     if (typeof cDns["fake-ip-filter-mode"] === "string" && cDns["fake-ip-filter-mode"].trim()) {
       fakeIpFilterMode = cDns["fake-ip-filter-mode"].trim();
     }
-    for (const f of toStringArray(cDns["fake-ip-filter"])) {
-      if (fakeIpFilters.indexOf(f) < 0) fakeIpFilters.push(f);
+    if (fakeIpFilterMode.toLowerCase() === "whitelist") {
+      fakeIpFilters = dedupe(toStringArray(cDns["fake-ip-filter"]));
+    } else {
+      for (const f of toStringArray(cDns["fake-ip-filter"])) {
+        if (fakeIpFilters.indexOf(f) < 0) fakeIpFilters.push(f);
+      }
     }
 
     const carrierDefaultNs = toStringArray(cDns["default-nameserver"]).filter((s) => !isLoopbackDnsServer(s));
@@ -1831,13 +1857,13 @@ export function buildNikkiConfig(project, options = {}) {
     }
   }
 
-  // fake-ip 模式下保护 hosts 的非 IP CNAME 目标域名不被回填成 Fake-IP
+  // fake-ip 模式下保护 hosts 的非 IP CNAME 目标域名不被回填成 Fake-IP（兼容 domain: 前缀）
   if (enhancedMode === "fake-ip" && fakeIpFilterMode.toLowerCase() !== "whitelist") {
     for (const hk of Object.keys(mergedHosts)) {
       const targets = Array.isArray(mergedHosts[hk]) ? mergedHosts[hk] : [mergedHosts[hk]];
       for (const target of targets) {
         if (typeof target !== "string") continue;
-        const t = target.trim();
+        const t = target.trim().replace(/^domain:/i, "");
         if (!t || isIpLiteral(t)) continue;
         if (!fakeIpFilterCovers(fakeIpFilters, t)) fakeIpFilters.push(t);
       }
@@ -1855,7 +1881,7 @@ export function buildNikkiConfig(project, options = {}) {
     "# 生成时间: " + now.toISOString(),
     "# 模式: " + (isCarrierInline ? "standalone + 主载体合体 (" + (carrierId || "inline") + ")" : "standalone 纯 proxy-providers") +
       " | 代理模式: " + nikki.proxyMode + " | DNS 端口: " + dnsPort,
-    "# 部署位置: /etc/nikki/profiles/" + nikki.profileFileName,
+    "# 部署位置: /etc/nikki/profiles/" + String(nikki.profileFileName || "").replace(/[\r\n]+/g, " "),
     "# 注意: 含订阅 URL / 节点凭据，请勿公开分享",
     renderNikkiMetaComment(nikki, "standalone"),
     "# " + "=".repeat(60)
@@ -1925,6 +1951,7 @@ export function buildNikkiConfig(project, options = {}) {
     ipv6Flag,
     enhancedMode,
     fakeIpRange,
+    fakeIpFilterMode,
     hasHosts: hostLines.length > 0,
     defaultNameservers,
     fakeIpFilters,
@@ -2414,7 +2441,9 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
   const dnsPort = nikki.dnsListenPort;
   const loopbackTarget = "udp://127.0.0.1:" + dnsPort;
   const fc = p.fullConfig || {};
-  const dnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
+  const rawDnsCn = Array.isArray(fc.dnsCn) && fc.dnsCn.length ? fc.dnsCn : DEFAULT_DNS_CN;
+  const cleanDnsCn = dedupe(rawDnsCn.filter((s) => typeof s === "string" && s.trim() && !isLoopbackDnsServer(s)));
+  const dnsCn = cleanDnsCn.length > 0 ? cleanDnsCn : DEFAULT_DNS_CN.slice();
   const dnsForeign = Array.isArray(fc.dnsForeign) && fc.dnsForeign.length ? fc.dnsForeign : DEFAULT_DNS_FOREIGN;
   const enhancedMode = fc.enhancedMode === "redir-host" ? "redir-host" : "fake-ip";
   const effectiveLogLevel = normalizeLogLevel(opts.logLevel, "warning");
@@ -2425,10 +2454,10 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
     mixinCarrierActive: false
   });
 
-  // 1) 汇总全部扁平化节点（上游抓取节点 + 根自建节点 + 各成员导入工程自建节点）
+  // 1) 汇总全部扁平化节点（上游抓取节点 + 根自建节点 + 各成员导入工程自建节点），追踪每成员自建节点重命名防跨用户串线
   const entries = [];
   const usedNames = new Set();
-  const pushUniqueProxy = (rawProxy, providerId) => {
+  const pushUniqueProxy = (rawProxy, providerId, customOwnerPlan, customNodeNameMap) => {
     if (!rawProxy || typeof rawProxy !== "object") return;
     const baseName = String(rawProxy.name == null ? "" : rawProxy.name).trim();
     const type = String(rawProxy.type == null ? "" : rawProxy.type).trim();
@@ -2441,32 +2470,46 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
       seq += 1;
     }
     usedNames.add(finalName);
+    if (customNodeNameMap && !customNodeNameMap.has(baseName)) {
+      customNodeNameMap.set(baseName, finalName);
+    }
     const cloned = Object.assign({}, rawProxy, { name: finalName });
-    entries.push({ name: finalName, providerId: String(providerId || ""), proxy: cloned });
+    entries.push({
+      name: finalName,
+      providerId: String(providerId || ""),
+      proxy: cloned,
+      customOwnerPlan: customOwnerPlan || null,
+      customNodeNameMap: customNodeNameMap || null
+    });
   };
 
   if (Array.isArray(b.nodes)) {
     for (const item of b.nodes) {
       if (!item || typeof item !== "object") continue;
       const proxyObj = item.proxy && typeof item.proxy === "object" ? item.proxy : item;
-      pushUniqueProxy(proxyObj, item.providerId || "");
+      pushUniqueProxy(proxyObj, item.providerId || "", null, null);
     }
   }
 
   const anyImportedEnabled = compiled.memberPlans.some((mp) => mp.hasImported);
   const anyNonImportedEnabled = compiled.memberPlans.some((mp) => !mp.hasImported);
   const emitRootProviders = !anyImportedEnabled || anyNonImportedEnabled;
+  const rootCustomOwnerPlan = compiled.memberPlans.find((mp) => mp.member.role === "owner" && !mp.hasImported)
+    || compiled.memberPlans.find((mp) => !mp.hasImported)
+    || null;
   if (emitRootProviders) {
+    const rootCustomNodeMap = new Map();
     for (const node of p.customNodes) {
-      pushUniqueProxy(buildCustomNodeObject(node), "p_custom");
+      pushUniqueProxy(buildCustomNodeObject(node), "p_custom", rootCustomOwnerPlan, rootCustomNodeMap);
     }
   }
   for (const plan of compiled.memberPlans) {
     if (!plan.hasImported || !plan.sourceProj.customNodes.length) continue;
     const nsCustom = plan.origToNs.get("p_custom");
     if (!nsCustom) continue;
+    const memberCustomNodeMap = new Map();
     for (const node of plan.sourceProj.customNodes) {
-      pushUniqueProxy(buildCustomNodeObject(node), nsCustom);
+      pushUniqueProxy(buildCustomNodeObject(node), nsCustom, plan, memberCustomNodeMap);
     }
   }
 
@@ -2491,7 +2534,7 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
       const targets = Array.isArray(mergedHosts[hk]) ? mergedHosts[hk] : [mergedHosts[hk]];
       for (const target of targets) {
         if (typeof target !== "string") continue;
-        const t = target.trim();
+        const t = target.trim().replace(/^domain:/i, "");
         if (!t || isIpLiteral(t)) continue;
         if (!fakeIpFilterCovers(fakeIpFilters, t)) fakeIpFilters.push(t);
       }
@@ -2512,7 +2555,7 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
     "# Mihomo Forge v" + VERSION + " — Nikki 路由器多人隔离配置（服务端扁平化单文件）",
     "# 生成时间: " + now.toISOString(),
     "# 整合节点数: " + entries.length + " | 代理模式: " + nikki.proxyMode + " | DNS 端口: " + dnsPort,
-    "# 部署位置: /etc/nikki/profiles/" + nikki.profileFileName,
+    "# 部署位置: /etc/nikki/profiles/" + String(nikki.profileFileName || "").replace(/[\r\n]+/g, " "),
     "# 注意: 含真实代理节点凭据，请勿公开分享",
     renderNikkiMetaComment(nikki, "standalone"),
     "# " + "=".repeat(60)
@@ -2607,13 +2650,18 @@ export function buildFlattenedNikkiConfig(project, bundle = {}, options = {}) {
 
   baseLines.push.apply(baseLines, dnsLines);
 
-  // 4) 顶层 proxies（展开 hosts 域名别名，不含 proxy-providers）
+  // 4) 顶层 proxies（重写自建节点 dialer-proxy 防组名失效/跨用户串线，并展开 hosts 域名别名）
   const parts = [header, baseLines.join("\n")];
   const aliasMap = buildDomainAliasMap(mergedHosts);
   if (entries.length === 0) {
     parts.push("proxies: []");
   } else {
-    parts.push("proxies:\n" + entries.map((e) => renderFlattenedProxyBlock(expandProxyServerFromHosts(e.proxy, aliasMap))).join("\n\n"));
+    parts.push("proxies:\n" + entries.map((e) => {
+      const dialerFixed = (e.customOwnerPlan || e.customNodeNameMap)
+        ? remapNodeDialerProxy(e.proxy, e.customOwnerPlan ? e.customOwnerPlan.groupNameMap : null, e.customNodeNameMap)
+        : e.proxy;
+      return renderFlattenedProxyBlock(expandProxyServerFromHosts(dialerFixed, aliasMap));
+    }).join("\n\n"));
   }
 
   // 5) 严格多人隔离的扁平化 proxy-groups（使用 v1.3.4 [<username>] 前缀与重名消歧）
@@ -2735,7 +2783,7 @@ export function buildNikkiMixin(project, options = {}) {
   if (hostLines.length > 0) {
     dnsLines.push("  use-hosts: true");
   }
-  if (hasDomainDnsServer(mergedPolicy, proxyServerNameservers)) {
+  if (hasDomainDnsServer(mergedPolicy, [proxyServerNameservers])) {
     dnsLines.push("  default-nameserver:");
     for (const addr of DEFAULT_BOOTSTRAP_DNS) dnsLines.push("    - " + renderDnsEntry(addr, false));
   }
@@ -2865,6 +2913,7 @@ function buildMixinHostsDnsHookLines(proxyServerNameservers) {
     "        | map(.value)",
     "        | flatten",
     '        | map(select(tag == "!!str"))',
+    '        | map(sub("(?i)^domain:"; ""))',
     '        | map(select(test("^([0-9]{1,3}\\\\.){3}[0-9]{1,3}$|:") | not))',
     "      )) | unique",
     "    )",
@@ -3255,10 +3304,32 @@ export function verifyNikkiConfig(yamlText, project) {
   const orderedMembers = nikki.members.filter((m) => m && m.enabled !== false)
     .concat(nikki.members.filter((m) => m && m.enabled === false));
   for (const m of orderedMembers) {
+    const isEnabled = m.enabled !== false;
+    const hasImported = Boolean(m.importedProject && typeof m.importedProject === "object" && !Array.isArray(m.importedProject));
+    const importMode = hasImported ? (m.importMode === "providers-only" ? "providers-only" : "full") : null;
+    const isHolder = Boolean(
+      (allowedCarrierMemberId && m.id === allowedCarrierMemberId) ||
+      (!allowedCarrierMemberId && m.role === "owner")
+    );
+    let memberHasSource = isHolder;
+    if (!memberHasSource) {
+      if (hasImported) {
+        const sp = normalizeProject(m.importedProject);
+        memberHasSource = (sp.providers || []).length > 0 || (sp.customNodes || []).length > 0;
+      } else {
+        memberHasSource = Array.isArray(m.providers) && m.providers.length > 0;
+      }
+    }
+    const emitsGroups = isEnabled && (
+      m.role === "owner" ||
+      (hasImported && importMode === "full") ||
+      m.rulePreset !== "direct" ||
+      memberHasSource
+    );
+    if (!emitsGroups) continue;
     const mPrefix = chooseGroupPrefix(m, simUsedNames);
     simUsedNames.add(mPrefix + ENTRY_GROUP_LABEL);
-    if (allowedCarrierMemberId && m.id === allowedCarrierMemberId) continue;
-    if (!allowedCarrierMemberId && m.role === "owner") continue;
+    if (isHolder) continue;
     disallowedEntryNames.add(mPrefix + ENTRY_GROUP_LABEL);
     disallowedEntryNames.add("👤 " + memberDisplayName(m) + " · 节点选择");
     disallowedEntryNames.add("👤 " + memberDisplayName(m) + " (" + m.id + ") · 节点选择");

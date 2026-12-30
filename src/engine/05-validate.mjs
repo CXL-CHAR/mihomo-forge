@@ -11,7 +11,8 @@ import {
   NIKKI_MEMBER_RULE_PRESETS, NIKKI_FALLBACK_ACTIONS
 } from "./01-constants.mjs";
 import {
-  dedupe, hasOwn, selectedRegionCodes, customGroupsOf, groupNameList, compileFilter, parseRuleLine
+  dedupe, hasOwn, selectedRegionCodes, customGroupsOf, groupNameList, compileFilter, parseRuleLine,
+  rewriteNestedRuleSets
 } from "./02-helpers.mjs";
 import { normalizeProject, collectRuleProviderNames } from "./04-normalize.mjs";
 
@@ -122,6 +123,8 @@ function validateProvidersSection(raw, p, errors, warnings) {
 
     if (String(prov.prefix).trim() === "") {
       errors.push(tag + " prefix 不能为空");
+    } else if (/[\r\n]/.test(String(prov.prefix))) {
+      errors.push(tag + " prefix 不得包含换行: " + JSON.stringify(prov.prefix));
     } else if (seenPrefixes.has(prov.prefix)) {
       errors.push(tag + " prefix 重复: " + JSON.stringify(prov.prefix));
     }
@@ -204,16 +207,23 @@ function validateCustomNodesSection(p, errors, warnings) {
     groupNameList(p).filter((g) => g !== INFO_GROUP_LABEL)
       .concat(p.customNodes.map((n) => String(n && n.name != null ? n.name : "").trim()).filter(Boolean))
   );
+  const seenNodeNames = new Set();
   p.customNodes.forEach((node, i) => {
     const tag = "customNodes[" + i + "]";
     const missing = [];
-    if (node.name == null || String(node.name).trim() === "") missing.push("name");
+    const selfName = node.name == null ? "" : String(node.name).trim();
+    if (selfName === "") missing.push("name");
+    else if (seenNodeNames.has(selfName)) errors.push(tag + " name 重复: " + JSON.stringify(selfName));
+    else seenNodeNames.add(selfName);
     if (node.type == null || String(node.type).trim() === "") missing.push("type");
     if (node.server == null || String(node.server).trim() === "") missing.push("server");
     if (node.port == null || String(node.port).trim() === "") {
       missing.push("port");
-    } else if (!Number.isFinite(Number(node.port)) || Number(node.port) <= 0 || Number(node.port) > 65535) {
-      errors.push(tag + " port 非法: " + JSON.stringify(node.port));
+    } else {
+      const portNum = Number(node.port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        errors.push(tag + " port 非法: " + JSON.stringify(node.port));
+      }
     }
     if (missing.length > 0) errors.push(tag + " 缺少字段: " + missing.join(", "));
 
@@ -228,10 +238,17 @@ function validateCustomNodesSection(p, errors, warnings) {
       warnings.push(tag + ' 协议 "' + type + '" 未内置校验，字段按原样输出');
     }
 
-    // dialer-proxy（v0.14：链式代理前置组/节点校验）
-    const dialerRaw = node["dialer-proxy"] != null ? String(node["dialer-proxy"]).trim() : "";
+    // advanced 逃生口：必须是普通对象，且不得覆盖保留键
+    const advObj = hasOwn(node, "advanced") && node.advanced && typeof node.advanced === "object" && !Array.isArray(node.advanced)
+      ? node.advanced
+      : null;
+
+    // dialer-proxy（v0.14：链式代理前置组/节点校验，同步检查 advanced["dialer-proxy"]）
+    const effectiveDialer = advObj && hasOwn(advObj, "dialer-proxy")
+      ? advObj["dialer-proxy"]
+      : node["dialer-proxy"];
+    const dialerRaw = effectiveDialer != null ? String(effectiveDialer).trim() : "";
     if (dialerRaw !== "") {
-      const selfName = String(node.name == null ? "" : node.name).trim();
       if (selfName && dialerRaw === selfName) {
         errors.push(tag + " dialer-proxy 不能指向节点自身: " + JSON.stringify(dialerRaw));
       } else if (dialerRaw === INFO_GROUP_LABEL) {
@@ -241,7 +258,6 @@ function validateCustomNodesSection(p, errors, warnings) {
       }
     }
 
-    // advanced 逃生口：必须是普通对象，且不得覆盖保留键
     if (hasOwn(node, "advanced") && node.advanced !== undefined && node.advanced !== null) {
       const adv = node.advanced;
       if (typeof adv !== "object" || Array.isArray(adv)) {
@@ -311,7 +327,7 @@ function validateRulesSection(raw, p, errors, warnings) {
   const ruleProviderNameSet = new Set(ruleProviderList);
   const ruleProviderListText = ruleProviderList.length ? ruleProviderList.join(" / ") : "无";
   const usedRuleProviders = new Set();
-  const ruleTargetSet = new Set(groupNameList(p).concat(["DIRECT", "REJECT", "REJECT-DROP"]));
+  const ruleTargetSet = new Set(groupNameList(p).concat(["DIRECT", "REJECT", "REJECT-DROP", "PASS"]));
   const noResolveSet = new Set(NO_RESOLVE_TYPES);
   const ruleItems = p.rules.items;
   const matchIndexes = [];
@@ -346,13 +362,13 @@ function validateRulesSection(raw, p, errors, warnings) {
       errors.push(tag + " 规则类型不支持: " + JSON.stringify(parsed.type));
     }
     if (!ruleTargetSet.has(parsed.target)) {
-      errors.push(tag + " 目标不存在: " + JSON.stringify(parsed.target) + "（可用组：入口组 / 地区组 / 其他地区 / 自定义分组 / DIRECT / REJECT / REJECT-DROP）");
+      errors.push(tag + " 目标不存在: " + JSON.stringify(parsed.target) + "（可用组：入口组 / 地区组 / 其他地区 / 自定义分组 / DIRECT / REJECT / REJECT-DROP / PASS）");
     }
     if (parsed.noResolve && !noResolveSet.has(parsed.type)) {
       errors.push(tag + " " + parsed.type + " 不支持 no-resolve");
     }
-    if (parsed.type === "RULE-SET") {
-      const ref = String(parsed.content == null ? "" : parsed.content).trim();
+    const checkRuleSetRef = (rawRef) => {
+      const ref = String(rawRef == null ? "" : rawRef).trim();
       if (ruleProviderNameSet.has(ref)) {
         usedRuleProviders.add(ref);
       } else if (BUILTIN_RULE_PROVIDER_IDS.indexOf(ref) >= 0) {
@@ -366,6 +382,14 @@ function validateRulesSection(raw, p, errors, warnings) {
           "（可用: " + ruleProviderListText + "）"
         );
       }
+    };
+    if (parsed.type === "RULE-SET") {
+      checkRuleSetRef(parsed.content);
+    } else if (parsed.type === "AND" || parsed.type === "OR" || parsed.type === "NOT") {
+      rewriteNestedRuleSets(parsed.content, (ref) => {
+        checkRuleSetRef(ref);
+        return ref;
+      });
     }
 
     if (seenRules.has(text)) {
@@ -697,7 +721,7 @@ function validateNikkiSection(raw, p, errors, warnings) {
       errors.push("nikki.profileFileName 必须是字符串");
     } else {
       const fn = rawNikki.profileFileName.trim();
-      if (fn !== "" && (/[\\/\r\n\0]/.test(fn) || fn.indexOf("..") >= 0)) {
+      if (fn !== "" && (fn === "." || /[\\/\r\n\0]/.test(fn) || fn.indexOf("..") >= 0)) {
         errors.push("nikki.profileFileName 不能包含路径分隔符或控制字符: " + JSON.stringify(fn));
       }
     }
@@ -772,6 +796,13 @@ function validateNikkiSection(raw, p, errors, warnings) {
       errors.push(tag + " id 重复: " + JSON.stringify(member.id));
     } else {
       seenMemberIds.add(member.id);
+    }
+
+    if (member.name && member.name.indexOf(",") >= 0) {
+      errors.push(tag + " name 不得包含逗号: " + JSON.stringify(member.name));
+    }
+    if (member.name && /[\r\n]/.test(member.name)) {
+      errors.push(tag + " name 不得包含换行: " + JSON.stringify(member.name));
     }
 
     member.devices.forEach((dev, j) => {

@@ -3401,3 +3401,258 @@ test("buildFullConfig（mihomo）：sniffer 补齐 Steam CM TLS 端口段且 fak
     assert.ok(!filters.includes(forbidden), `fake-ip-filter 禁止加入海外 Steam CDN 域名: ${forbidden}`);
   }
 });
+
+// ============================================================
+// 深度审计 27 项 Bug 回归测试（引擎 / 导入 / 节点 / 类型契约 / CLI）
+// ============================================================
+
+test("审计回归 #1/#2/#17/#18：安全转义（JS 注释注入、YAML 键与空对象、IPv6 DNS、domain: CNAME）", () => {
+  // #1: buildOverrideScript 剥离 carrier name/prefix 中的换行防 JS 注入，且校验拦截 prefix 换行
+  const pInj = defaultProject();
+  pInj.providers = [{ id: "p1", name: "MySub\nthrow new Error('INJECTED')", url: "https://a.example/sub", prefix: "[A]\n" }];
+  pInj.carrierProvider = "p1";
+  assert.ok(validateProject(pInj).errors.some((e) => e.includes("prefix 不得包含换行")));
+  const overrideJs = buildOverrideScript(pInj, { now: FIXED_NOW });
+  assert.doesNotThrow(() => new vm.Script(overrideJs), "生成的 forge-override.js 必须是合法 JS");
+
+  // #2: customNodes 特殊键名安全转义 + 空对象保留 {}
+  const pNode = defaultProject();
+  pNode.customNodes = [{
+    name: "n1",
+    type: "vless",
+    server: "1.2.3.4",
+    port: 443,
+    uuid: "11111111-1111-1111-1111-111111111111",
+    advanced: {
+      "ws-opts": { headers: { "X-Bad: key": "v", true: "yes", "123": "num" } },
+      "empty-map": {}
+    }
+  }];
+  assert.deepEqual(validateProject(pNode).errors, []);
+  const mergeDoc = parseYaml(buildMerge(pNode, { now: FIXED_NOW }));
+  const renderedNode = mergeDoc["proxy-providers"].p_custom.payload[0];
+  assert.equal(renderedNode["ws-opts"].headers["X-Bad: key"], "v");
+  assert.equal(renderedNode["ws-opts"].headers["true"], "yes");
+  assert.equal(renderedNode["ws-opts"].headers["123"], "num");
+  assert.deepEqual(renderedNode["empty-map"], {});
+
+  // #17: [IPv6]:port DNS 服务器必须加引号防 YAML 语法错误
+  const pV6 = defaultProject();
+  pV6.fullConfig = { base: "mihomo", tun: false, dnsCn: ["[2400:3200::1]:53", "https://doh.pub/dns-query"] };
+  assert.deepEqual(validateProject(pV6).errors, []);
+  const v6Doc = parseYaml(buildFullConfig(pV6, { now: FIXED_NOW }));
+  assert.equal(v6Doc.dns["proxy-server-nameserver"][0], "[2400:3200::1]:53");
+
+  // #18 & #9: isIpLiteral 不把 domain: CNAME 误判为 IP，buildFullConfig(mihomo) 补齐 default-nameserver 与 CNAME fake-ip-filter
+  assert.equal(isIpLiteral("domain:real-cdn.example.com"), false);
+  assert.equal(isIpLiteral("2001:db8::1"), true);
+  const pDns = defaultProject();
+  pDns.fullConfig = { base: "mihomo", tun: true };
+  pDns.providers = [{
+    id: "p1",
+    name: "A",
+    url: "https://a.example/sub",
+    prefix: "[A] ",
+    extraHosts: { "entry.a.example": "domain:cdn.real.example" }
+  }];
+  const dnsDoc = parseYaml(buildFullConfig(pDns, { now: FIXED_NOW }));
+  assert.deepEqual(dnsDoc.dns["default-nameserver"], DEFAULT_BOOTSTRAP_DNS);
+  assert.ok(dnsDoc.dns["fake-ip-filter"].includes("cdn.real.example"));
+  assert.ok(!dnsDoc.dns["fake-ip-filter"].includes("domain:cdn.real.example"));
+
+  // buildOverrideScript 同样剥离 domain: 前缀补入 fake-ip-filter
+  pDns.carrierProvider = "p1";
+  const ovScript = buildOverrideScript(pDns, { now: FIXED_NOW });
+  const sandbox = { console: { log() {}, warn() {} } };
+  vm.runInNewContext(ovScript + "\n__res = main(__cfg, 'test');", Object.assign(sandbox, {
+    __cfg: {
+      hosts: { "entry.a.example": "domain:cdn.real.example" },
+      dns: { "enhanced-mode": "fake-ip", "proxy-server-nameserver": ["127.0.0.1:7874"], "fake-ip-filter": [] },
+      proxies: [{ name: "HK", type: "ss", server: "entry.a.example", port: 443, cipher: "aes-128-gcm", password: "pw" }]
+    }
+  }));
+  assert.ok(sandbox.__res.dns["fake-ip-filter"].includes("cdn.real.example"));
+});
+
+test("审计回归 #10/#11/#16/#21/#22：规则解析与校验边界、反引号 unionExcludeFilter、节点端口/重名校验", () => {
+  // #10: FINAL、小写 match、含双引号自定义组名作为 MATCH 目标均可通过 buildFullConfig 自检
+  for (const rawMatch of ["FINAL,DIRECT", "match,DIRECT"]) {
+    const p = defaultProject();
+    p.rules.items[p.rules.items.length - 1] = { raw: rawMatch, source: "custom" };
+    assert.deepEqual(validateProject(p).errors, []);
+    assert.ok(parseYaml(buildFullConfig(p, { now: FIXED_NOW })).rules.at(-1) === rawMatch);
+  }
+  const pQuote = defaultProject();
+  pQuote.customGroups = [{ name: 'My "VIP" Group', type: "select", proxies: ["DIRECT"] }];
+  pQuote.rules.items[pQuote.rules.items.length - 1] = { raw: 'MATCH,My "VIP" Group', source: "custom" };
+  assert.deepEqual(validateProject(pQuote).errors, []);
+  assert.equal(parseYaml(buildFullConfig(pQuote, { now: FIXED_NOW })).rules.at(-1), 'MATCH,My "VIP" Group');
+
+  // #11: regionRegex 含反引号 ` 时 unionExcludeFilter 仍生成可编译正则
+  const pTick = defaultProject();
+  pTick.regionRegex = { HK: "(?i)HK`(?i)香港" };
+  assert.deepEqual(validateProject(pTick).errors, []);
+  const tickMerge = parseYaml(buildMerge(pTick, { now: FIXED_NOW }));
+  const otherGroup = tickMerge["proxy-groups"].find((g) => g.name === OTHER_GROUP_LABEL);
+  const compiledOther = compileFilter(otherGroup["exclude-filter"]);
+  assert.equal(compiledOther.test("HK 01"), true);
+  assert.equal(compiledOther.test("香港 01"), true);
+  assert.equal(compiledOther.test("Argentina 01"), false);
+
+  // #16: IP-ASN / SRC-IP-ASN 允许 no-resolve，规则目标允许 PASS
+  assert.ok(NO_RESOLVE_TYPES.includes("IP-ASN"));
+  assert.ok(NO_RESOLVE_TYPES.includes("SRC-IP-ASN"));
+  const pRules = defaultProject();
+  pRules.rules.items.unshift(
+    { raw: "IP-ASN,13335,DIRECT,no-resolve", source: "custom" },
+    { raw: "SRC-IP-ASN,13335,DIRECT,no-resolve", source: "custom" },
+    { raw: "DOMAIN,example.com,PASS", source: "custom" }
+  );
+  assert.deepEqual(validateProject(pRules).errors, []);
+
+  // #21: splitRuleSegments 不因未配对单引号吞掉逗号
+  const winPathRule = "PROCESS-PATH,C:\\Users\\O'Connor\\app.exe,DIRECT";
+  const parsedWin = parseRuleLine(winPathRule);
+  assert.equal(parsedWin.error, undefined);
+  assert.equal(parsedWin.content, "C:\\Users\\O'Connor\\app.exe");
+  assert.equal(parsedWin.target, "DIRECT");
+
+  // #22: 小数字符串端口、重复自定义节点名、advanced.dialer-proxy 均被拦截
+  const pBadNodes = defaultProject();
+  pBadNodes.customNodes = [
+    { name: "dup", type: "ss", server: "1.1.1.1", port: "443.5", cipher: "aes-128-gcm", password: "a" },
+    { name: "dup", type: "ss", server: "2.2.2.2", port: 443, cipher: "aes-128-gcm", password: "b", advanced: { "dialer-proxy": "NO_SUCH_GROUP" } }
+  ];
+  const nodeErrs = validateProject(pBadNodes).errors;
+  assert.ok(nodeErrs.some((e) => e.includes("port 非法")));
+  assert.ok(nodeErrs.some((e) => e.includes("name 重复")));
+  assert.ok(nodeErrs.some((e) => e.includes("dialer-proxy")));
+});
+
+test("审计回归 #5/#6/#7/#14/#22：分享链接 + 号保留、Go yaml.v3 同缩进列表、非法端口拦截与导入规则集边界", () => {
+  // #6: SS SIP002 Base64 含 +、密码与节点名含 + 均完整保留
+  const cred = "aes-256-gcm:a!>";
+  const b64 = Buffer.from(cred, "utf8").toString("base64");
+  assert.ok(b64.includes("+"));
+  const ssRes = parseShareLinks(`ss://${b64}@1.2.3.4:8388#Disney+`);
+  assert.deepEqual(ssRes.errors, []);
+  assert.equal(ssRes.nodes[0].password, "a!>");
+  assert.equal(ssRes.nodes[0].name, "Disney+");
+
+  const trRes = parseShareLinks("trojan://pass+123@1.2.3.4:443?sni=a.com#US+1");
+  assert.deepEqual(trRes.errors, []);
+  assert.equal(trRes.nodes[0].password, "pass+123");
+  assert.equal(trRes.nodes[0].name, "US+1");
+
+  // #7: Go yaml.v3 0 缩进列表在 parseClashYamlNodes 与 inspectSubscriptionPayload 中正常解析
+  const goYaml = [
+    "proxies:",
+    "- name: n1",
+    "  type: vless",
+    "  server: a.example.com",
+    "  port: 443",
+    "  alpn:",
+    "  - h2",
+    "  - http/1.1",
+    "dns:",
+    "  proxy-server-nameserver:",
+    "  - 127.0.0.1:5353"
+  ].join("\n");
+  const parsedNodes = parseClashYamlNodes(goYaml);
+  assert.deepEqual(parsedNodes.nodes[0].alpn, ["h2", "http/1.1"]);
+  assert.equal(inspectSubscriptionPayload(goYaml).hasLoopbackProxyDns, true);
+
+  // #22: parseClashYamlNodes 拦截非数字/越界/缺失端口
+  const badPortYaml = "proxies:\n  - name: b1\n    type: ss\n    server: 1.1.1.1\n    port: abc\n  - name: b2\n    type: ss\n    server: 1.1.1.1\n    port: 99999\n";
+  const badPortRes = parseClashYamlNodes(badPortYaml);
+  assert.equal(badPortRes.nodes.length, 0);
+  assert.equal(badPortRes.errors.length, 2);
+  const soloNoPort = parseClashYamlNodes("name: solo\ntype: ss\nserver: 1.1.1.1\n");
+  assert.equal(soloNoPort.nodes.length, 0);
+  assert.equal(soloNoPort.errors.length, 1);
+
+  // #14 & #5: 导入规则集遇 0 缩进注释、单行流式定义、含空格名称及 AND 嵌套 RULE-SET 均可正常导入并通过校验
+  const impYaml = [
+    "rule-providers:",
+    "# top-level comment inside rule-providers",
+    '  "Apple Rules": { type: http, behavior: domain, url: "https://example.com/apple.yaml", interval: 86400, header: { User-Agent: ["Clash"] } }',
+    "rules:",
+    "  # comment inside rules",
+    "  - RULE-SET,Apple Rules,DIRECT",
+    "  - AND,((RULE-SET,Apple Rules),(NETWORK,TCP)),DIRECT"
+  ].join("\n");
+  const parsedImp = parseImportedRules(impYaml);
+  assert.equal(parsedImp.ruleProviders.length, 1);
+  const mappedImp = mapImportedRules(parsedImp);
+  assert.ok(mappedImp.ruleProviders.includes("imp_Apple_Rules:"));
+  assert.ok(mappedImp.ruleProviders.includes('url: "https://example.com/apple.yaml"'));
+  assert.equal(mappedImp.rules[0], "RULE-SET,imp_Apple_Rules,DIRECT");
+  assert.equal(mappedImp.rules[1], "AND,((RULE-SET,imp_Apple_Rules),(NETWORK,TCP)),DIRECT");
+
+  const pImp = defaultProject();
+  pImp.rules.ruleProviders = mappedImp.ruleProviders;
+  pImp.rules.items.unshift(
+    { raw: mappedImp.rules[0], source: "imported" },
+    { raw: mappedImp.rules[1], source: "imported" }
+  );
+  assert.deepEqual(validateProject(pImp).errors, []);
+
+  // buildOverrideScript 正确解析流式与含嵌套流式对象的导入规则集
+  const ovJs = buildOverrideScript(pImp, { now: FIXED_NOW });
+  const ovBox = {};
+  vm.runInNewContext(ovJs + "\n__rp = JSON.stringify(FORGE_RULE_PROVIDERS);", ovBox);
+  const ovRp = JSON.parse(ovBox.__rp);
+  assert.equal(ovRp.imp_Apple_Rules.url, "https://example.com/apple.yaml");
+  assert.deepEqual(ovRp.imp_Apple_Rules.header, { "User-Agent": ["Clash"] });
+
+  // 直接传入单行流式 ruleProviders 片段给 buildOverrideScript 也能正确解析
+  const pFlowFrag = defaultProject();
+  pFlowFrag.rules.ruleProviders = '  imp_flow: { type: http, behavior: domain, url: "https://example.com/flow.yaml", header: { User-Agent: ["Clash"] } }';
+  const ovFlowBox = {};
+  vm.runInNewContext(buildOverrideScript(pFlowFrag, { now: FIXED_NOW }) + "\n__rp = JSON.stringify(FORGE_RULE_PROVIDERS);", ovFlowBox);
+  const ovFlowRp = JSON.parse(ovFlowBox.__rp);
+  assert.equal(ovFlowRp.imp_flow.url, "https://example.com/flow.yaml");
+  assert.deepEqual(ovFlowRp.imp_flow.header, { "User-Agent": ["Clash"] });
+});
+
+test("审计回归 #13/#24：engine.d.ts 导出契约、effectiveRegionOrder 双形态与 CLI --nikki 强制校验/写盘错误处理", async () => {
+  // #13: effectiveRegionOrder 同时兼容 project 对象与 regionOrder 数组
+  assert.deepEqual(effectiveRegionOrder(["US", "JP"]).slice(0, 2), ["US", "JP"]);
+  assert.deepEqual(effectiveRegionOrder({ regionOrder: ["JP", "US"] }).slice(0, 2), ["JP", "US"]);
+
+  // #13: engine.mjs 与 web/src/engine.d.ts 导出完全对齐，engine-router.mjs buildArtifacts 含 meta.regions
+  const engMod = await import("../src/engine.mjs");
+  const rtrMod = await import("../src/engine-router.mjs");
+  const dtsText = fs.readFileSync(path.join(ROOT, "web", "src", "engine.d.ts"), "utf8");
+  const dtsExports = new Set([...dtsText.matchAll(/export\s+(?:const|function)\s+([A-Za-z0-9_]+)/g)].map((m) => m[1]));
+  const missingInDts = Object.keys(engMod).filter((k) => !dtsExports.has(k));
+  assert.deepEqual(missingInDts, [], "engine.d.ts 缺少引擎导出: " + JSON.stringify(missingInDts));
+  assert.equal(rtrMod.buildArtifacts().meta.regions, 0);
+
+  // #24: cli.mjs gen --nikki 在 nikki.enabled=false 时仍强制校验 Nikki 非法配置，且写盘失败优雅退出
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "forge-cli-audit-"));
+  try {
+    const badNikkiProj = defaultProject();
+    badNikkiProj.nikki = {
+      enabled: false,
+      profileFileName: ".",
+      members: [{ id: "me", name: "Dad,Mom", role: "owner", enabled: true, devices: [{ name: "x", ip: "not-an-ip", mac: "", staticDhcp: false }], providers: [] }]
+    };
+    const badJson = path.join(tmpDir, "bad-nikki.json");
+    fs.writeFileSync(badJson, JSON.stringify(badNikkiProj), "utf8");
+    assert.throws(
+      () => execFileSync(process.execPath, [path.join(ROOT, "src", "cli.mjs"), "gen", badJson, "--nikki", "-o", path.join(tmpDir, "out")], { encoding: "utf8", stdio: "pipe" }),
+      (err) => err.status === 1 && /ip 格式非法|profileFileName|name 不得包含逗号/.test(String(err.stderr))
+    );
+
+    // 输出目录被同名文件占用时返回退出码 1 与清晰中文诊断（不吐原始堆栈）
+    const blockerFile = path.join(tmpDir, "not-a-dir");
+    fs.writeFileSync(blockerFile, "x", "utf8");
+    assert.throws(
+      () => execFileSync(process.execPath, [path.join(ROOT, "src", "cli.mjs"), "gen", "--sample", "-o", blockerFile], { encoding: "utf8", stdio: "pipe" }),
+      (err) => err.status === 1 && /无法创建输出目录/.test(String(err.stderr)) && !/at cmdGen/.test(String(err.stderr))
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

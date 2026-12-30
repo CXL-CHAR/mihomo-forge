@@ -10,10 +10,11 @@ import {
   RULE_PROVIDER_DEFS, BASE_RULES, MATCH_RULE
 } from "./01-constants.mjs";
 import {
-  q, yamlScalar, renderPort, renderInterval, utf8Length, dedupe, hasOwn,
+  q, safeYamlKey, renderDnsEntry, yamlScalar, renderPort, renderInterval, utf8Length, dedupe, hasOwn,
   selectedRegionCodes, effectiveRegex, unionExcludeFilter, customGroupsOf,
   groupNameList, providerExcludeFilter, ruleProviderUrl, ruleProviderPath, parseRuleLine,
-  splitLines, indentOf, stripInlineComment, unquoteYaml, extractDnsServerHost, compileFilter, isLoopbackDnsServer
+  splitLines, indentOf, stripInlineComment, unquoteYaml, extractDnsServerHost, compileFilter,
+  isIpLiteral, isLoopbackDnsServer, fakeIpFilterCovers
 } from "./02-helpers.mjs";
 import { normalizeProject, enabledBuiltinRuleProviders } from "./04-normalize.mjs";
 
@@ -47,16 +48,20 @@ function renderProviderBlock(prov, project) {
   return lines.join("\n");
 }
 
-// 自定义节点字段渲染：标量一行；普通对象递归成块（用于 ws-opts / grpc-opts 等）
+// 自定义节点字段渲染：标量一行；普通对象递归成块（空对象显式 {}，键名统一安全转义）
 function renderYamlFieldLines(key, value, indent) {
+  if (value === undefined) return [];
+  const k = safeYamlKey(key);
   if (value && typeof value === "object" && !Array.isArray(value)) {
-    const lines = [indent + key + ":"];
-    for (const child of Object.keys(value)) {
+    const keys = Object.keys(value).filter((child) => value[child] !== undefined);
+    if (keys.length === 0) return [indent + k + ": {}"];
+    const lines = [indent + k + ":"];
+    for (const child of keys) {
       lines.push.apply(lines, renderYamlFieldLines(child, value[child], indent + "  "));
     }
     return lines;
   }
-  return [indent + key + ": " + yamlScalar(value)];
+  return [indent + k + ": " + yamlScalar(value)];
 }
 
 function renderCustomProviderBlock(nodes) {
@@ -430,13 +435,6 @@ const TUN_LINES = [
   "    - 172.16.0.0/12"
 ];
 
-function renderDnsEntry(addr, quoteIfColon) {
-  const s = String(addr == null ? "" : addr).trim();
-  if (!s) return "";
-  if (quoteIfColon || /^tls:|^quic:|^tcp:|^udp:/.test(s) || /[#\s"']/.test(s)) return q(s);
-  return s;
-}
-
 function collectExtraHostsMap(project, excludeCarrierId) {
   const out = {};
   const list = Array.isArray(project && project.providers) ? project.providers : [];
@@ -502,12 +500,16 @@ function collectExtraProxyDnsDirectHosts(project) {
   return dedupe(hosts);
 }
 
-function hasDomainDnsServer(policyMap) {
-  if (!policyMap || typeof policyMap !== "object") return false;
-  for (const key of Object.keys(policyMap)) {
-    const val = policyMap[key];
-    const servers = Array.isArray(val) ? val : (typeof val === "string" ? [val] : []);
-    if (servers.some((srv) => Boolean(extractDnsServerHost(srv)))) return true;
+function hasDomainDnsServer(policyMap, extraLists) {
+  if (policyMap && typeof policyMap === "object") {
+    for (const key of Object.keys(policyMap)) {
+      const val = policyMap[key];
+      const servers = Array.isArray(val) ? val : (typeof val === "string" ? [val] : []);
+      if (servers.some((srv) => Boolean(extractDnsServerHost(srv)))) return true;
+    }
+  }
+  for (const list of extraLists || []) {
+    if (Array.isArray(list) && list.some((srv) => Boolean(extractDnsServerHost(srv)))) return true;
   }
   return false;
 }
@@ -640,24 +642,36 @@ function renderMihomoBaseLines(fc, extraHosts, extraProxyDns, logLevel = "warnin
     "  fake-ip-range: 198.18.0.1/16",
     "  respect-rules: true"
   ];
-  if (policyLines.length > 0 && hasDomainDnsServer(effectiveProxyDns)) {
+  const cleanDirectDns = dedupe(
+    dnsCn.filter((s) => typeof s === "string" && s.trim() && !isLoopbackDnsServer(s))
+  );
+  const directNameservers = cleanDirectDns.length > 0 ? cleanDirectDns : DEFAULT_DNS_CN;
+  if (hasDomainDnsServer(effectiveProxyDns, [dnsCn, dnsForeign, directNameservers])) {
     lines.push("  default-nameserver:");
     for (const addr of DEFAULT_BOOTSTRAP_DNS) lines.push("    - " + renderDnsEntry(addr, false));
   }
   if (hostLines.length > 0) {
     lines.push("  use-hosts: true");
   }
+  const fakeIpFilters = DEFAULT_FAKE_IP_FILTER.slice();
+  if (enhancedMode === "fake-ip" && extraHosts && typeof extraHosts === "object") {
+    for (const hk of Object.keys(extraHosts)) {
+      const targets = Array.isArray(extraHosts[hk]) ? extraHosts[hk] : [extraHosts[hk]];
+      for (const target of targets) {
+        if (typeof target !== "string") continue;
+        const t = target.trim().replace(/^domain:/i, "");
+        if (!t || isIpLiteral(t)) continue;
+        if (!fakeIpFilterCovers(fakeIpFilters, t)) fakeIpFilters.push(t);
+      }
+    }
+  }
   lines.push("  fake-ip-filter:");
-  for (const pat of DEFAULT_FAKE_IP_FILTER) lines.push("    - " + q(pat));
+  for (const pat of fakeIpFilters) lines.push("    - " + q(pat));
   lines.push("  proxy-server-nameserver:");
   for (const addr of dnsCn) lines.push("    - " + renderDnsEntry(addr, false));
   if (policyLines.length > 0) {
     lines.push.apply(lines, policyLines);
   }
-  const cleanDirectDns = dedupe(
-    dnsCn.filter((s) => typeof s === "string" && s.trim() && !isLoopbackDnsServer(s))
-  );
-  const directNameservers = cleanDirectDns.length > 0 ? cleanDirectDns : DEFAULT_DNS_CN;
   lines.push("  direct-nameserver:");
   for (const addr of directNameservers) lines.push("    - " + renderDnsEntry(addr, false));
   lines.push("  direct-nameserver-follow-policy: false");
@@ -686,7 +700,13 @@ function renderBaseSection(base, tun, fullConfig, extraHosts, extraProxyDns, log
   return lines.join("\n");
 }
 
-// 静态兜底自检：proxies: [] 必须存在，最后一条规则必须是 MATCH（允许用户自定义 MATCH 目标）。
+function isValidMatchRuleLine(line) {
+  if (!line.startsWith('  - "') || !line.endsWith('"')) return false;
+  const parsed = parseRuleLine(unquoteYaml(line.slice(4)));
+  return Boolean(parsed && !parsed.error && parsed.match && parsed.target);
+}
+
+// 静态兜底自检：proxies: [] 必须存在，最后一条规则必须是 MATCH/FINAL（允许用户自定义目标与转义引号）。
 function verifyFullConfig(text) {
   if (!/(^|\n)proxies: \[\](\n|$)/.test(text)) {
     throw new Error("完整配置自检失败：缺少 proxies: []");
@@ -696,7 +716,7 @@ function verifyFullConfig(text) {
   }
   const trimmedLines = text.replace(/\s+$/, "").split("\n");
   const lastLine = trimmedLines[trimmedLines.length - 1] || "";
-  if (!/^  - "MATCH,[^"]+"$/.test(lastLine)) {
+  if (!isValidMatchRuleLine(lastLine)) {
     throw new Error("完整配置自检失败：最后一条规则不是合法 MATCH 规则（实际：" + lastLine + "）");
   }
   return text;
@@ -825,6 +845,24 @@ function splitFlowItems(inner) {
   return items;
 }
 
+function findFlowEntryColon(pair) {
+  let quote = null;
+  let depth = 0;
+  for (let i = 0; i < pair.length; i++) {
+    const ch = pair[i];
+    if (quote) {
+      if (quote === '"' && ch === "\\" && i + 1 < pair.length) { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === "[" || ch === "{") { depth++; continue; }
+    if ((ch === "]" || ch === "}") && depth > 0) { depth--; continue; }
+    if (ch === ":" && depth === 0) return i;
+  }
+  return -1;
+}
+
 function parseYamlScalarValue(raw) {
   const s = stripInlineComment(String(raw == null ? "" : raw)).trim();
   if (s === "") return "";
@@ -841,7 +879,18 @@ function parseYamlScalarValue(raw) {
     if (!inner) return [];
     return splitFlowItems(inner).map((part) => parseYamlScalarValue(part)).filter((v, idx, arr) => !(v === "" && idx === arr.length - 1));
   }
-  if (s === "{}") return {};
+  if (s[0] === "{" && s[s.length - 1] === "}") {
+    const inner = s.slice(1, -1).trim();
+    const obj = {};
+    if (!inner) return obj;
+    for (const part of splitFlowItems(inner)) {
+      const idx = findFlowEntryColon(part);
+      if (idx < 0) continue;
+      const k = unquoteYaml(part.slice(0, idx).trim()).trim();
+      if (k) obj[k] = parseYamlScalarValue(part.slice(idx + 1));
+    }
+    return obj;
+  }
   return s;
 }
 
@@ -908,6 +957,16 @@ function parseImportedRuleProvidersToObjects(fragment) {
   let current = null;
   for (const line of lines) {
     if (!line.trim() || /^\s*#/.test(line)) continue;
+    const flowHeader = /^ {2}([A-Za-z0-9_.-]+):[ \t]+(\{.*\})[ \t]*(?:#.*)?$/.exec(line);
+    if (flowHeader) {
+      if (current) blocks.push(current);
+      current = null;
+      const parsedFlow = parseYamlScalarValue(flowHeader[2]);
+      if (parsedFlow && typeof parsedFlow === "object" && !Array.isArray(parsedFlow) && !hasOwn(out, flowHeader[1])) {
+        out[flowHeader[1]] = parsedFlow;
+      }
+      continue;
+    }
     const header = /^ {2}([A-Za-z0-9_.-]+):[ \t]*(?:#.*)?$/.exec(line);
     if (header) {
       if (current) blocks.push(current);
@@ -1149,9 +1208,9 @@ export function buildOverrideScript(project, options) {
   const ruleProviders = buildOverrideRuleProviderMap(p);
   const rules = collectRuleLines(p);
 
-  const carrierSummary = carrierData
+  const carrierSummary = (carrierData
     ? (carrierData.id + (carrierData.name && carrierData.name !== carrierData.id ? " (" + carrierData.name + ")" : "") + (carrierData.prefix ? " | 前缀: " + carrierData.prefix : ""))
-    : "未指定主订阅（脚本将清空原 proxies，全部走 proxy-providers）";
+    : "未指定主订阅（脚本将清空原 proxies，全部走 proxy-providers）").replace(/[\r\n]+/g, " ");
 
   const lines = [
     "// " + "=".repeat(60),
@@ -1232,10 +1291,10 @@ export function buildOverrideScript(project, options) {
     "",
     "function forgeIsIpLiteral(val) {",
     '  if (typeof val !== "string") return true;',
-    "  var s = val.trim();",
+    '  var s = val.trim().replace(/^domain:/i, "");',
     "  if (!s) return true;",
     "  if (/^\\d{1,3}(?:\\.\\d{1,3}){3}(?:\\/\\d+)?$/.test(s)) return true;",
-    '  return s.indexOf(":") >= 0;',
+    '  return s.indexOf(":") >= 0 && /^[0-9a-fA-F:.\\[\\]]+(?:\\/\\d+)?$/.test(s);',
     "}",
     "",
     "function forgeCollectNonLoopbackDns(list) {",
@@ -1337,7 +1396,7 @@ export function buildOverrideScript(project, options) {
     "          var targets = Array.isArray(rawVal) ? rawVal : [rawVal];",
     "          for (var j = 0; j < targets.length; j++) {",
     '            if (typeof targets[j] !== "string") continue;',
-    "            var target = targets[j].trim();",
+    "            var target = targets[j].trim().replace(/^domain:/i, \"\");",
     "            if (!target || forgeIsIpLiteral(target)) continue;",
     "            if (!forgeFakeIpFilterCovers(filters, target)) {",
     "              filters.push(target);",
@@ -1557,11 +1616,6 @@ export function buildOverrideScript(project, options) {
 // §4.8 服务端扁平化完整配置渲染（顶层 proxies + 服务端预分类）
 // ============================================================
 
-function renderYamlKey(key) {
-  const s = String(key == null ? "" : key);
-  return /^[a-zA-Z0-9_-]+$/.test(s) ? s : q(s);
-}
-
 function renderYamlSequenceItemLines(item, indent) {
   if (item === null || item === undefined) {
     return [indent + "- null"];
@@ -1594,7 +1648,7 @@ function renderYamlSequenceItemLines(item, indent) {
 
 function renderYamlAnyFieldLines(key, value, indent) {
   if (value === undefined) return [];
-  const k = renderYamlKey(key);
+  const k = safeYamlKey(key);
   if (value === null) return [indent + k + ": null"];
   if (Array.isArray(value)) {
     if (value.length === 0) return [indent + k + ": []"];
@@ -1852,7 +1906,7 @@ function verifyFlattenedConfig(text) {
   }
   const trimmedLines = text.replace(/\s+$/, "").split("\n");
   const lastLine = trimmedLines[trimmedLines.length - 1] || "";
-  if (!/^  - "MATCH,[^"]+"$/.test(lastLine)) {
+  if (!isValidMatchRuleLine(lastLine)) {
     throw new Error("扁平化配置自检失败：最后一条规则不是合法 MATCH 规则（实际：" + lastLine + "）");
   }
   return text;

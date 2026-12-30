@@ -25,6 +25,9 @@ declare module "@engine" {
   export const DEFAULT_DNS_CN: string[];
   export const DEFAULT_DNS_FOREIGN: string[];
   export const DEFAULT_BOOTSTRAP_DNS: string[];
+  export const DEFAULT_STEAM_CN_CDN_FAKE_IP_FILTER: string[];
+  export const DEFAULT_FAKE_IP_FILTER: string[];
+  export const DEFAULT_SNIFFER_LINES: string[];
   export const DEFAULT_FULL_CONFIG: { base: "verge" | "mihomo"; tun: boolean };
 
   export const NIKKI_PROFILE_MODES: readonly ["standalone", "mixin"];
@@ -123,6 +126,9 @@ declare module "@engine" {
     label: string;
     desc: string;
   }
+  export const RULE_SOURCE_BASES: Record<"fastly" | "jsdelivr" | "github", string>;
+  export const RULE_SOURCE_IDS: readonly ["fastly", "jsdelivr", "github", "custom"];
+  export const DEFAULT_RULE_SOURCE: { base: "fastly" | "jsdelivr" | "github" | "custom"; custom: string };
   export const DEFAULT_GHPROXY_PREFIX: string;
   export const RULE_MIRROR_PRESETS: RuleMirrorPreset[];
 
@@ -153,6 +159,7 @@ declare module "@engine" {
     matchedCount: number;
   }
 
+  export function ruleSourceBaseUrl(source: unknown): string;
   export function ruleProviderUrl(source: unknown, name: string): string;
   export function ruleProviderPath(name: string, format: string): string;
   export function parseImportedRuleProviderNames(text: string): string[];
@@ -177,8 +184,13 @@ declare module "@engine" {
   export function defaultRuleItems(): Array<{ raw: string; source: "default"; modified?: boolean }>;
   export const DEFAULT_RULE_ITEMS: Array<{ raw: string; source: "default" }>;
   export function normalizeRegionOrder(order: unknown): string[];
-  export function effectiveRegionOrder(order: unknown): string[];
-  export function compileFilter(pattern: string): RegExp;
+  export function effectiveRegionOrder(projectOrOrder: unknown): string[];
+  export interface MultiFilterMatcher {
+    source: string;
+    parts: RegExp[];
+    test(value: unknown): boolean;
+  }
+  export function compileFilter(pattern: string): RegExp | MultiFilterMatcher;
   export function parseRuleLine(line: string): {
     raw: string;
     type: string;
@@ -286,12 +298,42 @@ declare module "@engine" {
   export function collectRuleLines(project: unknown): string[];
   export function buildMerge(project: unknown, options?: { now?: Date }): string;
   export function buildFullConfig(project: unknown, options?: { now?: Date; base?: string; tun?: boolean }): string;
+  export function buildFlattenedFullConfig(
+    project: unknown,
+    bundle?: {
+      nodes?: Array<Record<string, unknown>>;
+      extraHosts?: Record<string, string | string[]>;
+      extraProxyDns?: Record<string, string | string[]>;
+      proxyDnsDirectDomains?: string[];
+    },
+    options?: { now?: Date; base?: string; tun?: boolean; logLevel?: string }
+  ): string;
   export function buildScript(project: unknown): string;
   export function buildOverrideScript(project: unknown, options?: { now?: Date }): string;
   export function buildNikkiConfig(
     project: unknown,
-    options?: { now?: Date; carrierYaml?: string }
+    options?: { now?: Date; carrierYaml?: string; logLevel?: string }
   ): string;
+  export function buildFlattenedNikkiConfig(
+    project: unknown,
+    bundle?: {
+      nodes?: Array<Record<string, unknown>>;
+      extraHosts?: Record<string, string | string[]>;
+      extraProxyDns?: Record<string, string | string[]>;
+      proxyDnsDirectDomains?: string[];
+    },
+    options?: { now?: Date; logLevel?: string; topProxyDomains?: string[] }
+  ): string;
+  export interface NikkiFetchSource {
+    namespaceId: string;
+    origProviderId: string;
+    memberId: string;
+    memberName: string;
+    isRoot: boolean;
+    sourceProject: Record<string, unknown>;
+    provider: Record<string, unknown>;
+  }
+  export function collectNikkiFetchSources(project: unknown): NikkiFetchSource[];
   export function buildNikkiMixin(project: unknown, options?: { now?: Date }): string;
   export interface NikkiDeclarativeSpec {
     profileMode: "standalone" | "mixin";
@@ -309,7 +351,7 @@ declare module "@engine" {
   }
   export function buildNikkiDeclarativeSpec(project: unknown): NikkiDeclarativeSpec;
   export function buildNikkiDeployScript(project: unknown, options?: { now?: Date }): string;
-  export function verifyNikkiConfig(yamlText: string, project: unknown): void;
+  export function verifyNikkiConfig(yamlText: string, project: unknown): boolean;
 
   export interface PulledNikkiUciState {
     enabled?: boolean;
@@ -360,6 +402,8 @@ declare module "@engine" {
         modified?: boolean;
         disabled?: boolean;
       }>;
+      regions?: string[];
+      customGroups?: Array<Record<string, unknown>>;
     };
     carrierYaml: string;
     summary: {

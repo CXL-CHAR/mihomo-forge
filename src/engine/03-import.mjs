@@ -10,7 +10,7 @@ import {
 import {
   dedupe, hasOwn, splitLines, indentOf, isTopLevelKeyLine, stripInlineComment,
   unquoteYaml, findTopLevelBlock, splitRuleSegments, extractRuleTarget, rewriteTargetIndex,
-  compileFilter, yamlScalar
+  rewriteNestedRuleSets, compileFilter, yamlScalar, safeYamlKey
 } from "./02-helpers.mjs";
 
 function parseRulesBlock(lines, start, warnings) {
@@ -18,7 +18,8 @@ function parseRulesBlock(lines, start, warnings) {
   let i = start + 1;
   for (; i < lines.length; i++) {
     const line = lines[i];
-    if (line.trim() === "") continue;
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed[0] === "#") continue;
     if (isTopLevelKeyLine(line)) break;
     if (/^\s*-(\s|$)/.test(line)) {
       const raw = line.replace(/^\s*-\s?/, "");
@@ -27,9 +28,24 @@ function parseRulesBlock(lines, start, warnings) {
       else warnings.push("rules 块中存在空条目，已忽略");
       continue;
     }
-    warnings.push("rules 块中存在无法识别的行，已忽略: " + line.trim());
+    warnings.push("rules 块中存在无法识别的行，已忽略: " + trimmed);
   }
   return { rules, end: i };
+}
+
+function findHeaderColonIndex(str) {
+  let quote = null;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (quote === '"' && ch === "\\" && i + 1 < str.length) { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === ":") return i;
+  }
+  return -1;
 }
 
 function parseRuleProvidersBlock(lines, start, warnings) {
@@ -39,21 +55,22 @@ function parseRuleProvidersBlock(lines, start, warnings) {
   let i = start + 1;
   for (; i < lines.length; i++) {
     const line = lines[i];
-    if (line.trim() === "") continue;
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed[0] === "#") continue;
     if (isTopLevelKeyLine(line)) break;
     const indent = indentOf(line);
     if (childIndent < 0) childIndent = indent;
-    const isKeyLine = indent === childIndent && line.trim()[0] !== "-" && /^\s*[^\s:#][^:]*:/.test(line);
+    const isKeyLine = indent === childIndent && trimmed[0] !== "-" && findHeaderColonIndex(trimmed) > 0;
     if (isKeyLine) {
-      const content = stripInlineComment(line.trim());
-      const colon = content.indexOf(":");
-      const name = unquoteYaml(colon >= 0 ? content.slice(0, colon) : content);
+      const content = stripInlineComment(trimmed);
+      const colon = findHeaderColonIndex(content);
+      const name = unquoteYaml(colon >= 0 ? content.slice(0, colon) : content).trim();
       if (current) providers.push(current);
       current = { name, lines: [line] };
     } else if (current) {
       current.lines.push(line);
     } else {
-      warnings.push("rule-providers 块中存在无法识别的行，已忽略: " + line.trim());
+      warnings.push("rule-providers 块中存在无法识别的行，已忽略: " + trimmed);
     }
   }
   if (current) providers.push(current);
@@ -61,14 +78,14 @@ function parseRuleProvidersBlock(lines, start, warnings) {
 }
 
 function renderJsonRuleProviderLines(name, obj, indent = "  ") {
-  const lines = [indent + name + ":"];
+  const lines = [indent + safeYamlKey(name) + ":"];
   for (const key of Object.keys(obj)) {
     const val = obj[key];
     if (val === undefined) continue;
     if (val && typeof val === "object" && !Array.isArray(val)) {
       lines.push.apply(lines, renderJsonRuleProviderLines(key, val, indent + "  "));
     } else {
-      lines.push(indent + "  " + key + ": " + yamlScalar(val));
+      lines.push(indent + "  " + safeYamlKey(key) + ": " + yamlScalar(val));
     }
   }
   return lines;
@@ -778,12 +795,83 @@ function pathExtensionOf(line) {
   return m ? m[1].toLowerCase() : "yaml";
 }
 
+function splitFlowTopItems(str) {
+  const parts = [];
+  let cur = "";
+  let quote = null;
+  let depth = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      cur += ch;
+      if (quote === '"' && ch === "\\" && i + 1 < str.length) { cur += str[++i]; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === "{" || ch === "[") depth++;
+    else if ((ch === "}" || ch === "]") && depth > 0) depth--;
+    else if (ch === "," && depth === 0) {
+      parts.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim() !== "") parts.push(cur);
+  return parts;
+}
+
+function parseFlowObjectValue(raw) {
+  const s = String(raw == null ? "" : raw).trim();
+  if (s.startsWith("{") && s.endsWith("}")) {
+    const obj = {};
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return obj;
+    for (const pair of splitFlowTopItems(inner)) {
+      const idx = findHeaderColonIndex(pair);
+      if (idx < 0) continue;
+      const k = unquoteYaml(pair.slice(0, idx).trim()).trim();
+      if (k) obj[k] = parseFlowObjectValue(pair.slice(idx + 1));
+    }
+    return obj;
+  }
+  if (s.startsWith("[") && s.endsWith("]")) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    return splitFlowTopItems(inner).map((item) => parseFlowObjectValue(item));
+  }
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return unquoteYaml(s);
+  if (s === "true") return true;
+  if (s === "false") return false;
+  if (s === "null" || s === "~") return null;
+  if (/^-?\d+$/.test(s)) return parseInt(s, 10);
+  return s;
+}
+
 // 单个导入规则集渲染成可直接挂在 rule-providers: 下的片段
 function renderMappedProviderBlock(provider) {
   const name = provider.name;
   const lines = Array.isArray(provider.lines) ? provider.lines : [];
   const keyIdx = findProviderKeyIndex(lines);
-  const props = (keyIdx < 0 ? lines : lines.slice(keyIdx + 1)).filter((line) => line.trim() !== "");
+  let props = (keyIdx < 0 ? lines : lines.slice(keyIdx + 1)).filter((line) => {
+    const t = line.trim();
+    return t !== "" && t[0] !== "#";
+  });
+
+  // 兼容单行流式定义：apple: { type: http, behavior: domain, url: ... }
+  if (props.length === 0 && keyIdx >= 0) {
+    const headerContent = stripInlineComment(lines[keyIdx].trim());
+    const colon = findHeaderColonIndex(headerContent);
+    const rest = colon >= 0 ? headerContent.slice(colon + 1).trim() : "";
+    if (rest.startsWith("{") && rest.endsWith("}")) {
+      const parsedObj = parseFlowObjectValue(rest);
+      if (parsedObj && typeof parsedObj === "object" && !Array.isArray(parsedObj)) {
+        const rendered = renderJsonRuleProviderLines(name, parsedObj, "  ").slice(1);
+        props = rendered;
+      }
+    }
+  }
 
   let minIndent = Infinity;
   for (const line of props) {
@@ -793,7 +881,7 @@ function renderMappedProviderBlock(provider) {
   if (!Number.isFinite(minIndent)) minIndent = 4;
   const delta = 4 - minIndent;
 
-  const out = ["  " + name + ":"];
+  const out = ["  " + safeYamlKey(name) + ":"];
   let hasPath = false;
   for (const line of props) {
     let indent = indentOf(line) + delta;
@@ -862,11 +950,15 @@ export function mapImportedRules(parsed, mapping, options) {
       warnings.push('规则集名 "' + rawName + '" 重复，仅保留首个');
       continue;
     }
-    let newName = "imp_" + rawName;
+    const safeBase = rawName
+      .replace(/[^A-Za-z0-9_.-]+/g, "_")
+      .replace(/_+/g, "_")
+      .replace(/^_+|_+$/g, "") || "ruleset";
+    let newName = "imp_" + safeBase;
     if (usedNames.has(newName)) {
       let n = 2;
-      while (usedNames.has("imp_" + rawName + "_" + n)) n++;
-      const candidate = "imp_" + rawName + "_" + n;
+      while (usedNames.has("imp_" + safeBase + "_" + n)) n++;
+      const candidate = "imp_" + safeBase + "_" + n;
       warnings.push('规则集名 "' + newName + '" 已存在，改用 "' + candidate + '"');
       newName = candidate;
     }
@@ -895,6 +987,7 @@ export function mapImportedRules(parsed, mapping, options) {
 
     const mapped = segments.map((segment) => segment.trim());
 
+    const targetIdx = rewriteTargetIndex(segments);
     if (type === "RULE-SET") {
       const ref = mapped[1];
       if (nameMap.has(ref)) {
@@ -913,10 +1006,28 @@ export function mapImportedRules(parsed, mapping, options) {
           }
         }
       }
+    } else if ((type === "AND" || type === "OR" || type === "NOT") && targetIdx >= 2) {
+      let dropLogicRule = false;
+      const expr = mapped.slice(1, targetIdx).join(",");
+      const rewrittenExpr = rewriteNestedRuleSets(expr, (ref) => {
+        if (nameMap.has(ref)) return nameMap.get(ref);
+        const matchedExisting = resolveExistingRuleProvider(ref, existingSet);
+        if (matchedExisting) return matchedExisting;
+        missingRuleProviders.push(ref);
+        if (keepMissingRuleSets) {
+          warnings.push('RULE-SET 引用的规则集 "' + ref + '" 尚未定义（已保留，请随后补充该规则集）');
+        } else {
+          warnings.push('RULE-SET 引用不存在的规则集 "' + ref + '"，已丢弃: ' + rule);
+          dropLogicRule = true;
+        }
+        return ref;
+      });
+      if (dropLogicRule) continue;
+      mapped.splice(1, targetIdx - 1, rewrittenExpr);
     }
 
-    const targetIdx = rewriteTargetIndex(segments);
-    if (targetIdx >= 0) mapped[targetIdx] = mapTargetValue(mapped[targetIdx], lookup, warnings, ctx, suggestionCache, samplesByTarget);
+    const finalTargetIdx = rewriteTargetIndex(mapped);
+    if (finalTargetIdx >= 0) mapped[finalTargetIdx] = mapTargetValue(mapped[finalTargetIdx], lookup, warnings, ctx, suggestionCache, samplesByTarget);
 
     rules.push(mapped.join(","));
   }

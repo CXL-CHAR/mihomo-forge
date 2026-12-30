@@ -375,12 +375,29 @@ export const DEFAULT_RULE_ITEMS = defaultRuleItems();
 // 内部工具
 // ============================================================
 
-// 转义并双引号包裹（§4.2：先 \ -> \\，再 " -> \"）
+// 转义并双引号包裹（§4.2：先 \ -> \\，再 " -> \"，并转义控制符与 YAML 行分隔符）
 export function q(value) {
   let s = value == null ? "" : String(value);
   s = s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   s = s.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
+  s = s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, (ch) => "\\x" + ch.charCodeAt(0).toString(16).padStart(2, "0"));
+  s = s.replace(/[\u0085\u2028\u2029]/g, (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
   return '"' + s + '"';
+}
+
+export function safeYamlKey(key) {
+  const k = String(key == null ? "" : key);
+  if (/^[A-Za-z0-9_-]+$/.test(k) && !RESERVED_YAML_WORDS.test(k) && !/^\d+$/.test(k)) {
+    return k;
+  }
+  return q(k);
+}
+
+export function renderDnsEntry(addr, quoteIfColon) {
+  const s = String(addr == null ? "" : addr).trim();
+  if (!s) return "";
+  if (quoteIfColon || /^tls:|^quic:|^tcp:|^udp:/.test(s) || /^[[\]{}&*!|>'"%@`]|:\s|[#\s"']/.test(s)) return q(s);
+  return s;
 }
 
 function isPlainSafeString(s) {
@@ -477,8 +494,9 @@ export function normalizeRegionOrder(value) {
   return out;
 }
 
-export function effectiveRegionOrder(project) {
-  return normalizeRegionOrder(project && project.regionOrder);
+export function effectiveRegionOrder(input) {
+  if (Array.isArray(input)) return normalizeRegionOrder(input);
+  return normalizeRegionOrder(input && input.regionOrder);
 }
 
 export function selectedRegionCodes(project) {
@@ -530,18 +548,22 @@ function stripOuterParens(source) {
   return s.slice(1, -1);
 }
 
-export function unionExcludeFilter(project) {
-  const parts = [];
-  for (const code of selectedRegionCodes(project)) {
-    let body = stripIgnoreCasePrefix(effectiveRegex(project, code));
+function pushUnionRegexParts(parts, rawPattern) {
+  for (const seg of String(rawPattern).split("`")) {
+    let body = stripIgnoreCasePrefix(seg);
     body = stripOuterParens(body).trim();
     if (body) parts.push(body);
   }
+}
+
+export function unionExcludeFilter(project) {
+  const parts = [];
+  for (const code of selectedRegionCodes(project)) {
+    pushUnionRegexParts(parts, effectiveRegex(project, code));
+  }
   // 信息组开启时，信息节点（剩余流量 / 到期等）也不能落进「其他地区」
   if (project.infoGroup !== false) {
-    let body = stripIgnoreCasePrefix(INFO_FILTER);
-    body = stripOuterParens(body).trim();
-    if (body) parts.push(body);
+    pushUnionRegexParts(parts, INFO_FILTER);
   }
   return "(?i)(" + parts.join("|") + ")";
 }
@@ -812,23 +834,13 @@ export function parseRuleLine(raw) {
   return out;
 }
 
-// 按顶层逗号切分（忽略括号内逗号）
+// 按顶层逗号切分（忽略括号内逗号；Mihomo 规则仅使用圆括号嵌套，不以单/双引号定界逗号）
 export function splitRuleSegments(rule) {
   const segments = [];
   let depth = 0;
-  let quote = null;
   let start = 0;
   for (let i = 0; i < rule.length; i++) {
     const ch = rule[i];
-    if (quote) {
-      if (ch === "\\") i++;
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
     if (ch === "(") depth++;
     else if (ch === ")") {
       if (depth > 0) depth--;
@@ -839,6 +851,38 @@ export function splitRuleSegments(rule) {
   }
   segments.push(rule.slice(start));
   return segments;
+}
+
+// 递归重写逻辑规则（AND/OR/NOT）表达式内部嵌套的 (RULE-SET,<name>[,...]) 规则集引用
+export function rewriteNestedRuleSets(expr, transformFn) {
+  const raw = String(expr == null ? "" : expr).trim();
+  if (!raw || raw[0] !== "(" || raw[raw.length - 1] !== ")") return raw;
+  let depth = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "(") depth++;
+    else if (raw[i] === ")") {
+      depth--;
+      if (depth === 0 && i !== raw.length - 1) return raw;
+    }
+  }
+  if (depth !== 0) return raw;
+  const inner = raw.slice(1, -1).trim();
+  if (!inner) return raw;
+  const segs = splitRuleSegments(inner).map((s) => s.trim());
+  const head = (segs[0] || "").toUpperCase();
+  if (head === "RULE-SET" && segs.length >= 2) {
+    const nextRef = transformFn(segs[1]);
+    segs[1] = nextRef == null ? segs[1] : String(nextRef);
+    return "(" + segs.join(",") + ")";
+  }
+  if ((head === "AND" || head === "OR" || head === "NOT") && segs.length >= 2) {
+    const subExpr = segs.slice(1).join(",");
+    return "(" + head + "," + rewriteNestedRuleSets(subExpr, transformFn) + ")";
+  }
+  if (segs.every((s) => s.startsWith("(") && s.endsWith(")"))) {
+    return "(" + segs.map((s) => rewriteNestedRuleSets(s, transformFn)).join(",") + ")";
+  }
+  return raw;
 }
 
 export function extractRuleTarget(rule) {
@@ -862,10 +906,32 @@ export function rewriteTargetIndex(segments) {
 }
 
 export function isIpLiteral(val) {
-  const s = String(val == null ? "" : val).trim();
+  const s = String(val == null ? "" : val).trim().replace(/^domain:/i, "");
   if (!s) return true;
   if (/^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d+)?$/.test(s)) return true;
-  return s.indexOf(":") >= 0;
+  return s.indexOf(":") >= 0 && /^[0-9a-fA-F:.\[\]]+(?:\/\d+)?$/.test(s);
+}
+
+export function fakeIpFilterCovers(filters, domain) {
+  const d = String(domain || "").trim().replace(/^domain:/i, "").toLowerCase().replace(/\.+$/, "");
+  if (!d) return true;
+  for (const raw of filters || []) {
+    if (typeof raw !== "string") continue;
+    const pat = raw.trim().toLowerCase().replace(/\.+$/, "");
+    if (!pat) continue;
+    if (pat === d || pat === "*" || pat === "+.*") return true;
+    if (pat.startsWith("+.")) {
+      const sfx = pat.slice(2);
+      if (sfx && (d === sfx || d.endsWith("." + sfx))) return true;
+    } else if (pat.startsWith(".")) {
+      const sfx = pat.slice(1);
+      if (sfx && d.endsWith("." + sfx)) return true;
+    } else if (pat.startsWith("*.")) {
+      const sfx = pat.slice(2);
+      if (sfx && d.endsWith("." + sfx) && d.slice(0, -(sfx.length + 1)).indexOf(".") < 0) return true;
+    }
+  }
+  return false;
 }
 
 export function isLoopbackDnsServer(entry) {

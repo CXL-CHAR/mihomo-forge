@@ -487,3 +487,45 @@ test("扁平化客户端与 Nikki DNS 均输出 direct-nameserver，且 Nikki �
     assert.ok(!doc.dns["fake-ip-filter"].includes("+.steamcontent.com"));
   }
 });
+
+test("审计回归 #3/#9/#10/#15/#18：扁平化跨用户 dialer-proxy 隔离、default-nameserver、FINAL/引号 MATCH、回环 dnsCn 与 domain: CNAME", () => {
+  // #3: 扁平化多成员自建前置节点同名碰撞时，成员落地节点 dialer-proxy 绑定到自己的重命名节点而非主用户节点；策略组引用同步加前缀
+  const ownerProj = defaultProject();
+  ownerProj.providers = [{ id: "p1", name: "A", url: "https://a.example/sub", prefix: "[A] " }];
+  ownerProj.customNodes = [
+    { name: "Relay", type: "ss", server: "1.1.1.1", port: 443, cipher: "aes-128-gcm", password: "owner_pw" },
+    { name: "OwnerExit", type: "vless", server: "4.4.4.4", port: 443, uuid: "11111111-1111-1111-1111-111111111111", "dialer-proxy": "🇯🇵 日本" }
+  ];
+  const bobProj = defaultProject();
+  bobProj.providers = [{ id: "p1", name: "B", url: "https://b.example/sub", prefix: "[B] " }];
+  bobProj.customNodes = [
+    { name: "Relay", type: "ss", server: "2.2.2.2", port: 443, cipher: "aes-128-gcm", password: "bob_pw" },
+    { name: "BobExit", type: "ss", server: "3.3.3.3", port: 443, cipher: "aes-128-gcm", password: "bob_exit", "dialer-proxy": "Relay" }
+  ];
+  ownerProj.fullConfig = { base: "mihomo", tun: false, dnsCn: ["127.0.0.1:5335", "https://doh.pub/dns-query"] };
+  ownerProj.providers[0].extraHosts = { "entry.test": "domain:real-cdn.test" };
+  ownerProj.nikki = {
+    enabled: true,
+    members: [
+      { id: "me", name: "我", role: "owner", enabled: true, devices: [{ name: "pc", ip: "192.168.1.10", mac: "", staticDhcp: false }], providers: ["p1", "p_custom"] },
+      { id: "bob", name: "Bob", role: "member", enabled: true, devices: [{ name: "mb", ip: "192.168.1.20", mac: "", staticDhcp: false }], importMode: "full", importedProject: bobProj }
+    ]
+  };
+
+  // #15 & #18: 回环 dnsCn 不导致崩溃，domain: CNAME 正确剥离进 fake-ip-filter
+  const flatNikkiDoc = yaml.parse(buildFlattenedNikkiConfig(ownerProj, { nodes: [] }));
+  const byName = new Map(flatNikkiDoc.proxies.map((p) => [p.name, p]));
+  assert.equal(byName.get("OwnerExit")["dialer-proxy"], "[我] 🇯🇵 日本");
+  assert.equal(byName.get("Relay #2").server, "2.2.2.2");
+  assert.equal(byName.get("BobExit")["dialer-proxy"], "Relay #2");
+  assert.ok(!flatNikkiDoc.dns["proxy-server-nameserver"].includes("127.0.0.1:5335"));
+  assert.ok(flatNikkiDoc.dns["fake-ip-filter"].includes("real-cdn.test"));
+
+  // #9 & #10: buildFlattenedFullConfig 输出 default-nameserver、CNAME fake-ip-filter 并允许 FINAL / 含引号 MATCH 目标
+  const pFull = makeSampleProject();
+  pFull.rules.items[pFull.rules.items.length - 1] = { raw: "FINAL,DIRECT", source: "custom" };
+  const flatFullDoc = yaml.parse(buildFlattenedFullConfig(pFull, { nodes: [] }, { base: "mihomo" }));
+  assert.ok(Array.isArray(flatFullDoc.dns["default-nameserver"]) && flatFullDoc.dns["default-nameserver"].length > 0);
+  assert.ok(flatFullDoc.dns["fake-ip-filter"].includes("real-entry.alpha.test"));
+  assert.equal(flatFullDoc.rules.at(-1), "FINAL,DIRECT");
+});
