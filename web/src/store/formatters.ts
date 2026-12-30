@@ -35,7 +35,7 @@ export function resolveOutputFileName(
     const custom = String(nikki?.profileFileName || "").trim();
     return custom || DEFAULT_NIKKI_PROFILE_FILE;
   }
-  return OUTPUT_FILE_NAMES[tab] || "forge-config.yaml";
+  return OUTPUT_FILE_NAMES[tab] || (__ROUTER_EDITION__ ? DEFAULT_NIKKI_PROFILE_FILE : "forge-config.yaml");
 }
 
 export function byteLength(s: string): number {

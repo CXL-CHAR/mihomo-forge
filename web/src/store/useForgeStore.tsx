@@ -93,10 +93,26 @@ import type {
   UiRuleSource
 } from "./types";
 
+const NOOP = (..._args: unknown[]) => {};
+const EMPTY_EXPORT_OUTPUT: { ok: boolean | null; text: string } = { ok: null, text: "" };
+const EMPTY_ROUTER_SECRET: RouterEphemeralSecret = { password: "", keyPassphrase: "" };
+
 const STORAGE_KEY = "mihomo-forge:v1:draft";
 const PROFILES_KEY = "mihomo-forge:profiles:v1";
 const NIKKI_WORKSPACE_KEY = "mihomo-forge:nikki-workspace:v1";
 const APP_MODE_KEY = "mihomo-forge:app-mode:v1";
+const ROUTER_DIRTY_KEY = "mihomo-forge:router-dirty:v1";
+
+export function shouldPreserveLocalNikkiWorkspace(opts: {
+  isRouterEdition: boolean;
+  rawWs: string;
+  rawNikkiWs: string;
+  workspaceLoadBlocked: boolean;
+}): boolean {
+  if (opts.workspaceLoadBlocked && !opts.rawNikkiWs) return true;
+  if (opts.isRouterEdition && !opts.rawWs && !opts.rawNikkiWs) return true;
+  return false;
+}
 
 /**
  * 识别路由器端拉取时产生的占位或路由器内置路径 URL，防止污染客户端真实订阅链接。
@@ -679,7 +695,7 @@ export function hydrateUiState(raw: unknown): UiProjectState | null {
     };
   }
 
-  const regionOrder = effectiveRegionOrder(raw.regionOrder);
+  const regionOrder = effectiveRegionOrder(raw);
   const builtinRuleProviders = normalizeBuiltinRuleProviders(raw.builtinRuleProviders);
   const customRuleProviders = normalizeCustomRuleProviders(raw.customRuleProviders).map((x) => ({
     name: String(x.name ?? ""),
@@ -1438,18 +1454,18 @@ interface ForgeContextValue {
   removeNikkiMember: (index: number) => void;
   addMemberFromLocalProfile: (profileId: string, importMode?: NikkiMemberImportMode) => number;
   importLocalProfileToMember: (
-    memberId: string,
+    memberRef: number | string,
     profileId: string,
     importMode?: NikkiMemberImportMode
   ) => boolean;
-  syncMemberFromLocalProfile: (memberId: string) => boolean;
+  syncMemberFromLocalProfile: (memberRef: number | string) => boolean;
   importJsonFileToMember: (
-    memberId: string | null,
+    memberRef: number | string | null,
     rawJson: unknown,
     fileName: string,
     importMode?: NikkiMemberImportMode
   ) => { ok: boolean; index?: number; error?: string };
-  clearMemberImportedProfile: (memberId: string) => void;
+  clearMemberImportedProfile: (memberRef: number | string) => void;
   setNikkiCarrierYamlFile: (name: string, content: string) => void;
   useFetchedCarrierYaml: () => void;
   clearNikkiCarrierYaml: () => void;
@@ -1583,27 +1599,37 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
   const [fetchInFlight, setFetchInFlight] = useState<Record<string, boolean>>({});
   const [desktopDataDir, setDesktopDataDir] = useState("");
-  const [desktopMihomoPath, setDesktopMihomoPath] = useState("");
+  const [desktopMihomoPath, setDesktopMihomoPath] = __ROUTER_EDITION__
+    ? (["", NOOP as React.Dispatch<React.SetStateAction<string>>] as const)
+    : useState("");
   const [desktopMihomoOutput, setDesktopMihomoOutput] = useState<{ ok: boolean | null; text: string }>({
     ok: null,
     text: ""
   });
-  const [desktopExportPath, setDesktopExportPath] = useState("");
-  const [desktopExportOutput, setDesktopExportOutput] = useState<{ ok: boolean | null; text: string }>({
-    ok: null,
-    text: ""
-  });
+  const [desktopExportPath, setDesktopExportPath] = __ROUTER_EDITION__
+    ? (["", NOOP as React.Dispatch<React.SetStateAction<string>>] as const)
+    : useState("");
+  const [desktopExportOutput, setDesktopExportOutput] = __ROUTER_EDITION__
+    ? ([
+        EMPTY_EXPORT_OUTPUT,
+        NOOP as React.Dispatch<React.SetStateAction<{ ok: boolean | null; text: string }>>
+      ] as const)
+    : useState<{ ok: boolean | null; text: string }>({
+        ok: null,
+        text: ""
+      });
 
-  const [appMode, setAppModeState] = useState<AppMode>(() => {
-    if (__ROUTER_EDITION__) return "nikki";
-    try {
-      const saved = localStorage.getItem(APP_MODE_KEY);
-      if (saved === "nikki" || saved === "standard") return saved;
-    } catch {
-      /* ignore */
-    }
-    return "standard";
-  });
+  const [appMode, setAppModeState] = __ROUTER_EDITION__
+    ? (["nikki" as AppMode, NOOP as React.Dispatch<React.SetStateAction<AppMode>>] as const)
+    : useState<AppMode>(() => {
+        try {
+          const saved = localStorage.getItem(APP_MODE_KEY);
+          if (saved === "nikki" || saved === "standard") return saved;
+        } catch {
+          /* ignore */
+        }
+        return "standard";
+      });
   const [activeNav, setActiveNav] = useState<NavSection>(() => {
     if (__ROUTER_EDITION__) return "sources";
     try {
@@ -1620,8 +1646,17 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return "full";
     }
   });
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [routerWorkspaceDirty, setRouterWorkspaceDirty] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = __ROUTER_EDITION__
+    ? ([false, NOOP as React.Dispatch<React.SetStateAction<boolean>>] as const)
+    : useState(false);
+  const [routerWorkspaceDirty, setRouterWorkspaceDirty] = useState(() => {
+    if (!__ROUTER_EDITION__) return false;
+    try {
+      return localStorage.getItem(ROUTER_DIRTY_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [routerWorkspaceSaving, setRouterWorkspaceSaving] = useState(false);
   const [routerWorkspaceSavedAt, setRouterWorkspaceSavedAt] = useState("");
   const [routerBackups, setRouterBackups] = useState<RouterBackupEntryWire[]>([]);
@@ -1630,6 +1665,11 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     loginUrl: string;
   } | null>(null);
   const routerFetchQueueRef = useRef<number[]>([]);
+  const workspaceLoadBlockedRef = useRef(false);
+  const renamedFetchPidRef = useRef<Record<string, string>>({});
+  const latestRouterTestReqRef = useRef("");
+  const latestRouterDevicesReqRef = useRef("");
+  const latestRouterPullReqRef = useRef("");
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     try {
@@ -1640,22 +1680,24 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     return "light";
   });
-  const [themeSeed, setThemeSeed] = useState<string>(() => {
-    if (__ROUTER_EDITION__) return DEFAULT_THEME_SEED;
-    try {
-      return normalizeSeedHex(localStorage.getItem(THEME_SEED_KEY) || DEFAULT_THEME_SEED);
-    } catch {
-      return DEFAULT_THEME_SEED;
-    }
-  });
-  const [reducedMotion, setReducedMotionState] = useState<boolean>(() => {
-    if (__ROUTER_EDITION__) return true;
-    try {
-      return localStorage.getItem(REDUCED_MOTION_KEY) === "true";
-    } catch {
-      return false;
-    }
-  });
+  const [themeSeed, setThemeSeed] = __ROUTER_EDITION__
+    ? ([DEFAULT_THEME_SEED, NOOP as React.Dispatch<React.SetStateAction<string>>] as const)
+    : useState<string>(() => {
+        try {
+          return normalizeSeedHex(localStorage.getItem(THEME_SEED_KEY) || DEFAULT_THEME_SEED);
+        } catch {
+          return DEFAULT_THEME_SEED;
+        }
+      });
+  const [reducedMotion, setReducedMotionState] = __ROUTER_EDITION__
+    ? ([true, NOOP as React.Dispatch<React.SetStateAction<boolean>>] as const)
+    : useState<boolean>(() => {
+        try {
+          return localStorage.getItem(REDUCED_MOTION_KEY) === "true";
+        } catch {
+          return false;
+        }
+      });
 
   const [generated, setGenerated] = useState<GeneratedArtifacts | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -1666,17 +1708,33 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [nikkiCarrierYaml, setNikkiCarrierYaml] = useState<CarrierYamlCache | null>(null);
 
   // Router direct SSH state (secrets stay ephemeral in React state; DPAPI handled solely in desktop C#)
-  const [routerConnectOpen, setRouterConnectOpen] = useState(false);
-  const [routerConfig, setRouterConfig] = useState<RouterConnConfig>(DEFAULT_ROUTER_CONFIG);
-  const [routerSecret, setRouterSecret] = useState<RouterEphemeralSecret>({
-    password: "",
-    keyPassphrase: ""
-  });
+  const [routerConnectOpen, setRouterConnectOpen] = __ROUTER_EDITION__
+    ? ([false, NOOP as React.Dispatch<React.SetStateAction<boolean>>] as const)
+    : useState(false);
+  const [routerConfig, setRouterConfig] = __ROUTER_EDITION__
+    ? ([
+        DEFAULT_ROUTER_CONFIG,
+        NOOP as React.Dispatch<React.SetStateAction<RouterConnConfig>>
+      ] as const)
+    : useState<RouterConnConfig>(DEFAULT_ROUTER_CONFIG);
+  const [routerSecret, setRouterSecret] = __ROUTER_EDITION__
+    ? ([
+        EMPTY_ROUTER_SECRET,
+        NOOP as React.Dispatch<React.SetStateAction<RouterEphemeralSecret>>
+      ] as const)
+    : useState<RouterEphemeralSecret>({
+        password: "",
+        keyPassphrase: ""
+      });
   const [routerHealth, setRouterHealth] = useState<RouterHealthInfo | null>(null);
   const [routerTesting, setRouterTesting] = useState(false);
   const [routerTestError, setRouterTestError] = useState("");
-  const [routerFingerprintPrompt, setRouterFingerprintPrompt] =
-    useState<RouterFingerprintPrompt | null>(null);
+  const [routerFingerprintPrompt, setRouterFingerprintPrompt] = __ROUTER_EDITION__
+    ? ([
+        null as RouterFingerprintPrompt | null,
+        NOOP as React.Dispatch<React.SetStateAction<RouterFingerprintPrompt | null>>
+      ] as const)
+    : useState<RouterFingerprintPrompt | null>(null);
   const [routerDevices, setRouterDevices] = useState<RouterDeviceEntry[]>([]);
   const [routerDevicesLoading, setRouterDevicesLoading] = useState(false);
   const [routerDevicesError, setRouterDevicesError] = useState("");
@@ -1718,6 +1776,12 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   routerSecretRef.current = routerSecret;
   const routerPushStateRef = useRef(routerPushState);
   routerPushStateRef.current = routerPushState;
+  const generatedRef = useRef(generated);
+  generatedRef.current = generated;
+  const fetchInFlightRef = useRef(fetchInFlight);
+  fetchInFlightRef.current = fetchInFlight;
+  const commandPaletteOpenRef = useRef(commandPaletteOpen);
+  commandPaletteOpenRef.current = commandPaletteOpen;
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -1759,6 +1823,11 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!hasBridge) return;
       if (__ROUTER_EDITION__) {
         // 路由器专版保护 SPI-NAND 寿命：日常编辑仅暂存浏览器 localStorage，不自动写 /overlay
+        try {
+          localStorage.setItem(ROUTER_DIRTY_KEY, "1");
+        } catch {
+          /* ignore */
+        }
         setRouterWorkspaceDirty(true);
         return;
       }
@@ -1797,6 +1866,11 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       if (!hasBridge) return;
       if (__ROUTER_EDITION__) {
+        try {
+          localStorage.setItem(ROUTER_DIRTY_KEY, "1");
+        } catch {
+          /* ignore */
+        }
         setRouterWorkspaceDirty(true);
         return;
       }
@@ -1822,18 +1896,19 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updater: (prev: NikkiWorkspaceStore) => NikkiWorkspaceStore,
       opts?: { saveImmediate?: boolean; clearGen?: boolean }
     ) => {
-      setNikkiWorkspace((prev) => {
-        const rawNext = updater(prev);
-        const next: NikkiWorkspaceStore = {
-          ...rawNext,
-          v: 1,
-          updatedAt: new Date().toISOString()
-        };
-        nikkiWorkspaceRef.current = next;
-        persistNikkiWorkspace(next, Boolean(opts?.saveImmediate));
-        return next;
-      });
-      if (opts?.clearGen) setGenerated(null);
+      const rawNext = updater(nikkiWorkspaceRef.current);
+      const next: NikkiWorkspaceStore = {
+        ...rawNext,
+        v: 1,
+        updatedAt: new Date().toISOString()
+      };
+      nikkiWorkspaceRef.current = next;
+      setNikkiWorkspace(next);
+      persistNikkiWorkspace(next, Boolean(opts?.saveImmediate));
+      if (opts?.clearGen) {
+        generatedRef.current = null;
+        setGenerated(null);
+      }
       setDirty(true);
     },
     [persistNikkiWorkspace]
@@ -1853,7 +1928,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       )
     };
     setRouterWorkspaceSaving(true);
-    postHostMessage({
+    const sent = postHostMessage({
       type: "workspace-save",
       json: JSON.stringify({
         v: 1,
@@ -1866,7 +1941,11 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         nikkiWorkspace: serializeNikkiWorkspace(nikkiWorkspaceRef.current)
       })
     });
-  }, [hasBridge]);
+    if (!sent) {
+      setRouterWorkspaceSaving(false);
+      pushToast({ level: "error", title: "保存工作区请求发送失败" });
+    }
+  }, [hasBridge, pushToast]);
 
   const persistNodeCache = useCallback(
     (subs: Record<string, FetchedSubEntry>, immediate = false) => {
@@ -1944,27 +2023,38 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!__ROUTER_EDITION__ || !routerWorkspaceDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [routerWorkspaceDirty]);
+
   const updateUi = useCallback(
     (updater: (prev: UiProjectState) => UiProjectState) => {
-      setUi((prev) => {
-        const next = updater(prev);
-        setDirty(true);
-        persistNativeWorkspace(
-          next,
-          profileStoreRef.current,
-          fetchSettingsRef.current,
-          themeRef.current
-        );
-        return next;
-      });
+      const next = updater(uiRef.current);
+      uiRef.current = next;
+      setUi(next);
+      setDirty(true);
+      persistNativeWorkspace(
+        next,
+        profileStoreRef.current,
+        fetchSettingsRef.current,
+        themeRef.current
+      );
     },
     [persistNativeWorkspace]
   );
 
   const replaceUi = useCallback(
     (next: UiProjectState, opts?: { clearGen?: boolean; saveImmediate?: boolean }) => {
+      uiRef.current = next;
       setUi(next);
       if (opts?.clearGen) {
+        generatedRef.current = null;
         setGenerated(null);
         setDirty(false);
       } else {
@@ -2007,6 +2097,12 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (msg.type === "router-workspace-saved") {
         setRouterWorkspaceSaving(false);
         if (msg.ok) {
+          setRouterAuthRequired(null);
+          try {
+            localStorage.removeItem(ROUTER_DIRTY_KEY);
+          } catch {
+            /* ignore */
+          }
           setRouterWorkspaceDirty(false);
           setRouterWorkspaceSavedAt(msg.savedAt || new Date().toISOString());
           pushToast({
@@ -2019,6 +2115,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (msg.type === "workspace-loaded") {
+        if (__ROUTER_EDITION__) setRouterAuthRequired(null);
         const dataDir = String(msg.dataDir || "").trim();
         setDesktopDataDir(dataDir);
 
@@ -2060,6 +2157,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   };
                 }
               }
+              fetchedSubsRef.current = clean;
               setFetchedSubs(clean);
             }
           } catch {
@@ -2073,16 +2171,36 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         let loadedUi = uiRef.current;
         let embeddedNikkiRaw: unknown = null;
 
+        let hasLocalRouterDraft = false;
+        if (__ROUTER_EDITION__) {
+          try {
+            hasLocalRouterDraft = localStorage.getItem(ROUTER_DIRTY_KEY) === "1";
+          } catch {
+            hasLocalRouterDraft = false;
+          }
+        }
+        if (__ROUTER_EDITION__ && hasLocalRouterDraft) {
+          setRouterWorkspaceDirty(true);
+          pushToast({
+            level: "info",
+            title: "已保留浏览器未保存草稿",
+            detail: "尚未覆盖路由器闪存中的旧副本，确认无误后请点击「保存到路由器」。"
+          });
+          return;
+        }
+
         if (!rawWs) {
           if (!__ROUTER_EDITION__) {
-            // 桌面端首次迁移 localStorage -> workspace.json
-            persistNativeWorkspace(
-              uiRef.current,
-              profileStoreRef.current,
-              fetchSettingsRef.current,
-              themeRef.current,
-              true
-            );
+            // 桌面端首次迁移 localStorage -> workspace.json（若读盘曾出错则严禁空迁移覆写）
+            if (!workspaceLoadBlockedRef.current) {
+              persistNativeWorkspace(
+                uiRef.current,
+                profileStoreRef.current,
+                fetchSettingsRef.current,
+                themeRef.current,
+                true
+              );
+            }
           } else {
             setRouterWorkspaceDirty(false);
           }
@@ -2107,17 +2225,15 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               if (isPlainObject(ws.fetchSettings)) {
                 const pm = ws.fetchSettings.proxyMode;
                 const pu = String(ws.fetchSettings.proxyUrl || "").trim();
+                const resolvedProxyMode: FetchSettings["proxyMode"] = __ROUTER_EDITION__
+                  ? pm === "direct" || pm === "custom" || pm === "local-cache" || pm === "nikki"
+                    ? pm
+                    : "local-cache"
+                  : pm === "direct" || pm === "custom" || pm === "system"
+                    ? pm
+                    : "system";
                 setFetchSettingsState((prev) => ({
-                  proxyMode:
-                    pm === "direct" ||
-                    pm === "custom" ||
-                    pm === "local-cache" ||
-                    pm === "nikki" ||
-                    pm === "system"
-                      ? pm
-                      : __ROUTER_EDITION__
-                        ? "local-cache"
-                        : "system",
+                  proxyMode: resolvedProxyMode,
                   proxyUrl: pu || prev.proxyUrl
                 }));
               }
@@ -2145,6 +2261,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 loadedUi = restored;
                 setUi(restored);
                 uiRef.current = restored;
+                generatedRef.current = null;
                 setGenerated(null);
                 setDirty(false);
                 try {
@@ -2166,7 +2283,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         // 加载独立 Nikki 配置文件（桌面端 nikki-workspace.json / 路由器端 embedded nikkiWorkspace），缺失时从旧数据无损迁移
         let restoredNikkiWs: NikkiWorkspaceStore | null = null;
-        if (rawNikkiWs) {
+        if (!__ROUTER_EDITION__ && rawNikkiWs) {
           try {
             restoredNikkiWs = hydrateNikkiWorkspace(JSON.parse(rawNikkiWs), loadedStore, loadedUi);
           } catch {
@@ -2187,12 +2304,23 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           } catch {
             /* ignore */
           }
+        } else if (
+          shouldPreserveLocalNikkiWorkspace({
+            isRouterEdition: __ROUTER_EDITION__,
+            rawWs,
+            rawNikkiWs,
+            workspaceLoadBlocked: workspaceLoadBlockedRef.current
+          })
+        ) {
+          // 路由器端首次未写入闪存或桌面端读盘出错时，保留本地已加载的 nikkiWorkspace，绝不重置清空
         } else {
           const migrated = migrateLegacyNikkiWorkspace(loadedStore, loadedUi);
           setNikkiWorkspace(migrated);
           nikkiWorkspaceRef.current = migrated;
           if (!__ROUTER_EDITION__) {
-            persistNikkiWorkspace(migrated, true);
+            if (!workspaceLoadBlockedRef.current) {
+              persistNikkiWorkspace(migrated, true);
+            }
           } else {
             try {
               localStorage.setItem(
@@ -2208,41 +2336,63 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (msg.type === "workspace-error") {
+        const detail = String(msg.error || msg.message || "读取或写入失败");
+        if (msg.error) {
+          workspaceLoadBlockedRef.current = true;
+        }
         pushToast({
-          level: "warn",
-          title: "本机工作区读写提示",
-          detail: msg.message || "读写失败"
+          level: "error",
+          title: msg.error ? "读取本机工作区失败（已阻止覆写）" : "本机工作区读写失败",
+          detail
         });
         return;
       }
 
       if (msg.type === "sub-fetch-result") {
-        const pid = String(msg.providerId || "").trim();
-        if (pid) {
+        const rawPid = String(msg.providerId || "").trim();
+        let pid = rawPid;
+        const visitedPids = new Set<string>();
+        while (pid && renamedFetchPidRef.current[pid] && !visitedPids.has(pid)) {
+          visitedPids.add(pid);
+          const mapped = renamedFetchPidRef.current[pid];
+          delete renamedFetchPidRef.current[pid];
+          pid = mapped;
+        }
+        if (rawPid || pid) {
           setFetchInFlight((prev) => {
             const copy = { ...prev };
-            delete copy[pid];
+            if (rawPid) delete copy[rawPid];
+            if (pid) delete copy[pid];
+            fetchInFlightRef.current = copy;
             return copy;
           });
         }
         if (__ROUTER_EDITION__ && routerFetchQueueRef.current.length > 0) {
-          const nextIdx = routerFetchQueueRef.current.shift();
-          if (typeof nextIdx === "number") {
+          while (routerFetchQueueRef.current.length > 0) {
+            const nextIdx = routerFetchQueueRef.current.shift();
+            if (typeof nextIdx !== "number") continue;
             const nextProv = uiRef.current.providers[nextIdx];
-            if (nextProv && nextProv.url.trim()) {
-              const nextPid = nextProv.id.trim();
-              setFetchInFlight((prev) => ({ ...prev, [nextPid]: true }));
-              const nextReqId = `fetch-${++fetchReqSeq.current}-${Date.now()}`;
-              postHostMessage({
-                type: "sub-fetch",
-                requestId: nextReqId,
-                providerId: nextPid,
-                url: nextProv.url.trim(),
-                ua: nextProv.ua.trim() || "clash-verge/v2.0.0",
-                proxyMode: fetchSettingsRef.current.proxyMode,
-                proxyUrl: fetchSettingsRef.current.proxyUrl || ""
-              });
-            }
+            const nextPid = nextProv?.id.trim() || "";
+            const nextUrl = nextProv?.url.trim() || "";
+            if (!nextProv || !nextUrl) continue;
+            const nextInFlight = { ...fetchInFlightRef.current, [nextPid]: true };
+            fetchInFlightRef.current = nextInFlight;
+            setFetchInFlight(nextInFlight);
+            const nextReqId = `fetch-${++fetchReqSeq.current}-${Date.now()}`;
+            const sent = postHostMessage({
+              type: "sub-fetch",
+              requestId: nextReqId,
+              providerId: nextPid,
+              url: nextUrl,
+              ua: nextProv.ua.trim() || "clash-verge/v2.0.0",
+              proxyMode: fetchSettingsRef.current.proxyMode,
+              proxyUrl: fetchSettingsRef.current.proxyUrl || ""
+            });
+            if (sent) break;
+            const cleared = { ...fetchInFlightRef.current };
+            delete cleared[nextPid];
+            fetchInFlightRef.current = cleared;
+            setFetchInFlight(cleared);
           }
         }
         const prov = uiRef.current.providers.find((p) => p.id.trim() === pid);
@@ -2273,6 +2423,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 error: errMsg
               }
             };
+            fetchedSubsRef.current = nextSubs;
             setFetchedSubs(nextSubs);
             persistNodeCache(nextSubs, true);
           }
@@ -2307,10 +2458,13 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
         if (pid) {
           const nextSubs = { ...fetchedSubsRef.current, [pid]: entry };
+          fetchedSubsRef.current = nextSubs;
           setFetchedSubs(nextSubs);
           persistNodeCache(nextSubs, true);
           if (rawContent.trim()) {
-            setRawFetchedSubs((prev) => ({ ...prev, [pid]: rawContent }));
+            const nextRaw = { ...rawFetchedSubsRef.current, [pid]: rawContent };
+            rawFetchedSubsRef.current = nextRaw;
+            setRawFetchedSubs(nextRaw);
             const ownerCarrierId = nikkiOwnerUiRef.current.carrierProvider.trim();
             const ownerCarrierProv = ownerCarrierId
               ? nikkiOwnerUiRef.current.providers.find((p) => p.id.trim() === ownerCarrierId)
@@ -2370,13 +2524,13 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
-      if (msg.type === "mihomo-path") {
+      if (!__ROUTER_EDITION__ && msg.type === "mihomo-path") {
         setDesktopMihomoPath(String(msg.path || "").trim());
         return;
       }
 
       if (msg.type === "mihomo-result") {
-        if (msg.path) setDesktopMihomoPath(String(msg.path).trim());
+        if (!__ROUTER_EDITION__ && msg.path) setDesktopMihomoPath(String(msg.path).trim());
         const text =
           String(msg.output || "").trim() ||
           (msg.ok ? "内核 -t 校验通过 (exit 0)" : `校验失败 (exit ${msg.exitCode ?? -1})`);
@@ -2464,22 +2618,40 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (msg.type === "router-test-result") {
-        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
-        setRouterTesting(false);
+        const reqId = String(msg.requestId || "");
+        if (!__ROUTER_EDITION__ && reqId) delete pendingRouterOpsRef.current[reqId];
+        const isUnsolicited =
+          !reqId ||
+          reqId === "bootstrap-health" ||
+          reqId.startsWith("apply-health-") ||
+          reqId.startsWith("rollback-health-");
+        if (
+          !isUnsolicited &&
+          latestRouterTestReqRef.current &&
+          reqId !== latestRouterTestReqRef.current
+        ) {
+          return;
+        }
+        if (!isUnsolicited || reqId === latestRouterTestReqRef.current) {
+          setRouterTesting(false);
+        }
         if (msg.ok && msg.health) {
+          if (__ROUTER_EDITION__) setRouterAuthRequired(null);
           setRouterHealth(msg.health);
           setRouterTestError("");
-          if (msg.health.fingerprint) {
+          if (!__ROUTER_EDITION__ && msg.health.fingerprint) {
             setRouterConfig((prev) => ({
               ...prev,
               trustedFingerprint: msg.health?.fingerprint || prev.trustedFingerprint
             }));
           }
-          pushToast({
-            level: "ok",
-            title: `已连接路由器 ${msg.health.host || routerConfigRef.current.host}`,
-            detail: `${msg.health.mihomoVersion || "Mihomo"} · Nikki ${msg.health.nikkiStatus || "ok"}`
-          });
+          if (!isUnsolicited || !__ROUTER_EDITION__) {
+            pushToast({
+              level: "ok",
+              title: `已连接路由器 ${msg.health.host || routerConfigRef.current.host}`,
+              detail: `${msg.health.mihomoVersion || "Mihomo"} · Nikki ${msg.health.nikkiStatus || "ok"}`
+            });
+          }
         } else {
           const err = String(msg.error || "连接路由器失败");
           setRouterTestError(err);
@@ -2489,15 +2661,28 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (msg.type === "router-devices-result") {
-        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        const reqId = String(msg.requestId || "");
+        if (!__ROUTER_EDITION__ && reqId) delete pendingRouterOpsRef.current[reqId];
+        const isBootstrap = reqId === "bootstrap-devices";
+        if (
+          !isBootstrap &&
+          reqId &&
+          latestRouterDevicesReqRef.current &&
+          reqId !== latestRouterDevicesReqRef.current
+        ) {
+          return;
+        }
         setRouterDevicesLoading(false);
         if (msg.ok && Array.isArray(msg.devices)) {
+          if (__ROUTER_EDITION__) setRouterAuthRequired(null);
           setRouterDevices(msg.devices);
           setRouterDevicesError("");
-          pushToast({
-            level: "ok",
-            title: `已拉取路由器设备 ${msg.devices.length} 台`
-          });
+          if (!isBootstrap) {
+            pushToast({
+              level: "ok",
+              title: `已拉取路由器设备 ${msg.devices.length} 台`
+            });
+          }
         } else {
           const err = String(msg.error || "拉取在线设备失败");
           setRouterDevicesError(err);
@@ -2507,9 +2692,14 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (msg.type === "router-pull-result") {
-        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        const reqId = String(msg.requestId || "");
+        if (!__ROUTER_EDITION__ && reqId) delete pendingRouterOpsRef.current[reqId];
+        if (reqId && latestRouterPullReqRef.current && reqId !== latestRouterPullReqRef.current) {
+          return;
+        }
         setRouterPullLoading(false);
         if (msg.ok && msg.data) {
+          if (__ROUTER_EDITION__) setRouterAuthRequired(null);
           setRouterPullPayload(msg.data);
           try {
             const parsed = parsePulledNikkiState({
@@ -2558,7 +2748,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (msg.type === "router-push-result") {
-        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        if (!__ROUTER_EDITION__ && msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
         const ok = Boolean(msg.ok);
         const backupId = String(msg.backupId || "");
         setRouterPushState((prev) => ({
@@ -2605,7 +2795,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (msg.type === "router-rollback-result") {
-        if (msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
+        if (!__ROUTER_EDITION__ && msg.requestId) delete pendingRouterOpsRef.current[msg.requestId];
         const ok = Boolean(msg.ok);
         setRouterPushState((prev) => ({
           ...prev,
@@ -2639,6 +2829,9 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (__ROUTER_EDITION__) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        const target = e.target as HTMLElement | null;
+        if (target && target.closest(".cm-editor")) return;
+        if (!commandPaletteOpenRef.current && document.querySelector('[role="dialog"]')) return;
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
       }
@@ -2784,13 +2977,68 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           detail: validation.errors[0]
         });
         if (opts?.navigateToExport) {
-          setActiveNav(appMode === "nikki" ? "nikki-export" : "export");
+          setActiveNav(__ROUTER_EDITION__ || appMode === "nikki" ? "nikki-export" : "export");
         }
         return false;
       }
       const now = new Date();
       const nikkiCfg = nikkiWorkspaceRef.current.nikki;
-      const isNikkiMode = __ROUTER_EDITION__ || appMode === "nikki";
+      if (__ROUTER_EDITION__) {
+        let nikkiYaml = "";
+        try {
+          const useInlineCarrier =
+            nikkiCfg.profileMode === "standalone" && Boolean(nikkiCarrierYaml?.content);
+          nikkiYaml =
+            nikkiCfg.profileMode === "mixin"
+              ? buildNikkiMixin(nikkiAssembled.project, { now })
+              : buildNikkiConfig(nikkiAssembled.project, {
+                  now,
+                  carrierYaml: useInlineCarrier ? nikkiCarrierYaml?.content : undefined
+                });
+        } catch (err) {
+          pushToast({
+            level: "error",
+            title: "配置编译失败",
+            detail: err instanceof Error ? err.message : String(err)
+          });
+          return false;
+        }
+        const ownerUi = nikkiOwnerUiRef.current;
+        const nextGen: GeneratedArtifacts = {
+          full: "",
+          merge: "",
+          script: "",
+          override: "",
+          nikki: nikkiYaml,
+          nikkiDeploy: "",
+          nikkiFileName: resolveOutputFileName("nikki", nikkiCfg),
+          meta: {
+            providers: ownerUi.providers.length,
+            groups: 0,
+            rules: ownerUi.ruleItems.length,
+            carrierProvider: ownerUi.carrierProvider.trim(),
+            nikkiEnabled: true,
+            nikkiProfileMode: nikkiCfg.profileMode
+          },
+          generatedAt: now.toISOString()
+        };
+        generatedRef.current = nextGen;
+        setGenerated(nextGen);
+        setDirty(false);
+        setActiveOutTab("nikki");
+        if (opts?.navigateToExport !== false) setActiveNav("nikki-export");
+        pushToast({
+          level: validation.warnings.length > 0 ? "warn" : "ok",
+          title: "已生成 Nikki 路由器配置文件",
+          detail:
+            validation.warnings.length > 0
+              ? `含 ${validation.warnings.length} 条提醒（不影响生成）`
+              : `${nextGen.meta.providers} 个订阅 · ${nextGen.meta.rules} 条规则`
+        });
+        return true;
+      }
+
+      const isNikkiMode = appMode === "nikki";
       let full = "";
       let arts: {
         merge: string;
@@ -2811,31 +3059,43 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ).trim()
         }
       };
-      if (!__ROUTER_EDITION__ && !isNikkiMode) {
-        full = buildFullConfig(assembled.project, { now });
-        arts = buildArtifacts(assembled.project, { now });
-      }
-      const groupCount = Array.isArray(arts.meta.groups) ? arts.meta.groups.length : 0;
 
-      const buildNikkiOutputs = isNikkiMode || nikkiCfg.enabled;
+      const buildNikkiOutputs = isNikkiMode;
       let nikki: string | undefined;
       let nikkiDeploy: string | undefined;
       let nikkiFileName: string | undefined;
-      if (buildNikkiOutputs) {
-        const useInlineCarrier =
-          nikkiCfg.profileMode === "standalone" && Boolean(nikkiCarrierYaml?.content);
-        nikki =
-          nikkiCfg.profileMode === "mixin"
-            ? buildNikkiMixin(nikkiAssembled.project, { now })
-            : buildNikkiConfig(nikkiAssembled.project, {
-                now,
-                carrierYaml: useInlineCarrier ? nikkiCarrierYaml?.content : undefined
-              });
-        nikkiDeploy = __ROUTER_EDITION__ ? "" : buildNikkiDeployScript(nikkiAssembled.project, { now });
-        nikkiFileName = resolveOutputFileName("nikki", nikkiCfg);
+
+      try {
+        if (!__ROUTER_EDITION__ && !isNikkiMode) {
+          full = buildFullConfig(assembled.project, { now });
+          arts = buildArtifacts(assembled.project, { now });
+        }
+        if (buildNikkiOutputs) {
+          const useInlineCarrier =
+            nikkiCfg.profileMode === "standalone" && Boolean(nikkiCarrierYaml?.content);
+          nikki =
+            nikkiCfg.profileMode === "mixin"
+              ? buildNikkiMixin(nikkiAssembled.project, { now })
+              : buildNikkiConfig(nikkiAssembled.project, {
+                  now,
+                  carrierYaml: useInlineCarrier ? nikkiCarrierYaml?.content : undefined
+                });
+          nikkiDeploy = __ROUTER_EDITION__
+            ? ""
+            : buildNikkiDeployScript(nikkiAssembled.project, { now });
+          nikkiFileName = resolveOutputFileName("nikki", nikkiCfg);
+        }
+      } catch (err) {
+        pushToast({
+          level: "error",
+          title: "配置编译失败",
+          detail: err instanceof Error ? err.message : String(err)
+        });
+        return false;
       }
 
-      setGenerated({
+      const groupCount = Array.isArray(arts.meta.groups) ? arts.meta.groups.length : 0;
+      const nextGen: GeneratedArtifacts = {
         full,
         merge: arts.merge,
         script: arts.script,
@@ -2850,7 +3110,9 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           nikkiProfileMode: nikkiCfg.profileMode
         },
         generatedAt: now.toISOString()
-      });
+      };
+      generatedRef.current = nextGen;
+      setGenerated(nextGen);
       setDirty(false);
       if (__ROUTER_EDITION__) {
         setActiveOutTab("nikki");
@@ -2900,21 +3162,18 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Provider CRUD & Fetching
   const addProvider = useCallback(() => {
-    let nextIdx = 0;
-    updateUi((prev) => {
-      nextIdx = prev.providers.length;
-      const num = String(nextIdx + 1).padStart(2, "0");
-      const newProv: UiProvider = {
-        id: `${num}_provider`,
-        name: `机场 ${nextIdx + 1}`,
-        url: "",
-        ua: "",
-        interval: "3600",
-        prefix: `[机场${nextIdx + 1}] `,
-        excludeFilter: ""
-      };
-      return { ...prev, providers: [...prev.providers, newProv] };
-    });
+    const nextIdx = uiRef.current.providers.length;
+    const num = String(nextIdx + 1).padStart(2, "0");
+    const newProv: UiProvider = {
+      id: `${num}_provider`,
+      name: `机场 ${nextIdx + 1}`,
+      url: "",
+      ua: "",
+      interval: "3600",
+      prefix: `[机场${nextIdx + 1}] `,
+      excludeFilter: ""
+    };
+    updateUi((prev) => ({ ...prev, providers: [...prev.providers, newProv] }));
     return nextIdx;
   }, [updateUi]);
 
@@ -2952,25 +3211,26 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }
           }));
         }
-        setFetchedSubs((prev) => {
-          if (!prev[oldPid] || prev[newPid]) return prev;
-          const next = { ...prev, [newPid]: prev[oldPid] };
+        if (fetchedSubsRef.current[oldPid] && !fetchedSubsRef.current[newPid]) {
+          const next = { ...fetchedSubsRef.current, [newPid]: fetchedSubsRef.current[oldPid] };
           delete next[oldPid];
+          fetchedSubsRef.current = next;
+          setFetchedSubs(next);
           persistNodeCache(next, false);
-          return next;
-        });
-        setRawFetchedSubs((prev) => {
-          if (!prev[oldPid] || prev[newPid]) return prev;
-          const next = { ...prev, [newPid]: prev[oldPid] };
+        }
+        if (rawFetchedSubsRef.current[oldPid] && !rawFetchedSubsRef.current[newPid]) {
+          const next = { ...rawFetchedSubsRef.current, [newPid]: rawFetchedSubsRef.current[oldPid] };
           delete next[oldPid];
-          return next;
-        });
-        setFetchInFlight((prev) => {
-          if (!prev[oldPid]) return prev;
-          const next = { ...prev, [newPid]: true };
+          rawFetchedSubsRef.current = next;
+          setRawFetchedSubs(next);
+        }
+        if (fetchInFlightRef.current[oldPid]) {
+          renamedFetchPidRef.current[oldPid] = newPid;
+          const next = { ...fetchInFlightRef.current, [newPid]: true };
           delete next[oldPid];
-          return next;
-        });
+          fetchInFlightRef.current = next;
+          setFetchInFlight(next);
+        }
       }
     },
     [persistNodeCache, updateNikkiWorkspace, updateUi]
@@ -3057,13 +3317,19 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const renumberProviders = useCallback(() => {
     const idMap: Record<string, string> = {};
+    const curProviders = uiRef.current.providers;
+    curProviders.forEach((p, i) => {
+      const oldId = p.id.trim();
+      const m = /^\d{1,3}_(.+)$/.exec(oldId);
+      const newId = `${String(i + 1).padStart(2, "0")}_${m ? m[1] : oldId || "provider"}`;
+      if (oldId && oldId !== newId) idMap[oldId] = newId;
+    });
     updateUi((prev) => {
       let carrierProvider = prev.carrierProvider.trim();
       const providers = prev.providers.map((p, i) => {
         const oldId = p.id.trim();
         const m = /^\d{1,3}_(.+)$/.exec(oldId);
         const newId = `${String(i + 1).padStart(2, "0")}_${m ? m[1] : oldId || "provider"}`;
-        if (oldId && oldId !== newId) idMap[oldId] = newId;
         if (carrierProvider && oldId === carrierProvider) carrierProvider = newId;
         return { ...p, id: newId };
       });
@@ -3091,17 +3357,16 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         }));
       }
-      setFetchedSubs((prev) => {
-        const next: Record<string, FetchedSubEntry> = {};
-        for (const k of Object.keys(prev)) next[idMap[k] || k] = prev[k];
-        persistNodeCache(next, false);
-        return next;
-      });
-      setRawFetchedSubs((prev) => {
-        const next: Record<string, string> = {};
-        for (const k of Object.keys(prev)) next[idMap[k] || k] = prev[k];
-        return next;
-      });
+      const nextSubs: Record<string, FetchedSubEntry> = {};
+      for (const k of Object.keys(fetchedSubsRef.current)) nextSubs[idMap[k] || k] = fetchedSubsRef.current[k];
+      fetchedSubsRef.current = nextSubs;
+      setFetchedSubs(nextSubs);
+      persistNodeCache(nextSubs, false);
+
+      const nextRaw: Record<string, string> = {};
+      for (const k of Object.keys(rawFetchedSubsRef.current)) nextRaw[idMap[k] || k] = rawFetchedSubsRef.current[k];
+      rawFetchedSubsRef.current = nextRaw;
+      setRawFetchedSubs(nextRaw);
     }
     pushToast({ level: "ok", title: "已按当前顺序重编号机场 ID" });
   }, [persistNodeCache, pushToast, updateNikkiWorkspace, updateUi]);
@@ -3182,9 +3447,11 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         pushToast({ level: "warn", title: `机场「${p.name || pid}」未填写订阅 URL` });
         return;
       }
-      setFetchInFlight((prev) => ({ ...prev, [pid]: true }));
+      const nextInFlight = { ...fetchInFlightRef.current, [pid]: true };
+      fetchInFlightRef.current = nextInFlight;
+      setFetchInFlight(nextInFlight);
       const reqId = `fetch-${++fetchReqSeq.current}-${Date.now()}`;
-      postHostMessage({
+      const sent = postHostMessage({
         type: "sub-fetch",
         requestId: reqId,
         providerId: pid,
@@ -3193,6 +3460,13 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         proxyMode: fetchSettingsRef.current.proxyMode,
         proxyUrl: fetchSettingsRef.current.proxyUrl || (__ROUTER_EDITION__ ? "" : "http://127.0.0.1:7897")
       });
+      if (!sent) {
+        const cleared = { ...fetchInFlightRef.current };
+        delete cleared[pid];
+        fetchInFlightRef.current = cleared;
+        setFetchInFlight(cleared);
+        pushToast({ level: "error", title: `订阅拉取请求发送失败：${p.name || pid}` });
+      }
     },
     [hasBridge, pushToast]
   );
@@ -3207,6 +3481,13 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return;
     }
     if (__ROUTER_EDITION__) {
+      if (
+        Object.keys(fetchInFlightRef.current).length > 0 ||
+        routerFetchQueueRef.current.length > 0
+      ) {
+        pushToast({ level: "info", title: "已有订阅拉取正在执行，请稍候" });
+        return;
+      }
       // 路由器端顺序串行拉取，避免占满 uhttpd max_requests=3 槽位及内存峰值
       const [first, ...rest] = indices;
       routerFetchQueueRef.current = rest;
@@ -3302,20 +3583,17 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Custom Nodes CRUD
   const addCustomNode = useCallback(() => {
-    let idx = 0;
-    updateUi((prev) => {
-      idx = prev.customNodes.length;
-      const node = hydrateCustomNode({
-        name: `自建节点 ${idx + 1}`,
-        type: "ss",
-        server: "",
-        port: 443,
-        cipher: "aes-256-gcm",
-        password: "",
-        udp: true
-      });
-      return { ...prev, customNodes: [...prev.customNodes, node] };
+    const idx = uiRef.current.customNodes.length;
+    const node = hydrateCustomNode({
+      name: `自建节点 ${idx + 1}`,
+      type: "ss",
+      server: "",
+      port: 443,
+      cipher: "aes-256-gcm",
+      password: "",
+      udp: true
     });
+    updateUi((prev) => ({ ...prev, customNodes: [...prev.customNodes, node] }));
     return idx;
   }, [updateUi]);
 
@@ -3368,24 +3646,21 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Custom Groups CRUD
   const addCustomGroup = useCallback(
     (initial?: Partial<UiCustomGroup>) => {
-      let idx = 0;
-      updateUi((prev) => {
-        idx = prev.customGroups.length;
-        const base: UiCustomGroup = {
-          name: initial?.name || `✨ 自定义分组 ${idx + 1}`,
-          type: initial?.type || "select",
-          filter: initial?.filter || "",
-          excludeFilter: initial?.excludeFilter || "",
-          includeInEntry: initial?.includeInEntry ?? false,
-          url: initial?.url || TEST_URL,
-          interval: initial?.interval || String(CUSTOM_GROUP_INTERVAL),
-          tolerance: initial?.tolerance || String(CUSTOM_GROUP_TOLERANCE),
-          strategy: initial?.strategy || CUSTOM_GROUP_LB_STRATEGY_DEFAULT,
-          proxies: initial?.proxies ? [...initial.proxies] : [],
-          providers: initial?.providers ? [...initial.providers] : []
-        };
-        return { ...prev, customGroups: [...prev.customGroups, base] };
-      });
+      const idx = uiRef.current.customGroups.length;
+      const base: UiCustomGroup = {
+        name: initial?.name || `✨ 自定义分组 ${idx + 1}`,
+        type: initial?.type || "select",
+        filter: initial?.filter || "",
+        excludeFilter: initial?.excludeFilter || "",
+        includeInEntry: initial?.includeInEntry ?? false,
+        url: initial?.url || TEST_URL,
+        interval: initial?.interval || String(CUSTOM_GROUP_INTERVAL),
+        tolerance: initial?.tolerance || String(CUSTOM_GROUP_TOLERANCE),
+        strategy: initial?.strategy || CUSTOM_GROUP_LB_STRATEGY_DEFAULT,
+        proxies: initial?.proxies ? [...initial.proxies] : [],
+        providers: initial?.providers ? [...initial.providers] : []
+      };
+      updateUi((prev) => ({ ...prev, customGroups: [...prev.customGroups, base] }));
       return idx;
     },
     [updateUi]
@@ -3608,6 +3883,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const setNikkiEnabled = useCallback(
     (enabled: boolean) => {
+      if (__ROUTER_EDITION__) return;
       const ownerUi = nikkiOwnerUiRef.current;
       updateNikkiWorkspace((prev) => {
         let members = enabled
@@ -3858,23 +4134,29 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [pushToast, resolveLocalProfileSnapshot, updateNikkiWorkspace]
   );
 
+  const resolveMemberIdx = (members: UiNikkiMember[], ref: number | string): number => {
+    if (typeof ref === "number") return ref >= 0 && ref < members.length ? ref : -1;
+    return members.findIndex((m) => m.id === ref);
+  };
+
   const importLocalProfileToMember = useCallback(
-    (memberId: string, profileId: string, importMode?: NikkiMemberImportMode) => {
+    (memberRef: number | string, profileId: string, importMode?: NikkiMemberImportMode) => {
       const resolved = resolveLocalProfileSnapshot(profileId);
       if (!resolved) {
         pushToast({ level: "error", title: "无法读取所选本地方案" });
         return false;
       }
       const { item, snapshot } = resolved;
-      const target = nikkiWorkspaceRef.current.nikki.members.find((m) => m.id === memberId);
-      if (!target) return false;
+      const targetIdx = resolveMemberIdx(nikkiWorkspaceRef.current.nikki.members, memberRef);
+      if (targetIdx < 0) return false;
+      const target = nikkiWorkspaceRef.current.nikki.members[targetIdx];
       const mode: NikkiMemberImportMode = importMode ?? target.importMode ?? "full";
       updateNikkiWorkspace((prev) => ({
         ...prev,
         nikki: {
           ...prev.nikki,
-          members: prev.nikki.members.map((m) =>
-            m.id === memberId
+          members: prev.nikki.members.map((m, idx) =>
+            idx === targetIdx
               ? {
                   ...m,
                   sourceProfileId: item.id,
@@ -3896,8 +4178,9 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const syncMemberFromLocalProfile = useCallback(
-    (memberId: string) => {
-      const target = nikkiWorkspaceRef.current.nikki.members.find((m) => m.id === memberId);
+    (memberRef: number | string) => {
+      const targetIdx = resolveMemberIdx(nikkiWorkspaceRef.current.nikki.members, memberRef);
+      const target = targetIdx >= 0 ? nikkiWorkspaceRef.current.nikki.members[targetIdx] : null;
       if (!target?.sourceProfileId) {
         pushToast({ level: "warn", title: "该成员未关联本地方案" });
         return false;
@@ -3916,8 +4199,8 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         nikki: {
           ...prev.nikki,
-          members: prev.nikki.members.map((m) =>
-            m.id === memberId
+          members: prev.nikki.members.map((m, idx) =>
+            idx === targetIdx
               ? {
                   ...m,
                   sourceProfileName: item.name,
@@ -3938,7 +4221,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const importJsonFileToMember = useCallback(
     (
-      memberId: string | null,
+      memberRef: number | string | null,
       rawJson: unknown,
       fileName: string,
       importMode: NikkiMemberImportMode = "full"
@@ -3975,7 +4258,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .replace(/\.json$/i, "")
           .trim() || "导入方案";
 
-      if (memberId === null) {
+      if (memberRef === null) {
         const curMembers = nikkiWorkspaceRef.current.nikki.members;
         const hasOwner = curMembers.some((m) => m.role === "owner");
         const expectedIdx = curMembers.length + (hasOwner ? 0 : 1);
@@ -4021,15 +4304,15 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return { ok: true, index: expectedIdx };
       }
 
-      const idx = nikkiWorkspaceRef.current.nikki.members.findIndex((m) => m.id === memberId);
+      const idx = resolveMemberIdx(nikkiWorkspaceRef.current.nikki.members, memberRef);
       if (idx < 0) return { ok: false, error: "目标成员不存在" };
       const target = nikkiWorkspaceRef.current.nikki.members[idx];
       updateNikkiWorkspace((prev) => ({
         ...prev,
         nikki: {
           ...prev.nikki,
-          members: prev.nikki.members.map((m) =>
-            m.id === memberId
+          members: prev.nikki.members.map((m, i) =>
+            i === idx
               ? {
                   ...m,
                   sourceProfileId: undefined,
@@ -4051,13 +4334,15 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const clearMemberImportedProfile = useCallback(
-    (memberId: string) => {
+    (memberRef: number | string) => {
+      const targetIdx = resolveMemberIdx(nikkiWorkspaceRef.current.nikki.members, memberRef);
+      if (targetIdx < 0) return;
       updateNikkiWorkspace((prev) => ({
         ...prev,
         nikki: {
           ...prev.nikki,
-          members: prev.nikki.members.map((m) => {
-            if (m.id !== memberId) return m;
+          members: prev.nikki.members.map((m, idx) => {
+            if (idx !== targetIdx) return m;
             const next = { ...m };
             delete next.sourceProfileId;
             delete next.sourceProfileName;
@@ -4074,6 +4359,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const setNikkiCarrierYamlFile = useCallback(
     (name: string, content: string) => {
+      if (__ROUTER_EDITION__) return;
       const trimmed = String(content || "");
       if (!trimmed.trim()) {
         pushToast({ level: "warn", title: "导入的主载体 YAML 文件为空" });
@@ -4096,6 +4382,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const useFetchedCarrierYaml = useCallback(() => {
+    if (__ROUTER_EDITION__) return;
     const ownerUi = nikkiOwnerUiRef.current;
     const carrierId = ownerUi.carrierProvider.trim();
     if (!carrierId) {
@@ -4127,6 +4414,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [pushToast]);
 
   const clearNikkiCarrierYaml = useCallback(() => {
+    if (__ROUTER_EDITION__) return;
     setNikkiCarrierYaml(null);
     setDirty(true);
     pushToast({ level: "info", title: "已清除内存中的主载体 YAML" });
@@ -4136,7 +4424,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     nikkiOwnerUi.carrierProvider.trim() && rawFetchedSubs[nikkiOwnerUi.carrierProvider.trim()]?.trim()
   );
 
-  // Profiles CRUD（仅操作客户端方案，绝不丢失独立的 Nikki 配置）
+  // Profiles CRUD（桌面端仅操作客户端方案；路由器端同步对齐主用户引用方案防编辑与部署错配）
   const switchProfile = useCallback(
     (id: string) => {
       const target = profileStoreRef.current.items.find((x) => x.id === id);
@@ -4152,14 +4440,28 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         )
       };
       const nextUi = (target.data ? hydrateUiState(target.data) : null) || createFreshUi();
+      profileStoreRef.current = nextStore;
+      uiRef.current = nextUi;
+      generatedRef.current = null;
       setProfileStore(nextStore);
       setUi(nextUi);
       setGenerated(null);
       setDirty(false);
       persistNativeWorkspace(nextUi, nextStore, fetchSettingsRef.current, themeRef.current, true);
+      if (__ROUTER_EDITION__) {
+        updateNikkiWorkspace(
+          (prevWs) => ({
+            ...prevWs,
+            ownerProfileId: id,
+            ownerSourceMode: "profile-ref",
+            nikki: reconcileOwnerProviders(prevWs.nikki, nextUi)
+          }),
+          { saveImmediate: true, clearGen: true }
+        );
+      }
       pushToast({ level: "info", title: `已切换到客户端方案「${target.name}」` });
     },
-    [persistNativeWorkspace, pushToast]
+    [persistNativeWorkspace, pushToast, updateNikkiWorkspace]
   );
 
   const createProfile = useCallback(
@@ -4189,28 +4491,41 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           newItem
         ]
       };
+      profileStoreRef.current = nextStore;
+      uiRef.current = nextUi;
+      generatedRef.current = null;
       setProfileStore(nextStore);
       setUi(nextUi);
       setGenerated(null);
       setDirty(false);
       persistNativeWorkspace(nextUi, nextStore, fetchSettingsRef.current, themeRef.current, true);
+      if (__ROUTER_EDITION__) {
+        updateNikkiWorkspace(
+          (prevWs) => ({
+            ...prevWs,
+            ownerProfileId: id,
+            ownerSourceMode: "profile-ref",
+            nikki: reconcileOwnerProviders(prevWs.nikki, nextUi)
+          }),
+          { saveImmediate: true, clearGen: true }
+        );
+      }
       pushToast({ level: "ok", title: `已创建方案「${newItem.name}」` });
     },
-    [persistNativeWorkspace, pushToast]
+    [persistNativeWorkspace, pushToast, updateNikkiWorkspace]
   );
 
   const renameProfile = useCallback(
     (id: string, name: string) => {
       const safe = name.trim();
       if (!safe) return;
-      setProfileStore((prev) => {
-        const next: ProfileStore = {
-          ...prev,
-          items: prev.items.map((x) => (x.id === id ? { ...x, name: safe } : x))
-        };
-        persistNativeWorkspace(uiRef.current, next, fetchSettingsRef.current, themeRef.current, true);
-        return next;
-      });
+      const next: ProfileStore = {
+        ...profileStoreRef.current,
+        items: profileStoreRef.current.items.map((x) => (x.id === id ? { ...x, name: safe } : x))
+      };
+      profileStoreRef.current = next;
+      setProfileStore(next);
+      persistNativeWorkspace(uiRef.current, next, fetchSettingsRef.current, themeRef.current, true);
     },
     [persistNativeWorkspace]
   );
@@ -4218,25 +4533,38 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const deleteProfile = useCallback(
     (id: string) => {
       if (profileStoreRef.current.items.length <= 1) return;
+      const wasActive = profileStoreRef.current.activeId === id;
       const nextItems = profileStoreRef.current.items.filter((x) => x.id !== id);
-      const nextActiveId =
-        profileStoreRef.current.activeId === id ? nextItems[0].id : profileStoreRef.current.activeId;
+      const nextActiveId = wasActive ? nextItems[0].id : profileStoreRef.current.activeId;
       const nextStore: ProfileStore = { v: 1, activeId: nextActiveId, items: nextItems };
+      profileStoreRef.current = nextStore;
       setProfileStore(nextStore);
       let nextUi = uiRef.current;
-      if (profileStoreRef.current.activeId === id) {
+      if (wasActive) {
         const active = nextItems[0];
         nextUi = (active?.data ? hydrateUiState(active.data) : null) || createFreshUi();
+        uiRef.current = nextUi;
+        generatedRef.current = null;
         setUi(nextUi);
         setGenerated(null);
         setDirty(false);
       }
       persistNativeWorkspace(nextUi, nextStore, fetchSettingsRef.current, themeRef.current, true);
-      if (nikkiWorkspaceRef.current.ownerProfileId === id) {
+      if (nikkiWorkspaceRef.current.ownerProfileId === id || (__ROUTER_EDITION__ && wasActive)) {
         setNikkiCarrierYaml((cur) => (cur?.source === "fetched" ? null : cur));
+        const nextOwnerItem = nextItems.find((x) => x.id === nextActiveId) || nextItems[0];
+        const nextOwnerUi =
+          nextActiveId === nextStore.activeId
+            ? nextUi
+            : (nextOwnerItem?.data ? hydrateUiState(nextOwnerItem.data) : null) || createFreshUi();
         updateNikkiWorkspace(
-          (prevWs) => ({ ...prevWs, ownerProfileId: nextActiveId }),
-          { saveImmediate: true }
+          (prevWs) => ({
+            ...prevWs,
+            ownerProfileId: nextActiveId,
+            ...(__ROUTER_EDITION__ ? { ownerSourceMode: "profile-ref" as const } : {}),
+            nikki: reconcileOwnerProviders(prevWs.nikki, nextOwnerUi)
+          }),
+          { saveImmediate: true, clearGen: true }
         );
       }
     },
@@ -4320,26 +4648,30 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const runDesktopMihomoVerify = useCallback(() => {
     if (!__ROUTER_EDITION__ && !hasBridge) return;
     const nikkiCfg = nikkiWorkspaceRef.current.nikki;
-    const verifyingNikki =
-      __ROUTER_EDITION__ || ((appMode === "nikki" || activeOutTab === "nikki") && Boolean(generated?.nikki));
-    const targetYaml = verifyingNikki ? generated?.nikki : generated?.full;
+    const verifyingNikki = __ROUTER_EDITION__ || appMode === "nikki" || activeOutTab === "nikki";
+    const curGen = generatedRef.current;
+    const targetYaml = verifyingNikki ? curGen?.nikki : curGen?.full;
     if (!targetYaml) {
       pushToast({ level: "warn", title: "请先生成配置后再进行内核校验" });
       return;
     }
     const targetName = verifyingNikki
-      ? generated?.nikkiFileName || resolveOutputFileName("nikki", nikkiCfg)
+      ? curGen?.nikkiFileName || resolveOutputFileName("nikki", nikkiCfg)
       : OUTPUT_FILE_NAMES.full;
     setDesktopMihomoOutput({
       ok: null,
       text: `正在调用本机内核 -t 检验 ${targetName}，请稍候…`
     });
-    postHostMessage({
+    const sent = postHostMessage({
       type: "mihomo-test",
       yaml: targetYaml,
       ...(__ROUTER_EDITION__ ? { profileMode: nikkiCfg.profileMode } : {})
     });
-  }, [activeOutTab, appMode, generated, hasBridge, pushToast]);
+    if (!sent) {
+      setDesktopMihomoOutput({ ok: false, text: "无法发送内核校验请求（宿主桥接不可用）" });
+      pushToast({ level: "error", title: "内核校验请求发送失败" });
+    }
+  }, [activeOutTab, appMode, hasBridge, pushToast]);
 
   const pickDesktopExportPath = useCallback(
     (tab?: OutputTabKey) => {
@@ -4356,15 +4688,19 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (__ROUTER_EDITION__ || !hasBridge) return;
       const t = tab || activeOutTab;
       const fileName = resolveOutputFileName(t, nikkiWorkspaceRef.current.nikki);
-      const content = generated ? generated[t] || "" : "";
+      const content = generatedRef.current ? generatedRef.current[t] || "" : "";
       if (!content) {
         pushToast({ level: "warn", title: `请先生成 ${fileName} 后再覆盖导出` });
         return;
       }
       setDesktopExportOutput({ ok: null, text: `正在备份并写入 ${fileName}…` });
-      postHostMessage({ type: "export-overwrite", content, fileName });
+      const sent = postHostMessage({ type: "export-overwrite", content, fileName });
+      if (!sent) {
+        setDesktopExportOutput({ ok: false, text: "无法发送覆盖导出请求（宿主桥接不可用）" });
+        pushToast({ level: "error", title: "覆盖导出请求发送失败" });
+      }
     },
-    [activeOutTab, generated, hasBridge, pushToast]
+    [activeOutTab, hasBridge, pushToast]
   );
 
   // Router Direct SSH Bridge Actions (v1.3.0)
@@ -4462,8 +4798,13 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const reqId = `router-${++routerReqSeq.current}-${Date.now()}`;
       const wire = buildRouterWireConfig(override);
       const msg = makeMsg(reqId, wire);
-      pendingRouterOpsRef.current[reqId] = msg;
-      postHostMessage(msg);
+      if (!__ROUTER_EDITION__) pendingRouterOpsRef.current[reqId] = msg;
+      const sent = postHostMessage(msg);
+      if (!sent) {
+        if (!__ROUTER_EDITION__) delete pendingRouterOpsRef.current[reqId];
+        pushToast({ level: "error", title: "路由器请求发送失败（宿主桥接不可用）" });
+        return "";
+      }
       return reqId;
     },
     [buildRouterWireConfig, hasBridge, pushToast]
@@ -4472,10 +4813,10 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const testRouterConnection = useCallback(
     (override?: Partial<RouterConnConfig>) => {
       if (!hasBridge) return;
-      if (override) setRouterConfig((prev) => ({ ...prev, ...override }));
+      if (override && !__ROUTER_EDITION__) setRouterConfig((prev) => ({ ...prev, ...override }));
       setRouterTesting(true);
       setRouterTestError("");
-      sendRouterRequest(
+      const reqId = sendRouterRequest(
         (requestId, config) => ({
           type: "router-test",
           requestId,
@@ -4483,6 +4824,8 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }),
         override
       );
+      if (reqId) latestRouterTestReqRef.current = reqId;
+      else setRouterTesting(false);
     },
     [hasBridge, sendRouterRequest]
   );
@@ -4511,33 +4854,45 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (orig.type === "router-test") {
         setRouterTesting(true);
         setRouterTestError("");
+        latestRouterTestReqRef.current = nextReqId;
         const retryMsg: DesktopOutboundMessage = {
           ...orig,
           requestId: nextReqId,
           trustFingerprint: prompt.fingerprint
         };
         pendingRouterOpsRef.current[nextReqId] = retryMsg;
-        postHostMessage(retryMsg);
+        if (!postHostMessage(retryMsg)) {
+          delete pendingRouterOpsRef.current[nextReqId];
+          setRouterTesting(false);
+        }
       } else if (orig.type === "router-fetch-devices") {
         setRouterDevicesLoading(true);
         setRouterDevicesError("");
+        latestRouterDevicesReqRef.current = nextReqId;
         const retryMsg: DesktopOutboundMessage = {
           ...orig,
           requestId: nextReqId,
           trustFingerprint: prompt.fingerprint
         };
         pendingRouterOpsRef.current[nextReqId] = retryMsg;
-        postHostMessage(retryMsg);
+        if (!postHostMessage(retryMsg)) {
+          delete pendingRouterOpsRef.current[nextReqId];
+          setRouterDevicesLoading(false);
+        }
       } else if (orig.type === "router-pull-config") {
         setRouterPullLoading(true);
         setRouterPullError("");
+        latestRouterPullReqRef.current = nextReqId;
         const retryMsg: DesktopOutboundMessage = {
           ...orig,
           requestId: nextReqId,
           trustFingerprint: prompt.fingerprint
         };
         pendingRouterOpsRef.current[nextReqId] = retryMsg;
-        postHostMessage(retryMsg);
+        if (!postHostMessage(retryMsg)) {
+          delete pendingRouterOpsRef.current[nextReqId];
+          setRouterPullLoading(false);
+        }
       } else if (orig.type === "router-push-deploy") {
         setRouterPushState((prev) => ({
           ...createInitialPushState(prev.lastBackupId),
@@ -4549,7 +4904,10 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           trustFingerprint: prompt.fingerprint
         };
         pendingRouterOpsRef.current[nextReqId] = retryMsg;
-        postHostMessage(retryMsg);
+        if (!postHostMessage(retryMsg)) {
+          delete pendingRouterOpsRef.current[nextReqId];
+          setRouterPushState((prev) => ({ ...prev, inFlight: false }));
+        }
       } else if (orig.type === "router-rollback") {
         setRouterPushState((prev) => ({ ...prev, rollingBack: true, rollbackResult: null }));
         const retryMsg: DesktopOutboundMessage = {
@@ -4558,7 +4916,10 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           trustFingerprint: prompt.fingerprint
         };
         pendingRouterOpsRef.current[nextReqId] = retryMsg;
-        postHostMessage(retryMsg);
+        if (!postHostMessage(retryMsg)) {
+          delete pendingRouterOpsRef.current[nextReqId];
+          setRouterPushState((prev) => ({ ...prev, rollingBack: false }));
+        }
       }
     },
     [pushToast, routerFingerprintPrompt]
@@ -4568,22 +4929,26 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!hasBridge) return;
     setRouterDevicesLoading(true);
     setRouterDevicesError("");
-    sendRouterRequest((requestId, config) => ({
+    const reqId = sendRouterRequest((requestId, config) => ({
       type: "router-fetch-devices",
       requestId,
       config
     }));
+    if (reqId) latestRouterDevicesReqRef.current = reqId;
+    else setRouterDevicesLoading(false);
   }, [hasBridge, sendRouterRequest]);
 
   const pullRouterConfig = useCallback(() => {
     if (!hasBridge) return;
     setRouterPullLoading(true);
     setRouterPullError("");
-    sendRouterRequest((requestId, config) => ({
+    const reqId = sendRouterRequest((requestId, config) => ({
       type: "router-pull-config",
       requestId,
       config
     }));
+    if (reqId) latestRouterPullReqRef.current = reqId;
+    else setRouterPullLoading(false);
   }, [hasBridge, sendRouterRequest]);
 
   const clearRouterPullState = useCallback(() => {
@@ -4680,7 +5045,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
         const nextStore: ProfileStore = {
           v: 1,
-          activeId: profileStoreRef.current.activeId,
+          activeId: __ROUTER_EDITION__ ? id : profileStoreRef.current.activeId,
           items: [
             ...profileStoreRef.current.items.map((x) =>
               x.id === profileStoreRef.current.activeId
@@ -4690,8 +5055,19 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             newItem
           ]
         };
+        profileStoreRef.current = nextStore;
         setProfileStore(nextStore);
-        persistNativeWorkspace(uiRef.current, nextStore, fetchSettingsRef.current, themeRef.current, true);
+        if (__ROUTER_EDITION__) {
+          uiRef.current = nextClientUi;
+          setUi(nextClientUi);
+        }
+        persistNativeWorkspace(
+          __ROUTER_EDITION__ ? nextClientUi : uiRef.current,
+          nextStore,
+          fetchSettingsRef.current,
+          themeRef.current,
+          true
+        );
 
         const hydratedNikki = hydrateNikkiConfig(
           { ...parsed.nikki, enabled: true },
@@ -4808,38 +5184,55 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const ownerUi = nikkiOwnerUiRef.current;
       const useInlineCarrier =
         nikkiCfg.profileMode === "standalone" && Boolean(nikkiCarrierYaml?.content);
-      const yamlContent =
-        nikkiCfg.profileMode === "mixin"
-          ? buildNikkiMixin(nikkiAssembled.project, { now })
-          : buildNikkiConfig(nikkiAssembled.project, {
-              now,
-              carrierYaml: useInlineCarrier ? nikkiCarrierYaml?.content : undefined
-            });
-      const deployScript = __ROUTER_EDITION__ ? "" : buildNikkiDeployScript(nikkiAssembled.project, { now });
-      const declarativeSpec = __ROUTER_EDITION__
-        ? buildNikkiDeclarativeSpec(nikkiAssembled.project)
-        : undefined;
+      let yamlContent = "";
+      let deployScript = "";
+      let declarativeSpec: ReturnType<typeof buildNikkiDeclarativeSpec> | undefined;
+      try {
+        yamlContent =
+          nikkiCfg.profileMode === "mixin"
+            ? buildNikkiMixin(nikkiAssembled.project, { now })
+            : buildNikkiConfig(nikkiAssembled.project, {
+                now,
+                carrierYaml: useInlineCarrier ? nikkiCarrierYaml?.content : undefined
+              });
+        deployScript = __ROUTER_EDITION__
+          ? ""
+          : buildNikkiDeployScript(nikkiAssembled.project, { now });
+        declarativeSpec = __ROUTER_EDITION__
+          ? buildNikkiDeclarativeSpec(nikkiAssembled.project)
+          : undefined;
+      } catch (err) {
+        pushToast({
+          level: "error",
+          title: "Nikki 配置编译失败，已取消推送",
+          detail: err instanceof Error ? err.message : String(err)
+        });
+        return false;
+      }
       const profileFileName = resolveOutputFileName("nikki", nikkiCfg);
 
       // Keep preview in sync with pushed artifacts (never mutates client profiles)
-      setGenerated((prev) => ({
-        full: prev?.full || "",
-        merge: prev?.merge || "",
-        script: prev?.script || "",
-        override: prev?.override || "",
+      const prevGen = generatedRef.current;
+      const nextGen: GeneratedArtifacts = {
+        full: prevGen?.full || "",
+        merge: prevGen?.merge || "",
+        script: prevGen?.script || "",
+        override: prevGen?.override || "",
         nikki: yamlContent,
         nikkiDeploy: deployScript,
         nikkiFileName: profileFileName,
         meta: {
-          providers: prev?.meta.providers ?? ownerUi.providers.length,
-          groups: prev?.meta.groups ?? 0,
-          rules: prev?.meta.rules ?? ownerUi.ruleItems.length,
+          providers: prevGen?.meta.providers ?? ownerUi.providers.length,
+          groups: prevGen?.meta.groups ?? 0,
+          rules: prevGen?.meta.rules ?? ownerUi.ruleItems.length,
           carrierProvider: ownerUi.carrierProvider.trim(),
           nikkiEnabled: true,
           nikkiProfileMode: nikkiCfg.profileMode
         },
         generatedAt: now.toISOString()
-      }));
+      };
+      generatedRef.current = nextGen;
+      setGenerated(nextGen);
       setDirty(false);
 
       if (__ROUTER_EDITION__ && routerWorkspaceDirty) {
@@ -4851,7 +5244,7 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         inFlight: true
       }));
 
-      sendRouterRequest((requestId, config) => ({
+      const reqId = sendRouterRequest((requestId, config) => ({
         type: "router-push-deploy",
         requestId,
         config,
@@ -4867,6 +5260,10 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           restartNikki: options.restartNikki
         }
       }));
+      if (!reqId) {
+        setRouterPushState((prev) => ({ ...prev, inFlight: false }));
+        return false;
+      }
       return true;
     },
     [
@@ -4890,12 +5287,15 @@ export const ForgeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
       setRouterPushState((prev) => ({ ...prev, rollingBack: true, rollbackResult: null }));
-      sendRouterRequest((requestId, config) => ({
+      const reqId = sendRouterRequest((requestId, config) => ({
         type: "router-rollback",
         requestId,
         config,
         backupId: targetId
       }));
+      if (!reqId) {
+        setRouterPushState((prev) => ({ ...prev, rollingBack: false }));
+      }
     },
     [hasBridge, pushToast, sendRouterRequest]
   );

@@ -50,14 +50,18 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
   }, [appMode, open]);
 
   const activeProfileName = activeProfile?.name || "当前方案";
+  const nikkiOwnerLabel =
+    nikkiWorkspace.ownerSourceMode === "pulled-snapshot"
+      ? "独立路由器拉取快照"
+      : nikkiOwnerProfile?.name || activeProfileName;
 
   const handleExportJson = () => {
     if (exportType === "nikki") {
-      downloadTextFile("mihomo-forge-nikki.json", exportNikkiProjectJson(true));
+      downloadTextFile("mihomo-forge-nikki.json", exportNikkiProjectJson(false));
       pushToast({
         level: "ok",
         title: "已导出 Nikki 完整工程 (mihomo-forge-nikki.json)",
-        detail: `已自动应用当前客户端方案「${activeProfileName}」合并为完整单文件。`
+        detail: `已自动合并「${nikkiOwnerLabel}」与 Nikki 配置为完整单文件。`
       });
       return;
     }
@@ -99,7 +103,11 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
         onOpenChange(v);
       }}
       title="工程方案与 JSON 备份"
-      description="所有方案保存在本地工作区（桌面端持久化在 %LOCALAPPDATA%\\MihomoForge\\workspace.json）。"
+      description={
+        __ROUTER_EDITION__
+          ? "所有方案保存在路由器 /etc/mihomo-forge/workspace.json（编辑后点击顶栏保存按钮落盘）。"
+          : "所有方案保存在本地工作区（桌面端持久化在 %LOCALAPPDATA%\\MihomoForge\\workspace.json）。"
+      }
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-4">
@@ -298,7 +306,7 @@ export const ProfileManagerDialog: React.FC<ProfileManagerDialogProps> = ({
 
           <p className="text-[11px] text-[var(--mf-ink-muted)]">
             {exportType === "nikki"
-              ? `导出 Nikki 单文件工程：自动应用当前客户端方案「${activeProfileName}」并合并 Nikki 配置（mihomo-forge-nikki.json）。`
+              ? `导出 Nikki 单文件工程：合并「${nikkiOwnerLabel}」与 Nikki 配置（mihomo-forge-nikki.json）。`
               : `导出纯净客户端工程：仅含当前方案「${activeProfileName}」的订阅、节点、分组与规则（mihomo-forge-client.json）。`}
           </p>
         </div>

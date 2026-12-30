@@ -5,7 +5,6 @@ import {
   COMMUNITY_RULE_PROVIDER_PRESETS,
   DEFAULT_GHPROXY_PREFIX,
   parseImportedRuleProviderBlocks,
-  parseRuleLine,
   removeImportedRuleProvider,
   rewriteImportedRuleProvidersMirror,
   rewriteRuleProviderMirrorUrl,
@@ -24,6 +23,7 @@ import { Input } from "../../components/ui/Input";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
 import { cn } from "../../components/ui/utils";
+import { extractNestedRuleSetNames, renameRuleSetInRaw } from "./ruleHelpers";
 
 interface RuleProvidersDrawerProps {
   open: boolean;
@@ -116,11 +116,10 @@ function renameRuleSetItems(
 ): { items: UiRuleItem[]; updatedCount: number } {
   let updatedCount = 0;
   const next = items.map((it) => {
-    const p = parseRuleLine(it.raw);
-    if (p.error || p.type !== "RULE-SET" || p.content !== oldName) return it;
+    const res = renameRuleSetInRaw(it.raw, oldName, newName);
+    if (!res.changed) return it;
     updatedCount++;
-    const nextRaw = `RULE-SET,${newName},${p.target}${p.noResolve ? ",no-resolve" : ""}`;
-    return { ...it, raw: nextRaw, modified: true };
+    return { ...it, raw: res.raw, modified: true };
   });
   return { items: next, updatedCount };
 }
@@ -156,8 +155,7 @@ export const RuleProvidersDrawer: React.FC<RuleProvidersDrawerProps> = ({
   const referencedSets = useMemo(() => {
     const set = new Set<string>();
     for (const it of ui.ruleItems) {
-      const p = parseRuleLine(it.raw);
-      if (!p.error && p.type === "RULE-SET" && p.content) set.add(p.content);
+      for (const nm of extractNestedRuleSetNames(it.raw)) set.add(nm);
     }
     return set;
   }, [ui.ruleItems]);
@@ -289,6 +287,7 @@ export const RuleProvidersDrawer: React.FC<RuleProvidersDrawerProps> = ({
 
   const handleAddCustom = () => {
     const safeName = name.trim();
+    const safeInterval = interval.trim() || "86400";
     if (!/^[a-zA-Z0-9_]+$/.test(safeName)) {
       pushToast({ level: "error", title: "规则集名称只能含字母、数字或下划线" });
       return;
@@ -301,15 +300,22 @@ export const RuleProvidersDrawer: React.FC<RuleProvidersDrawerProps> = ({
       pushToast({ level: "error", title: "规则集 URL 必须以 http:// 或 https:// 开头" });
       return;
     }
-    if (ui.customRuleProviders.some((x) => x.name === safeName)) {
-      pushToast({ level: "error", title: `自定义规则集「${safeName}」已存在` });
+    if (!/^\d+$/.test(safeInterval) || Number(safeInterval) <= 0) {
+      pushToast({ level: "error", title: "更新间隔必须是正整数（秒）" });
+      return;
+    }
+    if (
+      ui.customRuleProviders.some((x) => x.name === safeName) ||
+      importedBlocks.some((b) => b.name === safeName)
+    ) {
+      pushToast({ level: "error", title: `规则集「${safeName}」已存在` });
       return;
     }
     updateUi((prev) => ({
       ...prev,
       customRuleProviders: [
         ...prev.customRuleProviders,
-        { name: safeName, behavior, format, url: url.trim(), interval: interval.trim() || "86400" }
+        { name: safeName, behavior, format, url: url.trim(), interval: safeInterval }
       ]
     }));
     setName("");

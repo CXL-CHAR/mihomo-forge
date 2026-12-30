@@ -197,18 +197,10 @@ export const RuleProviderBatchImportDrawer: React.FC<RuleProviderBatchImportDraw
       });
     }
 
-    let generatedRuleCount = 0;
-
-    updateUi((prev) => {
-      const nextCustomRuleProviders = [...prev.customRuleProviders, ...providersToAdd];
-      if (!alsoGenerateRules) {
-        return { ...prev, customRuleProviders: nextCustomRuleProviders };
-      }
-
-      const existingRawSet = new Set(prev.ruleItems.map((it) => it.raw.trim()));
+    const newRuleItems: UiRuleItem[] = [];
+    if (alsoGenerateRules) {
+      const existingRawSet = new Set(ui.ruleItems.map((it) => it.raw.trim()));
       const batchRawSet = new Set<string>();
-      const newRuleItems: UiRuleItem[] = [];
-
       const pushRuleLine = (rawLine: string) => {
         const line = rawLine.trim();
         if (!line || existingRawSet.has(line) || batchRawSet.has(line)) return;
@@ -227,14 +219,18 @@ export const RuleProviderBatchImportDrawer: React.FC<RuleProviderBatchImportDraw
         const suffix = ir.noResolve ? ",no-resolve" : "";
         pushRuleLine(`${ir.type},${ir.content},${mappedTarget}${suffix}`);
       }
+    }
 
-      generatedRuleCount = newRuleItems.length;
-      if (newRuleItems.length === 0) {
+    const generatedRuleCount = newRuleItems.length;
+
+    updateUi((prev) => {
+      const nextCustomRuleProviders = [...prev.customRuleProviders, ...providersToAdd];
+      if (!alsoGenerateRules || newRuleItems.length === 0) {
         return { ...prev, customRuleProviders: nextCustomRuleProviders };
       }
 
-      const normals = prev.ruleItems.filter((it) => !/^MATCH,|^FINAL,/.test(it.raw));
-      const matchRow = prev.ruleItems.find((it) => /^MATCH,|^FINAL,/.test(it.raw));
+      const normals = prev.ruleItems.filter((it) => !/^MATCH,|^FINAL,/i.test(it.raw.trim()));
+      const matchRow = prev.ruleItems.find((it) => /^MATCH,|^FINAL,/i.test(it.raw.trim()));
       const combined =
         insertMode === "top"
           ? [...newRuleItems, ...normals, ...(matchRow ? [matchRow] : [])]

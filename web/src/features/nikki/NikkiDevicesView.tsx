@@ -243,7 +243,7 @@ export const NikkiDevicesView: React.FC = () => {
           </span>
         </div>
 
-        {!hasBridge && (
+        {!__ROUTER_EDITION__ && !hasBridge && (
           <div className="flex items-center gap-2 rounded-[10px] border border-warning/25 bg-warning-container/45 px-3 py-1.5 text-[11.5px] text-on-warning-container">
             <MonitorOff className="h-3.5 w-3.5 text-warning shrink-0" />
             <span>

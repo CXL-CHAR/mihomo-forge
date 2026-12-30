@@ -156,17 +156,17 @@ export const NikkiMemberDrawer: React.FC<NikkiMemberDrawerProps> = ({ index, onC
   };
 
   const handleImportLocal = () => {
-    if (!member || !selectedProfileId) return;
-    importLocalProfileToMember(member.id, selectedProfileId, effectiveImportMode);
+    if (!member || index == null || !selectedProfileId) return;
+    importLocalProfileToMember(index, selectedProfileId, effectiveImportMode);
   };
 
   const handleJsonUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     ev.target.value = "";
-    if (!file || !member) return;
+    if (!file || !member || index == null) return;
     try {
       const text = await file.text();
-      importJsonFileToMember(member.id, text, file.name, effectiveImportMode);
+      importJsonFileToMember(index, text, file.name, effectiveImportMode);
     } catch (err) {
       pushToast({
         level: "error",
@@ -405,7 +405,7 @@ export const NikkiMemberDrawer: React.FC<NikkiMemberDrawerProps> = ({ index, onC
                           <Button
                             variant="outlined"
                             size="sm"
-                            onClick={() => syncMemberFromLocalProfile(member.id)}
+                            onClick={() => syncMemberFromLocalProfile(index)}
                           >
                             <RefreshCw className="h-3.5 w-3.5" />
                             同步最新
@@ -414,7 +414,7 @@ export const NikkiMemberDrawer: React.FC<NikkiMemberDrawerProps> = ({ index, onC
                         <Button
                           variant="text"
                           size="sm"
-                          onClick={() => clearMemberImportedProfile(member.id)}
+                          onClick={() => clearMemberImportedProfile(index)}
                           className="text-error hover:bg-error-container/40"
                         >
                           <Unlink className="h-3.5 w-3.5" />

@@ -132,7 +132,7 @@ export const CustomNodeDrawer: React.FC<CustomNodeDrawerProps> = ({ index, onClo
                   </div>
                 </div>
                 {n.type === "vless" && (
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-3">
                     <div>
                       <label className="block text-xs font-medium text-on-surface mb-1.5">Reality Public Key</label>
                       <Input
@@ -148,14 +148,32 @@ export const CustomNodeDrawer: React.FC<CustomNodeDrawerProps> = ({ index, onClo
                         }
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-on-surface mb-1.5">Short ID / Flow</label>
-                      <Input
-                        mono
-                        value={n.flow || ""}
-                        onChange={(e) => updateCustomNode(index, { flow: e.target.value })}
-                        placeholder="xtls-rprx-vision"
-                      />
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-on-surface mb-1.5">Reality Short ID</label>
+                        <Input
+                          mono
+                          value={n["reality-opts"]?.["short-id"] || ""}
+                          onChange={(e) =>
+                            updateCustomNode(index, {
+                              "reality-opts": {
+                                ...(n["reality-opts"] || {}),
+                                "short-id": e.target.value
+                              }
+                            })
+                          }
+                          placeholder="留空则不填 short-id"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-on-surface mb-1.5">Flow</label>
+                        <Input
+                          mono
+                          value={n.flow || ""}
+                          onChange={(e) => updateCustomNode(index, { flow: e.target.value })}
+                          placeholder="xtls-rprx-vision"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
@@ -165,7 +183,7 @@ export const CustomNodeDrawer: React.FC<CustomNodeDrawerProps> = ({ index, onClo
                       <label className="block text-xs font-medium text-on-surface mb-1.5">WS Path</label>
                       <Input
                         mono
-                        value={n["ws-opts"]?.path || "/"}
+                        value={n["ws-opts"]?.path ?? "/"}
                         onChange={(e) =>
                           updateCustomNode(index, {
                             "ws-opts": { ...(n["ws-opts"] || {}), path: e.target.value }

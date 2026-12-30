@@ -194,7 +194,7 @@ export type DesktopInboundMessage =
       nodeCacheJson?: string;
       dataDir?: string;
     }
-  | { type: "workspace-error"; message?: string }
+  | { type: "workspace-error"; error?: string; message?: string }
   | {
       type: "sub-fetch-result";
       requestId?: string;

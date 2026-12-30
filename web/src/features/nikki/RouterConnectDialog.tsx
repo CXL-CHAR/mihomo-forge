@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -58,6 +58,20 @@ export const RouterConnectDialog: React.FC<RouterConnectDialogProps> = ({
   } = useForge();
 
   const fingerprintChanged = Boolean(routerFingerprintPrompt?.previousFingerprint);
+  const [portText, setPortText] = useState(() => String(routerConfig.port || 22));
+
+  useEffect(() => {
+    setPortText(String(routerConfig.port || 22));
+  }, [open]);
+
+  useEffect(() => {
+    const nextPort = routerConfig.port || 22;
+    setPortText((prev) => {
+      const trimmed = prev.trim();
+      const parsed = /^\d+$/.test(trimmed) ? parseInt(trimmed, 10) : NaN;
+      return parsed === nextPort ? prev : String(nextPort);
+    });
+  }, [routerConfig.port]);
 
   return (
     <Dialog
@@ -220,10 +234,26 @@ export const RouterConnectDialog: React.FC<RouterConnectDialogProps> = ({
                 aria-label="SSH 端口"
                 mono
                 disabled={!hasBridge}
-                value={String(routerConfig.port || 22)}
+                value={portText}
                 onChange={(e) => {
-                  const n = parseInt(e.target.value.trim(), 10);
-                  updateRouterConfigDraft({ port: Number.isFinite(n) && n > 0 ? n : 22 });
+                  const raw = e.target.value;
+                  setPortText(raw);
+                  const trimmed = raw.trim();
+                  if (/^\d+$/.test(trimmed)) {
+                    const n = parseInt(trimmed, 10);
+                    if (n >= 1 && n <= 65535) {
+                      updateRouterConfigDraft({ port: n });
+                    }
+                  }
+                }}
+                onBlur={() => {
+                  const trimmed = portText.trim();
+                  const n = /^\d+$/.test(trimmed) ? parseInt(trimmed, 10) : NaN;
+                  const valid = Number.isFinite(n) && n >= 1 && n <= 65535 ? n : 22;
+                  setPortText(String(valid));
+                  if (valid !== routerConfig.port) {
+                    updateRouterConfigDraft({ port: valid });
+                  }
                 }}
                 placeholder="22"
               />

@@ -1,8 +1,11 @@
 import React, { Suspense, lazy } from "react";
 import { ForgeProvider, useForge } from "./store/useForgeStore";
 import { RouterShell } from "./router/RouterShell";
-import { SourcesView } from "./features/sources/SourcesView";
 import { Toaster } from "./components/ui/Toaster";
+
+const SourcesView = lazy(() =>
+  import("./features/sources/SourcesView").then((m) => ({ default: m.SourcesView }))
+);
 
 const NodesView = lazy(() =>
   import("./features/nodes/NodesView").then((m) => ({ default: m.NodesView }))

@@ -369,12 +369,16 @@ export const RouterDevicePickerSheet: React.FC<RouterDevicePickerSheetProps> = (
         {/* 设备列表 */}
         {routerDevicesLoading && routerDevices.length === 0 ? (
           <div className="glass-surface-subtle rounded-[12px] py-10 text-center text-xs text-[var(--mf-ink-muted)]">
-            正在通过 SSH 读取路由器 DHCP / ARP / 白名单设备表…
+            {__ROUTER_EDITION__
+              ? "正在读取本机路由器 DHCP / ARP / 白名单设备表…"
+              : "正在通过 SSH 读取路由器 DHCP / ARP / 白名单设备表…"}
           </div>
         ) : filtered.length === 0 ? (
           <div className="glass-surface-subtle rounded-[12px] py-10 text-center text-xs text-[var(--mf-ink-muted)]">
             {routerDevices.length === 0
-              ? "尚未获取到路由器设备，请先配置 SSH 连接后点击「刷新在线设备」。"
+              ? __ROUTER_EDITION__
+                ? "尚未获取到本机在线设备，请点击「刷新在线设备」。"
+                : "尚未获取到路由器设备，请先配置 SSH 连接后点击「刷新在线设备」。"
               : "没有符合当前筛选条件的设备。"}
           </div>
         ) : (

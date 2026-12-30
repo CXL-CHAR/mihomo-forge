@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import {
   AlertTriangle,
@@ -57,6 +57,12 @@ export const RouterPushDialog: React.FC<RouterPushDialogProps> = ({ open, onOpen
   const [applyStaticDhcp, setApplyStaticDhcp] = useState(true);
   const [disableFlowOffload, setDisableFlowOffload] = useState(ui.nikki.disableFlowOffload);
   const [restartNikki, setRestartNikki] = useState(true);
+
+  useEffect(() => {
+    if (open) {
+      setDisableFlowOffload(ui.nikki.disableFlowOffload);
+    }
+  }, [open, ui.nikki.disableFlowOffload]);
 
   const summary = useMemo(() => {
     const enabledMembers = ui.nikki.members.filter((m) => m.enabled);

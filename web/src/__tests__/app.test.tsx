@@ -1,8 +1,29 @@
+import React, { useState } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { validateProject } from "@engine";
+import { parseRuleLine, validateProject } from "@engine";
 import App from "../App";
+import {
+  buildRegexPattern,
+  detectRe2Unsupported,
+  regexToJs
+} from "../store/regexUtils";
+import {
+  analyzeRuleItems,
+  extractNestedRuleSetNames,
+  renameRuleSetInRaw,
+  testRulesMatch,
+  validateRuleSyntaxDetail
+} from "../features/rules/ruleHelpers";
+import { ForgeProvider, shouldPreserveLocalNikkiWorkspace } from "../store/useForgeStore";
+import { postRouterMessage, subscribeRouterMessages } from "../bridge/router";
+import {
+  Dialog as RouterDialog,
+  Select as RouterSelect,
+  Sheet as RouterSheet
+} from "../router/shims/ui";
+import { RouterShell } from "../router/RouterShell";
 
 function setupMockWebView() {
   const posted: Array<Record<string, unknown>> = [];
@@ -35,7 +56,15 @@ function setupMockWebView() {
     });
   };
 
-  return { posted, emit };
+  const emitMany = async (payloads: Array<Record<string, unknown>>) => {
+    await act(async () => {
+      for (const payload of payloads) {
+        for (const fn of [...listeners]) fn({ data: payload });
+      }
+    });
+  };
+
+  return { posted, emit, emitMany };
 }
 
 describe("Mihomo Forge v1.3.5 UI", () => {
@@ -2244,4 +2273,536 @@ describe("Mihomo Forge v1.3.5 UI", () => {
       HTMLAnchorElement.prototype.click = origClick;
     }
   }, 20000);
+
+  it("回归：RE2 正则中文字符集不输出 \\u4e00-\\u9fff，appendBranch 正确包裹复合正则", () => {
+    const built = buildRegexPattern({
+      mode: "mixed",
+      keywords: "",
+      blocks: [
+        {
+          type: "charset",
+          charset: {
+            lower: false,
+            upper: false,
+            digit: false,
+            cjk: true,
+            space: false,
+            hyphen: false,
+            underscore: false,
+            any: false,
+            custom: ""
+          },
+          quant: "plus"
+        }
+      ],
+      caseInsensitive: false,
+      pos: "contains",
+      anchorStart: false,
+      anchorEnd: false,
+      append: false,
+      base: ""
+    });
+    expect(built.error).toBe("");
+    expect(built.re2).toEqual([]);
+    expect(built.pattern).toBe("[一-龥]+");
+    expect(built.pattern).not.toContain("\\u4e00");
+
+    const compiled = regexToJs(built.pattern);
+    expect(compiled.error).toBe("");
+    expect(compiled.re?.test("香港专线")).toBe(true);
+    expect(compiled.re?.test("HK-01")).toBe(false);
+
+    expect(detectRe2Unsupported("[\\u4e00-\\u9fff]+").length).toBeGreaterThan(0);
+
+    // 复合正则 (?:A).*(?:B) 追加分支不得破坏尾部分组
+    const appendedBuilt = buildRegexPattern({
+      mode: "keyword",
+      keywords: "SG",
+      blocks: [],
+      caseInsensitive: false,
+      pos: "contains",
+      anchorStart: false,
+      anchorEnd: false,
+      append: true,
+      base: "(?:HK|香港).*(?:专线|IPLC)"
+    });
+    expect(appendedBuilt.error).toBe("");
+    expect(appendedBuilt.pattern).toBe("(?:(?:HK|香港).*(?:专线|IPLC)|SG)");
+    const appendedRe = regexToJs(appendedBuilt.pattern).re!;
+    expect(appendedRe.test("香港 01 IPLC")).toBe(true);
+    expect(appendedRe.test("SG-01")).toBe(true);
+    expect(appendedRe.test("香港 01 SG")).toBe(true);
+    expect(appendedRe.test("日本 01 普通")).toBe(false);
+  });
+
+  it("回归：新规则类型 NETWORK 与 AND/OR/NOT 校验、嵌套 RULE-SET 提取/改名与递归测试器", () => {
+    expect(validateRuleSyntaxDetail(parseRuleLine("NETWORK,tcp,DIRECT"))).toBe("");
+    expect(validateRuleSyntaxDetail(parseRuleLine("NETWORK,icmp,DIRECT"))).not.toBe("");
+    expect(validateRuleSyntaxDetail(parseRuleLine("DOMAIN,example.com,DIRECT,no-resolve"))).not.toBe("");
+    expect(validateRuleSyntaxDetail(parseRuleLine("AND,((DOMAIN,a.com),DIRECT"))).not.toBe("");
+    expect(
+      validateRuleSyntaxDetail(
+        parseRuleLine("AND,((DOMAIN-SUFFIX,openai.com),(NOT,((DOMAIN,status.openai.com)))),🤖 AI 服务")
+      )
+    ).toBe("");
+
+    const logicRule =
+      "AND,((RULE-SET,ai_set),(NOT,((RULE-SET,cn_set)))),🤖 AI 服务";
+    expect(extractNestedRuleSetNames(logicRule)).toEqual(["ai_set", "cn_set"]);
+    expect(renameRuleSetInRaw(logicRule, "ai_set", "ai_v2")).toEqual({
+      raw: "AND,((RULE-SET,ai_v2),(NOT,((RULE-SET,cn_set)))),🤖 AI 服务",
+      changed: true
+    });
+
+    const analyzed = analyzeRuleItems(
+      [
+        {
+          uid: "r1",
+          raw: "AND,((DOMAIN-SUFFIX,openai.com),(NOT,((DOMAIN,status.openai.com)))),🤖 AI 服务",
+          disabled: false,
+          source: "custom"
+        },
+        {
+          uid: "r2",
+          raw: "AND,((NETWORK,udp),(DOMAIN-SUFFIX,youtube.com)),DIRECT",
+          disabled: false,
+          source: "custom"
+        },
+        {
+          uid: "r3",
+          raw: "MATCH,🚀 节点选择",
+          disabled: false,
+          source: "default"
+        }
+      ],
+      ["🤖 AI 服务", "DIRECT", "🚀 节点选择"],
+      []
+    );
+    const hitOpenAi = testRulesMatch("api.openai.com", analyzed);
+    expect(hitOpenAi.row?.target).toBe("🤖 AI 服务");
+
+    const hitStatus = testRulesMatch("status.openai.com", analyzed);
+    expect(hitStatus.row?.target).toBe("🚀 节点选择");
+
+    const hitYt = testRulesMatch("www.youtube.com", analyzed);
+    expect(hitYt.row?.target).toBe("🚀 节点选择");
+    expect(hitYt.reason).toContain("无法本地判定");
+  });
+
+  it("回归：Nikki 生成切回标准导出不空白、标准模式跳过 Nikki 回环 DNS 校验且内核校验不回落 full", async () => {
+    const user = userEvent.setup();
+    const { posted, emit } = setupMockWebView();
+    render(<App />);
+
+    const clientDraft = {
+      providers: [
+        { id: "01_main", name: "主力机场", url: "https://sub.example.com/a", prefix: "[Main] " }
+      ],
+      fullDnsCn: "127.0.0.1:5353"
+    };
+    await emit({
+      type: "workspace-loaded",
+      workspaceJson: JSON.stringify({
+        v: 1,
+        updatedAt: "2026-12-03T00:00:00Z",
+        profileStore: {
+          v: 1,
+          activeId: "p1",
+          items: [{ id: "p1", name: "主力", data: clientDraft, updatedAt: "2026-12-03T00:00:00Z" }]
+        },
+        draft: clientDraft
+      }),
+      nikkiWorkspaceJson: JSON.stringify({
+        v: 1,
+        updatedAt: "2026-12-03T00:00:00Z",
+        ownerProfileId: "p1",
+        ownerSourceMode: "profile-ref",
+        ownerPulledSnapshot: null,
+        nikki: {
+          enabled: true,
+          profileMode: "standalone",
+          proxyMode: "tproxy",
+          dnsListenPort: 1053,
+          fallbackAction: "DIRECT",
+          members: [
+            {
+              id: "me",
+              name: "我",
+              role: "owner",
+              enabled: true,
+              devices: [{ name: "PC", ip: "192.168.10.100", mac: "", staticDhcp: false }],
+              providers: ["01_main"],
+              groupPreset: "owner-full",
+              rulePreset: "owner-full",
+              includeDirectToggle: true
+            }
+          ]
+        }
+      }),
+      nodeCacheJson: "",
+      dataDir: ""
+    });
+
+    const modeGroup = screen.getByRole("group", { name: "工作台模式" });
+    // 1) 在 Nikki 模式生成 Nikki 产物（full 为空）
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+    await user.click(screen.getByRole("button", { name: "生成 Nikki 产物" }));
+
+    // 2) 切回标准模式并进入「生成与部署」，不应显示空白 0 B 编辑器，应出现「立即生成配置」按钮
+    await user.click(within(modeGroup).getByRole("button", { name: "客户端" }));
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    await user.click(within(nav).getByRole("button", { name: /生成与部署/ }));
+    const genBtn = screen.getByRole("button", { name: "立即生成配置" });
+    expect(genBtn).toBeInTheDocument();
+
+    // 3) 在标准模式下点击生成，即使 Nikki 启用且客户端含回环 DNS 127.0.0.1:5353 也不应被 Nikki 校验阻断或崩溃
+    await user.click(genBtn);
+    expect(screen.queryByRole("button", { name: "立即生成配置" })).not.toBeInTheDocument();
+
+    // 4) 切回 Nikki 导出页：此时 generated.nikki 不存在，点击「运行校验」绝不能误用 generated.full 发送 mihomo-test
+    await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+    const nikkiNav = screen.getByRole("navigation", { name: "主导航" });
+    await user.click(within(nikkiNav).getByRole("button", { name: /生成与部署/ }));
+    posted.length = 0;
+    await user.click(screen.getByRole("button", { name: "运行校验" }));
+    expect(posted.filter((m) => m.type === "mihomo-test")).toHaveLength(0);
+    expect(screen.getByText(/请先生成配置后再进行内核校验/)).toBeInTheDocument();
+  }, 20000);
+
+  it("回归：ShareLinkImportDialog 关闭或取消后重置覆盖开关，防止误清现有自建节点", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 先导入 1 个节点 SelfA
+    await user.click(screen.getByRole("button", { name: /批量导入分享链接/ }));
+    let dlg = screen.getByRole("dialog");
+    await user.type(
+      within(dlg).getByRole("textbox"),
+      "ss://YWVzLTEyOC1nY206cGFzcw@1.1.1.1:443#SelfA"
+    );
+    await user.click(within(dlg).getByRole("button", { name: /导入 1 个节点/ }));
+    expect(screen.getByText("SelfA")).toBeInTheDocument();
+
+    // 再次打开并勾选「覆盖现有自建节点」，随后点击「取消」
+    await user.click(screen.getByRole("button", { name: /批量导入分享链接/ }));
+    dlg = screen.getByRole("dialog");
+    const replaceSwitch = within(dlg).getByRole("switch");
+    await user.click(replaceSwitch);
+    expect(replaceSwitch).toHaveAttribute("aria-checked", "true");
+    await user.click(within(dlg).getByRole("button", { name: "取消" }));
+
+    // 重新打开应自动重置为未勾选，再导入 SelfB 后 SelfA 必须仍在
+    await user.click(screen.getByRole("button", { name: /批量导入分享链接/ }));
+    dlg = screen.getByRole("dialog");
+    expect(within(dlg).getByRole("switch")).toHaveAttribute("aria-checked", "false");
+    await user.type(
+      within(dlg).getByRole("textbox"),
+      "ss://YWVzLTEyOC1nY206cGFzcw@2.2.2.2:443#SelfB"
+    );
+    await user.click(within(dlg).getByRole("button", { name: /导入 1 个节点/ }));
+    expect(screen.getByText("SelfA")).toBeInTheDocument();
+    expect(screen.getByText("SelfB")).toBeInTheDocument();
+  }, 15000);
+
+  it("回归：workspace-error 阻止空工作区覆写、路由器空加载保留本地 nikkiWorkspace，且并发 sub-fetch-result 不互覆盖", async () => {
+    // 1) 路由器端空 workspace-loaded 与桌面端读盘出错均应保留本地 nikkiWorkspace
+    expect(
+      shouldPreserveLocalNikkiWorkspace({
+        isRouterEdition: true,
+        rawWs: "",
+        rawNikkiWs: "",
+        workspaceLoadBlocked: false
+      })
+    ).toBe(true);
+    expect(
+      shouldPreserveLocalNikkiWorkspace({
+        isRouterEdition: false,
+        rawWs: "",
+        rawNikkiWs: "",
+        workspaceLoadBlocked: true
+      })
+    ).toBe(true);
+    expect(
+      shouldPreserveLocalNikkiWorkspace({
+        isRouterEdition: false,
+        rawWs: "",
+        rawNikkiWs: "",
+        workspaceLoadBlocked: false
+      })
+    ).toBe(false);
+
+    // 2) 桌面端收到 workspace-error(error) 后，即使随后收到空 workspace-loaded 也绝不发 workspace-save 覆写磁盘
+    const { posted, emit, emitMany } = setupMockWebView();
+    render(<App />);
+    posted.length = 0;
+
+    await emit({
+      type: "workspace-error",
+      error: "EACCES: permission denied"
+    });
+    expect(screen.getByText(/读取本机工作区失败（已阻止覆写）/)).toBeInTheDocument();
+
+    await emit({
+      type: "workspace-loaded",
+      workspaceJson: "",
+      nikkiWorkspaceJson: "",
+      nodeCacheJson: "",
+      dataDir: ""
+    });
+    expect(
+      posted.filter((m) => m.type === "workspace-save" || m.type === "nikki-workspace-save")
+    ).toHaveLength(0);
+
+    // 3) 同一 tick 同步连续到达两条 sub-fetch-result，两条结果均应完整落盘到 node-cache-save 不互相覆盖
+    posted.length = 0;
+    await emitMany([
+      {
+        type: "sub-fetch-result",
+        providerId: "01_alpha",
+        ok: true,
+        httpStatus: 200,
+        elapsedMs: 120,
+        content:
+          "proxies:\n  - { name: 'HK Alpha', type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }"
+      },
+      {
+        type: "sub-fetch-result",
+        providerId: "02_beta",
+        ok: true,
+        httpStatus: 200,
+        elapsedMs: 150,
+        content:
+          "proxies:\n  - { name: 'JP Beta', type: ss, server: 2.2.2.2, port: 443, cipher: aes-128-gcm, password: p }"
+      }
+    ]);
+    const cacheSaves = posted.filter((m) => m.type === "node-cache-save");
+    expect(cacheSaves.length).toBeGreaterThanOrEqual(2);
+    const lastCache = JSON.parse(String(cacheSaves[cacheSaves.length - 1].json || "{}"));
+    expect(lastCache.subs["01_alpha"]?.nodeCount).toBe(1);
+    expect(lastCache.subs["02_beta"]?.nodeCount).toBe(1);
+  }, 15000);
+
+  it("回归：ProfileManagerDialog 导出 Nikki 保持主用户引用方案不串写，RouterConnectDialog SSH 端口支持清空与失焦限幅", async () => {
+    const user = userEvent.setup();
+    const { emit } = setupMockWebView();
+    const downloads: Array<{ fileName: string; text: string }> = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origClick = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      const idx = downloads.length;
+      downloads.push({ fileName: "", text: "" });
+      blob.text().then((t) => {
+        downloads[idx].text = t;
+      });
+      return `blob:mock-${idx}`;
+    });
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      const idx = Number(String(this.href || "").replace("blob:mock-", ""));
+      if (Number.isFinite(idx) && downloads[idx]) downloads[idx].fileName = this.download;
+    });
+
+    try {
+      render(<App />);
+      const draftA = {
+        providers: [{ id: "01_owner", name: "主用户订阅", url: "https://owner-a.example.com/sub" }]
+      };
+      const draftB = {
+        providers: [{ id: "01_active", name: "当前激活订阅", url: "https://active-b.example.com/sub" }]
+      };
+      await emit({
+        type: "workspace-loaded",
+        workspaceJson: JSON.stringify({
+          v: 1,
+          updatedAt: "2026-12-03T00:00:00Z",
+          profileStore: {
+            v: 1,
+            activeId: "prof_b",
+            items: [
+              { id: "prof_a", name: "方案A", data: draftA, updatedAt: "2026-12-03T00:00:00Z" },
+              { id: "prof_b", name: "方案B", data: draftB, updatedAt: "2026-12-03T00:00:00Z" }
+            ]
+          },
+          draft: draftB
+        }),
+        nikkiWorkspaceJson: JSON.stringify({
+          v: 1,
+          updatedAt: "2026-12-03T00:00:00Z",
+          ownerProfileId: "prof_a",
+          ownerSourceMode: "profile-ref",
+          ownerPulledSnapshot: null,
+          nikki: {
+            enabled: true,
+            profileMode: "standalone",
+            proxyMode: "tproxy",
+            dnsListenPort: 1053,
+            fallbackAction: "DIRECT",
+            members: [
+              {
+                id: "me",
+                name: "我",
+                role: "owner",
+                enabled: true,
+                devices: [{ name: "Phone", ip: "192.168.10.100", mac: "", staticDhcp: false }],
+                providers: ["01_owner"],
+                groupPreset: "owner-full",
+                rulePreset: "owner-full",
+                includeDirectToggle: true
+              }
+            ]
+          }
+        }),
+        nodeCacheJson: "",
+        dataDir: ""
+      });
+
+      await user.click(screen.getByRole("button", { name: /方案 \/ 导入导出/ }));
+      const dlg = screen.getByRole("dialog", { name: "工程方案与 JSON 备份" });
+      const typeGroup = within(dlg).getByRole("group", { name: "工程导出类型" });
+      await user.click(within(typeGroup).getByRole("button", { name: "Nikki 完整工程" }));
+      await user.click(within(dlg).getByRole("button", { name: "导出 Nikki 完整工程" }));
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(downloads).toHaveLength(1);
+      const exported = JSON.parse(downloads[0].text);
+      expect(exported.providers[0].url).toBe("https://owner-a.example.com/sub");
+      await user.keyboard("{Escape}");
+
+      // RouterConnectDialog SSH 端口清空不弹回 22，输入超范围失焦恢复 22
+      const modeGroup = screen.getByRole("group", { name: "工作台模式" });
+      await user.click(within(modeGroup).getByRole("button", { name: "Nikki 路由" }));
+      await user.click(screen.getByRole("button", { name: "连接设置" }));
+      const portInput = screen.getByLabelText("SSH 端口") as HTMLInputElement;
+      await user.clear(portInput);
+      expect(portInput.value).toBe("");
+      await user.type(portInput, "2222");
+      fireEvent.blur(portInput);
+      expect(portInput.value).toBe("2222");
+      await user.clear(portInput);
+      await user.type(portInput, "99999");
+      fireEvent.blur(portInput);
+      expect(portInput.value).toBe("22");
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      HTMLAnchorElement.prototype.click = origClick;
+    }
+  }, 20000);
+
+  it("回归：路由器 shims 弹层 Escape 栈仅关顶层、Select 展示失效值、RouterShell 滚动与 loginUrl 防开放重定向及 bridge 失败收口", async () => {
+    // 1) Router UI shims: Escape 仅关闭栈顶 Sheet，再按 Escape 关闭底层 Dialog
+    const StackedDemo: React.FC = () => {
+      const [dlgOpen, setDlgOpen] = useState(true);
+      const [sheetOpen, setSheetOpen] = useState(true);
+      return (
+        <div>
+          <RouterDialog open={dlgOpen} onOpenChange={setDlgOpen} title="底层弹窗">
+            <div>dlg-body</div>
+          </RouterDialog>
+          <RouterSheet open={sheetOpen} onOpenChange={setSheetOpen} title="顶层抽屉">
+            <div>sheet-body</div>
+          </RouterSheet>
+          <RouterSelect
+            aria-label="失效值选择"
+            value="missing_group"
+            onValueChange={() => {}}
+            options={[{ value: "ok", label: "正常分组" }]}
+          />
+        </div>
+      );
+    };
+    const { unmount } = render(<StackedDemo />);
+    expect(screen.getByText("dlg-body")).toBeInTheDocument();
+    expect(screen.getByText("sheet-body")).toBeInTheDocument();
+
+    const sel = screen.getByLabelText("失效值选择") as HTMLSelectElement;
+    expect(sel.value).toBe("missing_group");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("sheet-body")).not.toBeInTheDocument();
+    expect(screen.getByText("dlg-body")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("dlg-body")).not.toBeInTheDocument();
+    unmount();
+
+    // 2) RouterShell <main> 具备 overflow-y-auto，且非法 //evil.com loginUrl 回落到 /cgi-bin/luci/
+    const { emit } = setupMockWebView();
+    const { container } = render(
+      <ForgeProvider>
+        <RouterShell>
+          <div>router-content</div>
+        </RouterShell>
+      </ForgeProvider>
+    );
+    const mainEl = container.querySelector("main");
+    expect(mainEl?.className).toContain("overflow-y-auto");
+
+    await emit({
+      type: "router-auth-required",
+      message: "会话已过期",
+      loginUrl: "//evil.example.com/phish"
+    });
+    const loginLink = screen.getByRole("link", { name: "前往 LuCI 登录" });
+    expect(loginLink.getAttribute("href")).toBe("/cgi-bin/luci/");
+
+    // 3) bridge/router.ts: 未支持消息返回 false；apply 返回 ok:false 且无 stages 时将 backup 标为 error
+    expect(postRouterMessage({ type: "mihomo-pick" })).toBe(false);
+
+    const received: Array<Record<string, unknown>> = [];
+    const unsub = subscribeRouterMessages((m) => received.push(m as unknown as Record<string, unknown>));
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: false, error: "busy" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      })
+    ) as unknown as typeof fetch;
+    try {
+      const sent = postRouterMessage({
+        type: "router-push-deploy",
+        requestId: "req-err-1",
+        config: {
+          host: "",
+          port: 22,
+          username: "root",
+          authMode: "none",
+          keyPath: "",
+          rememberSecret: false
+        },
+        payload: {
+          profileMode: "standalone",
+          profileFileName: "forge-nikki.yaml",
+          yamlContent: "port: 7890",
+          deployScript: "",
+          applyUci: false,
+          applyStaticDhcp: false,
+          disableFlowOffload: false,
+          restartNikki: false
+        }
+      });
+      expect(sent).toBe(true);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(
+        received.some(
+          (m) =>
+            m.type === "router-push-progress" && m.stage === "backup" && m.status === "error"
+        )
+      ).toBe(true);
+      expect(
+        received.some((m) => m.type === "router-push-result" && m.ok === false)
+      ).toBe(true);
+    } finally {
+      unsub();
+      globalThis.fetch = origFetch;
+    }
+  }, 15000);
 });

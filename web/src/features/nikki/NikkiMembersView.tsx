@@ -188,11 +188,13 @@ export const NikkiMembersView: React.FC = () => {
     }
   };
 
-  const routerTargetLabel = routerConfig.host.trim()
-    ? `${routerConfig.username || "root"}@${routerConfig.host.trim()}${
-        routerConfig.port && routerConfig.port !== 22 ? `:${routerConfig.port}` : ""
-      }`
-    : "尚未配置 SSH 地址";
+  const routerTargetLabel = __ROUTER_EDITION__
+    ? ""
+    : routerConfig.host.trim()
+      ? `${routerConfig.username || "root"}@${routerConfig.host.trim()}${
+          routerConfig.port && routerConfig.port !== 22 ? `:${routerConfig.port}` : ""
+        }`
+      : "尚未配置 SSH 地址";
 
   const routerRunning = routerHealth?.nikkiStatus === "running";
 
@@ -259,7 +261,7 @@ export const NikkiMembersView: React.FC = () => {
                     ? routerRunning
                       ? "运行中"
                       : routerHealth?.nikkiStatus || "在线"
-                    : hasBridge
+                    : __ROUTER_EDITION__ || hasBridge
                       ? "未连接"
                       : "离线网页版"}
                 </Badge>
@@ -585,7 +587,7 @@ export const NikkiMembersView: React.FC = () => {
                           variant="outlined"
                           size="sm"
                           aria-label="同步最新"
-                          onClick={() => syncMemberFromLocalProfile(member.id)}
+                          onClick={() => syncMemberFromLocalProfile(idx)}
                         >
                           <RefreshCw className="h-3 w-3" />
                           同步
@@ -802,7 +804,9 @@ export const NikkiMembersView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setRouterConnectOpen(true)}
+            onClick={() =>
+              __ROUTER_EDITION__ ? setActiveNav("nikki-export") : setRouterConnectOpen(true)
+            }
             className="glass-card glass-card-interactive rounded-[18px] p-3.5 text-left cursor-pointer"
           >
             <div className="text-xs text-[var(--mf-ink-secondary)] mb-1.5">Overlay / 内存</div>

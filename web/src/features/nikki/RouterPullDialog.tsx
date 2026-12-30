@@ -54,7 +54,8 @@ export const RouterPullDialog: React.FC<RouterPullDialogProps> = ({ open, onOpen
       mode: "new-profile",
       syncOwnerProject: true,
       newProfileName:
-        newProfileName.trim() || `路由器拉取 (${routerConfig.host || "Nikki"})`
+        newProfileName.trim() ||
+        `路由器拉取 (${__ROUTER_EDITION__ ? routerHealth?.host || "Nikki" : routerConfig.host || "Nikki"})`
     });
     setNewProfileName("");
     onOpenChange(false);

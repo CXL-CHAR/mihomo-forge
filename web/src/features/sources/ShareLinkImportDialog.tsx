@@ -24,19 +24,25 @@ export const ShareLinkImportDialog: React.FC<ShareLinkImportDialogProps> = ({
 
   const parsed = useMemo(() => parseNodeImportText(text), [text]);
 
+  const closeDialog = () => {
+    setText("");
+    setReplace(false);
+    onOpenChange(false);
+  };
+
   return (
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (!v) setText("");
-        onOpenChange(v);
+        if (!v) closeDialog();
+        else onOpenChange(true);
       }}
       title="批量导入分享链接 / Clash YAML 节点"
       description="支持 ss:// / vmess:// / vless:// / trojan:// / hysteria2:// / tuic:// / anytls:// / Base64 整段以及 Clash JSON / YAML proxies: 块。"
       maxWidthClass="max-w-2xl"
       footer={
         <>
-          <Button variant="outlined" onClick={() => onOpenChange(false)} className="rounded-[9px]">
+          <Button variant="outlined" onClick={closeDialog} className="rounded-[9px]">
             取消
           </Button>
           <Button
@@ -44,8 +50,7 @@ export const ShareLinkImportDialog: React.FC<ShareLinkImportDialogProps> = ({
             disabled={parsed.nodes.length === 0}
             onClick={() => {
               importCustomNodes(parsed.nodes, replace);
-              setText("");
-              onOpenChange(false);
+              closeDialog();
               onImported?.();
             }}
             className="rounded-[9px]"

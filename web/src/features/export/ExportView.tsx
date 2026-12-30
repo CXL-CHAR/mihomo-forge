@@ -433,7 +433,7 @@ export const ExportView: React.FC = () => {
             </div>
           </div>
 
-          {!generated ? (
+          {!activeText ? (
             <BentoCard innerClassName="p-12 text-center space-y-3.5">
               <FileCode2 className="mx-auto h-10 w-10 text-[var(--mf-ink-muted)]" />
               <div className="text-sm font-semibold text-on-surface">

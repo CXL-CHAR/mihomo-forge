@@ -45,7 +45,13 @@ import { RouterPushDialog } from "../features/nikki/RouterPushDialog";
 export const RouterNetworkApplyView: React.FC = () => {
   const {
     ui,
+    activeProfileId,
+    activeProfile,
+    nikkiWorkspace,
     nikkiOwnerUi,
+    nikkiOwnerProfile,
+    setNikkiOwnerProfileId,
+    clearNikkiPulledSnapshot,
     validation,
     generated,
     dirty,
@@ -90,8 +96,7 @@ export const RouterNetworkApplyView: React.FC = () => {
 
   const jumpToIssue = (msg: string) => {
     if (isNikkiIssue(msg)) {
-      const target = guessNikkiFixNav(msg);
-      setActiveNav(target === "nikki-devices" ? "nikki-members" : target);
+      setActiveNav(guessNikkiFixNav(msg));
       return;
     }
     let nav: NavSection = "sources";
@@ -138,20 +143,39 @@ export const RouterNetworkApplyView: React.FC = () => {
     if (!generated?.nikki || dirty) {
       const ok = generate({ navigateToExport: false });
       if (!ok) return;
-      // State updates async; let user click once more or trigger next tick
-      pushToast({
-        level: "info",
-        title: "已编译最新 YAML，请再次点击「本机 mihomo -t 预检」校验"
-      });
-      return;
     }
     runDesktopMihomoVerify();
   };
+
+  const ownerDiverged =
+    nikkiWorkspace.ownerSourceMode === "pulled-snapshot" ||
+    (Boolean(nikkiOwnerProfile?.id) && nikkiOwnerProfile?.id !== activeProfileId);
 
   const nikkiRunning = routerHealth?.nikkiStatus === "running";
 
   return (
     <div className="space-y-3">
+      {ownerDiverged && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warning/35 bg-warning-container/45 px-3.5 py-2 text-xs text-on-warning-container">
+          <span>
+            {nikkiWorkspace.ownerSourceMode === "pulled-snapshot"
+              ? `当前部署来源为「路由器拉取快照」，订阅/分组/规则页的编辑不会影响快照。`
+              : `当前部署来源为「${nikkiOwnerProfile?.name || nikkiWorkspace.ownerProfileId}」，与顶部编辑方案「${activeProfile?.name || "默认方案"}」不同。`}
+          </span>
+          <Button
+            variant="outlined"
+            size="sm"
+            onClick={() =>
+              nikkiWorkspace.ownerSourceMode === "pulled-snapshot"
+                ? clearNikkiPulledSnapshot()
+                : setNikkiOwnerProfileId(activeProfileId)
+            }
+          >
+            切回使用「{activeProfile?.name || "当前方案"}」
+          </Button>
+        </div>
+      )}
+
       {/* 1. 本机硬件与 Nikki 实时体检卡 */}
       <BentoCard innerClassName="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -517,7 +541,7 @@ export const RouterNetworkApplyView: React.FC = () => {
         <BentoCard innerClassName="p-3.5 space-y-2 text-xs">
           {validation.errors.length > 0 && (
             <div className="space-y-1">
-              <div className="flex items-center gap-1.5 font-semibold text-danger">
+              <div className="flex items-center gap-1.5 font-semibold text-error">
                 <AlertCircle className="h-4 w-4" />
                 存在 {validation.errors.length} 项配置错误（需修正后才可应用）
               </div>
@@ -527,7 +551,7 @@ export const RouterNetworkApplyView: React.FC = () => {
                     key={i}
                     type="button"
                     onClick={() => jumpToIssue(err)}
-                    className="rounded-[8px] border border-danger/30 bg-danger-container/40 px-2.5 py-1 text-left text-[11.5px] text-on-danger-container hover:underline cursor-pointer"
+                    className="rounded-[8px] border border-error/30 bg-error-container/40 px-2.5 py-1 text-left text-[11.5px] text-on-error-container hover:underline cursor-pointer"
                   >
                     {err}
                   </button>
@@ -619,7 +643,7 @@ export const RouterNetworkApplyView: React.FC = () => {
               desktopMihomoOutput.ok === true
                 ? "border-success/35 bg-success-container/40 text-on-success-container"
                 : desktopMihomoOutput.ok === false
-                  ? "border-danger/35 bg-danger-container/40 text-on-danger-container"
+                  ? "border-error/35 bg-error-container/40 text-on-error-container"
                   : "border-[var(--mf-divider)] bg-[var(--mf-nav-hover-bg)]/50 text-[var(--mf-ink-secondary)]"
             )}
           >

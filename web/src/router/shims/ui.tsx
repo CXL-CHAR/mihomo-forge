@@ -76,7 +76,7 @@ export const Select: React.FC<SelectProps> = ({
   value,
   onValueChange,
   options,
-  placeholder,
+  placeholder = "请选择",
   className,
   disabled,
   "aria-label": ariaLabel
@@ -93,9 +93,9 @@ export const Select: React.FC<SelectProps> = ({
           "h-9 min-h-9 w-full appearance-none rounded-[10px] bg-[var(--mf-pill-bg)] border border-[var(--mf-divider)] pl-3 pr-8 text-[13px] text-on-surface cursor-pointer focus:outline-none focus:border-[var(--mf-ink-primary)]/35 focus:ring-2 focus:ring-[var(--mf-focus-ring)] disabled:opacity-45 truncate"
         )}
       >
-        {!hasCurrent && placeholder && (
-          <option value="" disabled>
-            {placeholder}
+        {!hasCurrent && (
+          <option value={value} disabled>
+            {value || placeholder}
           </option>
         )}
         {options.map((opt) => (
@@ -114,17 +114,41 @@ export const Select: React.FC<SelectProps> = ({
   );
 };
 
-/* ==================== Shared Escape / Body Lock hook ==================== */
+/* ==================== Shared Escape Stack hook ==================== */
+
+const modalEscapeStack: Array<() => void> = [];
+let globalEscAttached = false;
+
+function handleGlobalEsc(e: KeyboardEvent) {
+  if (e.key !== "Escape") return;
+  const top = modalEscapeStack[modalEscapeStack.length - 1];
+  if (top) {
+    e.stopPropagation();
+    top();
+  }
+}
 
 function useModalLifecycle(open: boolean, onClose: () => void) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    const entry = () => onCloseRef.current();
+    modalEscapeStack.push(entry);
+    if (!globalEscAttached) {
+      window.addEventListener("keydown", handleGlobalEsc);
+      globalEscAttached = true;
+    }
+    return () => {
+      const idx = modalEscapeStack.lastIndexOf(entry);
+      if (idx >= 0) modalEscapeStack.splice(idx, 1);
+      if (modalEscapeStack.length === 0 && globalEscAttached) {
+        window.removeEventListener("keydown", handleGlobalEsc);
+        globalEscAttached = false;
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open]);
 }
 
 /* ==================== Dialog ==================== */
@@ -279,10 +303,16 @@ const LightPopupRoot: React.FC<{
   children: React.ReactNode;
 }> = ({ open: controlledOpen, onOpenChange, children }) => {
   const [uncontrolled, setUncontrolled] = useState(false);
-  const open = typeof controlledOpen === "boolean" ? controlledOpen : uncontrolled;
+  const isControlled = typeof controlledOpen === "boolean";
+  const open = isControlled ? controlledOpen : uncontrolled;
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  const isControlledRef = useRef(isControlled);
+  isControlledRef.current = isControlled;
+
   const setOpen = (v: boolean) => {
-    if (typeof controlledOpen !== "boolean") setUncontrolled(v);
-    onOpenChange?.(v);
+    if (!isControlledRef.current) setUncontrolled(v);
+    onOpenChangeRef.current?.(v);
   };
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -338,8 +368,12 @@ export const Popover = LightPopupRoot;
 export const PopoverTrigger = LightPopupTrigger;
 export const PopoverContent = React.forwardRef<
   HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement> & { align?: "start" | "center" | "end"; sideOffset?: number }
->(({ className, align = "end", children, ...props }, ref) => {
+  React.HTMLAttributes<HTMLDivElement> & {
+    align?: "start" | "center" | "end";
+    side?: "top" | "bottom" | "left" | "right";
+    sideOffset?: number;
+  }
+>(({ className, align = "end", side: _side, sideOffset: _sideOffset, children, ...props }, ref) => {
   const { open } = useContext(MenuCtx);
   if (!open) return null;
   return (
@@ -362,8 +396,12 @@ export const DropdownMenu = LightPopupRoot;
 export const DropdownMenuTrigger = LightPopupTrigger;
 export const DropdownMenuContent = React.forwardRef<
   HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement> & { align?: "start" | "center" | "end"; sideOffset?: number }
->(({ className, align = "end", children, ...props }, ref) => {
+  React.HTMLAttributes<HTMLDivElement> & {
+    align?: "start" | "center" | "end";
+    side?: "top" | "bottom" | "left" | "right";
+    sideOffset?: number;
+  }
+>(({ className, align = "end", side: _side, sideOffset: _sideOffset, children, ...props }, ref) => {
   const { open } = useContext(MenuCtx);
   if (!open) return null;
   return (

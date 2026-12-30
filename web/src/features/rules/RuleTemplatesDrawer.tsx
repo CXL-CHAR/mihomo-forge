@@ -28,11 +28,14 @@ export const RuleTemplatesDrawer: React.FC<RuleTemplatesDrawerProps> = ({
   const [insertPos, setInsertPos] = useState<TemplateInsertPos>("top");
 
   const legalTargets = useMemo(() => collectRuleTargets(ui), [ui]);
+  const effectiveTarget = legalTargets.includes(target)
+    ? target
+    : legalTargets[0] || ENTRY_GROUP_LABEL;
   const tpl = RULE_TEMPLATES.find((t) => t.id === tplId) || RULE_TEMPLATES[0];
 
   const previewLines = useMemo(
-    () => tpl.items.map((it) => `${it.type},${it.content},${target}`),
-    [target, tpl.items]
+    () => tpl.items.map((it) => `${it.type},${it.content},${effectiveTarget}`),
+    [effectiveTarget, tpl.items]
   );
 
   const insertOptions = useMemo(() => {
@@ -116,7 +119,7 @@ export const RuleTemplatesDrawer: React.FC<RuleTemplatesDrawerProps> = ({
         <div>
           <label className="block text-xs font-medium text-on-surface mb-1">目标策略组</label>
           <Select
-            value={legalTargets.includes(target) ? target : legalTargets[0]}
+            value={effectiveTarget}
             onValueChange={setTarget}
             options={legalTargets.map((t) => ({ value: t, label: t }))}
           />

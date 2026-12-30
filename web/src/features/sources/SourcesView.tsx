@@ -692,12 +692,18 @@ export const SourcesView: React.FC = () => {
             <div
               role="link"
               tabIndex={0}
-              onClick={() => setAppMode("nikki")}
-              onKeyDown={(e) => handleLinkKeyDown(e, () => setAppMode("nikki"))}
+              onClick={() => (__ROUTER_EDITION__ ? setActiveNav("nikki-members") : setAppMode("nikki"))}
+              onKeyDown={(e) =>
+                handleLinkKeyDown(e, () =>
+                  __ROUTER_EDITION__ ? setActiveNav("nikki-members") : setAppMode("nikki")
+                )
+              }
               className="w-full flex items-center justify-between gap-2 py-2.5 text-[12.5px] font-medium text-on-surface hover:text-[var(--mf-ink-secondary)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mf-focus-ring)] rounded-[8px]"
             >
               <span className="truncate">
-                切换到 Nikki 路由模式（{ui.nikki.members.length} 成员 · {nikkiDeviceCount} 设备）
+                {__ROUTER_EDITION__
+                  ? `管理成员、设备与白名单（${ui.nikki.members.length} 成员 · ${nikkiDeviceCount} 设备）`
+                  : `切换到 Nikki 路由模式（${ui.nikki.members.length} 成员 · ${nikkiDeviceCount} 设备）`}
               </span>
               <ArrowRight className="h-3.5 w-3.5 text-[var(--mf-ink-muted)] shrink-0" />
             </div>

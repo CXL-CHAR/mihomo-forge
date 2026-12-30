@@ -281,6 +281,7 @@ export function applyThemeDom(seedHex: string, mode: ThemeMode): { isDark: boole
   }
   const surfaceHex = vars["--mf-canvas-bg"] || vars["--md-sys-color-surface"];
   root.setAttribute("data-theme", isDark ? "dark" : "light");
+  root.classList.toggle("dark", isDark);
   root.style.backgroundColor = surfaceHex;
 
   const meta = document.querySelector('meta[name="theme-color"]');

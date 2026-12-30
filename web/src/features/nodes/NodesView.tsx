@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Layers, Plus, Search, Server, Sparkles, Wand2 } from "lucide-react";
 import { simulateNodeClassification } from "@engine";
@@ -67,6 +67,7 @@ function resolveGridColumns(width: number): number {
 }
 
 const SIM_GROUP_INITIAL_LIMIT = 40;
+const ROUTER_NODE_PAGE_SIZE = 80;
 
 export const NodesView: React.FC = () => {
   const {
@@ -89,6 +90,7 @@ export const NodesView: React.FC = () => {
   const [manualText, setManualText] = useState("");
   const [expandedSimGroups, setExpandedSimGroups] = useState<Record<string, boolean>>({});
   const [colCount, setColCount] = useState<number>(4);
+  const [routerPage, setRouterPage] = useState<number>(1);
 
   const effectiveSimSource = liveNodePool.length > 0 && simSource === "live" ? "live" : "manual";
 
@@ -107,6 +109,19 @@ export const NodesView: React.FC = () => {
     }
     return Array.from(set.values()).sort();
   }, [liveNodePool]);
+
+  const effectiveProviderFilter =
+    providerFilter !== "ALL" && providerChoices.some(([pid]) => pid === providerFilter)
+      ? providerFilter
+      : "ALL";
+  const effectiveProtocolFilter =
+    protocolFilter !== "ALL" && protocolChoices.includes(protocolFilter)
+      ? protocolFilter
+      : "ALL";
+
+  useEffect(() => {
+    if (__ROUTER_EDITION__) setRouterPage(1);
+  }, [search, effectiveProviderFilter, effectiveProtocolFilter]);
 
   const enrichedLivePool = useMemo(
     () =>
@@ -130,8 +145,10 @@ export const NodesView: React.FC = () => {
   const filteredNodes = useMemo(() => {
     const q = search.trim().toLowerCase();
     return enrichedLivePool.filter(({ node, meta, protocolLabel }) => {
-      if (providerFilter !== "ALL" && node.providerId !== providerFilter) return false;
-      if (protocolFilter !== "ALL" && node.type !== protocolFilter) return false;
+      if (effectiveProviderFilter !== "ALL" && node.providerId !== effectiveProviderFilter)
+        return false;
+      if (effectiveProtocolFilter !== "ALL" && node.type !== effectiveProtocolFilter)
+        return false;
       if (q) {
         const hitName =
           meta.decodedFullName.toLowerCase().includes(q) ||
@@ -144,7 +161,7 @@ export const NodesView: React.FC = () => {
       }
       return true;
     });
-  }, [enrichedLivePool, protocolFilter, providerFilter, search]);
+  }, [effectiveProtocolFilter, effectiveProviderFilter, enrichedLivePool, search]);
 
   const parentRef = useRef<HTMLDivElement | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
@@ -185,16 +202,28 @@ export const NodesView: React.FC = () => {
   }, [tab, filteredNodes.length, providerChoices.length, protocolChoices.length, colCount]);
 
   const rowCount = Math.ceil(filteredNodes.length / colCount);
-  const rowVirtualizer = useVirtualizer({
-    count: rowCount,
-    getScrollElement: () => scrollEl,
-    scrollMargin,
-    estimateSize: () => 100,
-    overscan: 8,
-    initialRect: { width: 1120, height: 640 }
-  });
-  const virtualRows = rowVirtualizer.getVirtualItems();
-  const useStaticPoolFallback = virtualRows.length === 0 && filteredNodes.length > 0;
+  const rowVirtualizer = __ROUTER_EDITION__
+    ? null
+    : useVirtualizer({
+        count: rowCount,
+        getScrollElement: () => scrollEl,
+        scrollMargin,
+        estimateSize: () => 100,
+        overscan: 8,
+        initialRect: { width: 1120, height: 640 }
+      });
+  const virtualRows = rowVirtualizer ? rowVirtualizer.getVirtualItems() : [];
+  const useStaticPoolFallback = !__ROUTER_EDITION__ && virtualRows.length === 0 && filteredNodes.length > 0;
+  const routerPageCount = __ROUTER_EDITION__
+    ? Math.max(1, Math.ceil(filteredNodes.length / ROUTER_NODE_PAGE_SIZE))
+    : 1;
+  const clampedRouterPage = Math.min(routerPage, routerPageCount);
+  const routerPageItems = __ROUTER_EDITION__
+    ? filteredNodes.slice(
+        (clampedRouterPage - 1) * ROUTER_NODE_PAGE_SIZE,
+        clampedRouterPage * ROUTER_NODE_PAGE_SIZE
+      )
+    : filteredNodes;
 
   const simResult = useMemo(() => {
     if (effectiveSimSource === "live") return liveClassification;
@@ -227,7 +256,7 @@ export const NodesView: React.FC = () => {
   const handleCreateGroupFromFilter = () => {
     const q = search.trim();
     const pattern = q ? `(?i)${escapeRegex(q)}` : "(?i)(香港|HK)";
-    const providers = providerFilter !== "ALL" ? [providerFilter] : [];
+    const providers = effectiveProviderFilter !== "ALL" ? [effectiveProviderFilter] : [];
     addCustomGroup({
       name: q ? `🔍 ${q}` : "✨ 筛选分组",
       filter: pattern,
@@ -341,7 +370,7 @@ export const NodesView: React.FC = () => {
                 onClick={() => setProviderFilter("ALL")}
                 className={cn(
                   "rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors border",
-                  providerFilter === "ALL"
+                  effectiveProviderFilter === "ALL"
                     ? "btn-liquid-primary border-transparent"
                     : "bg-[var(--mf-pill-bg)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
                 )}
@@ -355,7 +384,7 @@ export const NodesView: React.FC = () => {
                   onClick={() => setProviderFilter(pid)}
                   className={cn(
                     "rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors border",
-                    providerFilter === pid
+                    effectiveProviderFilter === pid
                       ? "btn-liquid-primary border-transparent"
                       : "bg-[var(--mf-pill-bg)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
                   )}
@@ -373,7 +402,7 @@ export const NodesView: React.FC = () => {
                     onClick={() => setProtocolFilter("ALL")}
                     className={cn(
                       "rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors border",
-                      protocolFilter === "ALL"
+                      effectiveProtocolFilter === "ALL"
                         ? "bg-[var(--mf-nav-active-bg)] text-on-surface border-[var(--mf-divider)] font-semibold"
                         : "bg-[var(--mf-pill-bg)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
                     )}
@@ -387,7 +416,7 @@ export const NodesView: React.FC = () => {
                       onClick={() => setProtocolFilter(proto)}
                       className={cn(
                         "rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors border",
-                        protocolFilter === proto
+                        effectiveProtocolFilter === proto
                           ? "bg-[var(--mf-nav-active-bg)] text-on-surface border-[var(--mf-divider)] font-semibold"
                           : "bg-[var(--mf-pill-bg)] border-[var(--mf-divider)] text-[var(--mf-ink-secondary)] hover:text-on-surface"
                       )}
@@ -435,7 +464,46 @@ export const NodesView: React.FC = () => {
               </div>
 
               <div ref={parentRef} className="pt-0.5 pb-4">
-                {useStaticPoolFallback ? (
+                {__ROUTER_EDITION__ ? (
+                  <div className="space-y-3">
+                    <div
+                      className="grid gap-2.5"
+                      style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
+                    >
+                      {routerPageItems.map((item, idx) =>
+                        renderNodeCard(
+                          item,
+                          `${item.node.providerId}:${item.node.name}:${(clampedRouterPage - 1) * ROUTER_NODE_PAGE_SIZE + idx}`
+                        )
+                      )}
+                    </div>
+                    {routerPageCount > 1 && (
+                      <div className="flex items-center justify-between gap-2 pt-1 text-xs text-[var(--mf-ink-secondary)]">
+                        <span className="font-mono tabular-nums">
+                          第 {clampedRouterPage} / {routerPageCount} 页（共 {filteredNodes.length} 个节点）
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            variant="outlined"
+                            size="sm"
+                            disabled={clampedRouterPage <= 1}
+                            onClick={() => setRouterPage((p) => Math.max(1, p - 1))}
+                          >
+                            上一页
+                          </Button>
+                          <Button
+                            variant="outlined"
+                            size="sm"
+                            disabled={clampedRouterPage >= routerPageCount}
+                            onClick={() => setRouterPage((p) => Math.min(routerPageCount, p + 1))}
+                          >
+                            下一页
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : useStaticPoolFallback || !rowVirtualizer ? (
                   <div
                     className="grid gap-2.5"
                     style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}

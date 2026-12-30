@@ -7,7 +7,7 @@ import { NikkiDevicesView } from "../features/nikki/NikkiDevicesView";
 type SubTab = "members" | "devices";
 
 export const RouterMembersDevicesView: React.FC = () => {
-  const { ui, activeNav } = useForge();
+  const { ui, activeNav, setActiveNav } = useForge();
   const [subTab, setSubTab] = useState<SubTab>(
     activeNav === "nikki-devices" ? "devices" : "members"
   );
@@ -15,8 +15,15 @@ export const RouterMembersDevicesView: React.FC = () => {
   useEffect(() => {
     if (activeNav === "nikki-devices") {
       setSubTab("devices");
+    } else if (activeNav === "nikki-members") {
+      setSubTab("members");
     }
   }, [activeNav]);
+
+  const handleSubTabChange = (next: SubTab) => {
+    setSubTab(next);
+    setActiveNav(next === "devices" ? "nikki-devices" : "nikki-members");
+  };
 
   const enabledMembers = ui.nikki.members.filter((m) => m.enabled).length;
   const enabledDevices = ui.nikki.members
@@ -29,7 +36,7 @@ export const RouterMembersDevicesView: React.FC = () => {
         <SegmentedTabs<SubTab>
           layoutId="router-members-devices-tabs"
           value={subTab}
-          onChange={setSubTab}
+          onChange={handleSubTabChange}
           items={[
             { value: "members", label: "成员与方案", badge: enabledMembers },
             { value: "devices", label: "设备与白名单", badge: enabledDevices }

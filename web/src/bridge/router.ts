@@ -419,7 +419,7 @@ async function handleApply(
     emit({
       type: "router-push-progress",
       requestId: msg.requestId,
-      stage: "apply",
+      stage: "backup",
       status: "error",
       message: res.error || "应用到路由器失败"
     });
@@ -433,7 +433,7 @@ async function handleApply(
   }
 
   const d = res.data;
-  if (Array.isArray(d.stages)) {
+  if (Array.isArray(d.stages) && d.stages.length > 0) {
     for (const s of d.stages) {
       emit({
         type: "router-push-progress",
@@ -443,6 +443,14 @@ async function handleApply(
         message: s.message
       });
     }
+  } else if (!d.ok) {
+    emit({
+      type: "router-push-progress",
+      requestId: msg.requestId,
+      stage: "backup",
+      status: "error",
+      message: d.error || "应用到路由器失败"
+    });
   }
   if (Array.isArray(d.backups)) {
     emit({ type: "router-backups-loaded", backups: d.backups });
@@ -557,7 +565,7 @@ export function postRouterMessage(msg: DesktopOutboundMessage): boolean {
       void handleRollback(msg);
       return true;
     default:
-      return true;
+      return false;
   }
 }
 

@@ -14,6 +14,7 @@ export function detectRe2Unsupported(pattern: string): string[] {
   const hits: string[] = [];
   if (/\(\?[=!<]/.test(s)) hits.push("前后行断言 (?= / (?! / (?<= / (?<!)");
   if (/\\[1-9]/.test(s)) hits.push("反向引用 \\1..\\9");
+  if (/\\u[0-9a-fA-F]{4}/.test(s)) hits.push("Unicode 转义 \\uXXXX（请改用 \\x{XXXX} 或直接写中文）");
   return hits;
 }
 
@@ -111,7 +112,7 @@ function buildCharsetAtom(spec: RegexCharsetSpec): { atom: string; error: string
   if (spec.lower) parts.push("a-z");
   if (spec.upper) parts.push("A-Z");
   if (spec.digit) parts.push("0-9");
-  if (spec.cjk) parts.push("\\u4e00-\\u9fff");
+  if (spec.cjk) parts.push("一-龥");
   if (spec.space) parts.push("\\s");
   if (spec.hyphen) parts.push("-");
   if (spec.underscore) parts.push("_");
@@ -162,15 +163,40 @@ function wrapCoreWithAnchors(core: string, st: RegexBuildInput): string {
   return (st.caseInsensitive ? "(?i)" : "") + out;
 }
 
+function isSingleNonCapturingGroup(s: string): boolean {
+  if (!s.startsWith("(?:") || !s.endsWith(")")) return false;
+  let depth = 0;
+  let inClass = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth === 0 && i < s.length - 1) return false;
+    }
+  }
+  return depth === 0;
+}
+
 function appendBranch(basePattern: string, branchPattern: string): string {
   let base = String(basePattern || "").trim();
   const hasFlag = base.startsWith("(?i)");
   if (hasFlag) base = base.slice(4);
   if (!base) return (hasFlag ? "(?i)" : "") + branchPattern;
-  const wrapped =
-    base.startsWith("(?:") && base.endsWith(")")
-      ? base.slice(0, -1) + "|" + branchPattern + ")"
-      : `(?:${base}|${branchPattern})`;
+  const wrapped = isSingleNonCapturingGroup(base)
+    ? base.slice(0, -1) + "|" + branchPattern + ")"
+    : `(?:${base}|${branchPattern})`;
   return (hasFlag ? "(?i)" : "") + wrapped;
 }
 

@@ -71,7 +71,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
     return (
       <div
         className={cn(
-          "overflow-hidden rounded-[12px] border border-[var(--mf-card-border)] bg-[var(--mf-code-bg)]",
+          "overflow-hidden rounded-[12px] border border-[var(--mf-card-border)] bg-[var(--mf-glass-solid)]",
           className
         )}
       >
@@ -90,7 +90,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
     <div
       style={{ minHeight }}
       className={cn(
-        "overflow-auto rounded-[12px] border border-[var(--mf-card-border)] bg-[var(--mf-code-bg)] font-mono text-[12px] leading-[1.55]",
+        "overflow-auto rounded-[12px] border border-[var(--mf-card-border)] bg-[var(--mf-glass-solid)] font-mono text-[12px] leading-[1.55]",
         className
       )}
     >

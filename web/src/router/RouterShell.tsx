@@ -133,15 +133,20 @@ export const RouterShell: React.FC<RouterShellProps> = ({ children }) => {
 
   const activeMeta = navItems.find((n) => n.id === effectiveNav) || navItems[0];
   const nikkiRunning = routerHealth?.nikkiStatus === "running";
+  const safeLoginUrl =
+    routerAuthRequired?.loginUrl &&
+    /^\/(?!\/)[^\s\\]*$/.test(routerAuthRequired.loginUrl)
+      ? routerAuthRequired.loginUrl
+      : "/cgi-bin/luci/";
 
   const handleToggleTheme = (ev: React.MouseEvent<HTMLButtonElement>) => {
     setTheme(themeSeed, isDark ? "light" : "dark", { x: ev.clientX, y: ev.clientY });
   };
 
   return (
-    <div className="min-h-screen w-full bg-[var(--mf-canvas)] text-[var(--mf-ink-primary)] flex flex-col lg:flex-row">
+    <div className="h-screen overflow-hidden w-full bg-[var(--mf-canvas-bg)] text-[var(--mf-ink-primary)] flex flex-col lg:flex-row">
       {/* Desktop / Tablet Left Rail */}
-      <aside className="hidden lg:flex lg:w-[216px] lg:shrink-0 lg:flex-col border-r border-[var(--mf-divider)] bg-[var(--mf-card-bg)] px-3 py-4 sticky top-0 h-screen">
+      <aside className="hidden lg:flex lg:w-[216px] lg:shrink-0 lg:flex-col border-r border-[var(--mf-divider)] bg-[var(--mf-card-bg)] px-3 py-4 h-full">
         <div className="flex items-center gap-2.5 px-2 pb-4 border-b border-[var(--mf-divider)]">
           <div className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--mf-btn-primary)] text-[var(--mf-btn-on-primary)] font-semibold text-xs tracking-tight shrink-0">
             MF
@@ -193,7 +198,7 @@ export const RouterShell: React.FC<RouterShellProps> = ({ children }) => {
                     className={cn(
                       "h-2 w-2 rounded-full shrink-0",
                       item.dot === "error"
-                        ? "bg-danger"
+                        ? "bg-error"
                         : item.dot === "warn"
                           ? "bg-warning"
                           : "bg-success"
@@ -264,9 +269,9 @@ export const RouterShell: React.FC<RouterShellProps> = ({ children }) => {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col pb-16 lg:pb-0">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {/* Sticky Top Bar */}
-        <header className="sticky top-0 z-20 border-b border-[var(--mf-divider)] bg-[var(--mf-canvas)] px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
+        <header className="shrink-0 z-20 border-b border-[var(--mf-divider)] bg-[var(--mf-canvas-bg)] px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="text-[16px] sm:text-[18px] font-semibold tracking-[-0.02em] truncate">
               {activeMeta.label}
@@ -329,16 +334,17 @@ export const RouterShell: React.FC<RouterShellProps> = ({ children }) => {
         </header>
 
         {/* Security / Session Banners */}
-        <div className="px-3 sm:px-5 pt-2.5 space-y-2">
+        {(routerAuthRequired || routerHealth?.rootPasswordEmpty) && (
+        <div className="shrink-0 px-3 sm:px-5 pt-2.5 space-y-2">
           {routerAuthRequired && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-danger/35 bg-danger-container/50 px-3.5 py-2 text-xs text-on-danger-container">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-error/35 bg-error-container/50 px-3.5 py-2 text-xs text-on-error-container">
               <div className="flex items-center gap-2">
-                <Lock className="h-4 w-4 text-danger shrink-0" />
+                <Lock className="h-4 w-4 text-error shrink-0" />
                 <span>{routerAuthRequired.message}</span>
               </div>
               <a
-                href={routerAuthRequired.loginUrl || "/cgi-bin/luci/"}
-                className="inline-flex items-center gap-1 rounded-[8px] bg-danger px-2.5 py-1 text-[11.5px] font-medium text-white"
+                href={safeLoginUrl}
+                className="inline-flex items-center gap-1 rounded-[8px] bg-error px-2.5 py-1 text-[11.5px] font-medium text-white"
               >
                 前往 LuCI 登录
               </a>
@@ -363,9 +369,10 @@ export const RouterShell: React.FC<RouterShellProps> = ({ children }) => {
             </div>
           )}
         </div>
+        )}
 
         {/* Main Workspace Canvas */}
-        <main className="flex-1 px-3 sm:px-5 py-3 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-3 pb-20 lg:pb-4 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
       </div>
@@ -397,7 +404,7 @@ export const RouterShell: React.FC<RouterShellProps> = ({ children }) => {
                     className={cn(
                       "absolute -top-0.5 -right-1 h-1.5 w-1.5 rounded-full",
                       item.dot === "error"
-                        ? "bg-danger"
+                        ? "bg-error"
                         : item.dot === "warn"
                           ? "bg-warning"
                           : "bg-success"

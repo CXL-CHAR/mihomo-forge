@@ -207,7 +207,9 @@ export const RegexWorkbenchSheet: React.FC = () => {
     return testEval.rows.slice(0, 200);
   }, [testEval.rows, testFilter]);
 
-  const canApply = Boolean(built.pattern && !built.error && built.re2.length === 0);
+  const canApply = Boolean(
+    built.pattern && !built.error && !jsCompile.error && built.re2.length === 0
+  );
 
   const handleApply = () => {
     if (!regexRequest || !canApply) return;
@@ -666,11 +668,12 @@ export const RegexWorkbenchSheet: React.FC = () => {
               value={built.pattern}
               placeholder="生成的正则将显示在这里…"
             />
-            {(built.error || built.re2.length > 0) && (
+            {(built.error || jsCompile.error || built.re2.length > 0) && (
               <div className="mt-1.5 tip-strip-danger flex items-stretch gap-2 rounded-r-lg px-3 py-2 text-xs text-on-error-container">
                 <span className="w-[2px] shrink-0 rounded-full bg-error" />
                 <span>
                   {built.error ||
+                    jsCompile.error ||
                     `mihomo 使用 Go RE2，不支持该语法：${built.re2.join("、")}，已禁止应用。`}
                 </span>
               </div>

@@ -389,6 +389,10 @@ export const RulesView: React.FC = () => {
     });
   };
 
+  const effectiveBulkTarget = legalTargets.includes(bulkTarget)
+    ? bulkTarget
+    : legalTargets[0] || "DIRECT";
+
   const applyBulkRetarget = () => {
     if (selectedRows.length === 0) return;
     const checkedUidSet = new Set(selectedRows.map((r) => r.uid));
@@ -398,8 +402,8 @@ export const RulesView: React.FC = () => {
       const r = analyzed[i];
       if (!r || !r.type) return it;
       const rebuilt = r.content
-        ? `${r.type},${r.content},${bulkTarget}${r.noResolve ? ",no-resolve" : ""}`
-        : `${r.type},${bulkTarget}`;
+        ? `${r.type},${r.content},${effectiveBulkTarget}${r.noResolve ? ",no-resolve" : ""}`
+        : `${r.type},${effectiveBulkTarget}`;
       return {
         ...it,
         raw: rebuilt,
@@ -408,7 +412,10 @@ export const RulesView: React.FC = () => {
     });
     setRuleItems(next);
     setSelectedUids({});
-    pushToast({ level: "ok", title: `已批量修改 ${selectedRows.length} 条规则目标为 ${bulkTarget}` });
+    pushToast({
+      level: "ok",
+      title: `已批量修改 ${selectedRows.length} 条规则目标为 ${effectiveBulkTarget}`
+    });
   };
 
   const applyBulkDelete = () => {
@@ -1174,7 +1181,7 @@ export const RulesView: React.FC = () => {
           </Button>
           <div className="w-40">
             <Select
-              value={bulkTarget}
+              value={effectiveBulkTarget}
               onValueChange={setBulkTarget}
               options={legalTargets.map((t) => ({ value: t, label: t }))}
             />

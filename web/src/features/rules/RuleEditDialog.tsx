@@ -7,7 +7,12 @@ import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { Select } from "../../components/ui/Select";
 import { Switch } from "../../components/ui/Switch";
-import { allRuleProviderNames, createRuleUid, ensureMatchLast } from "./ruleHelpers";
+import {
+  allRuleProviderNames,
+  createRuleUid,
+  ensureMatchLast,
+  validateRuleSyntaxDetail
+} from "./ruleHelpers";
 
 export type RuleInsertPosition =
   | "beforeSelected"
@@ -72,6 +77,22 @@ export const RuleEditDialog: React.FC<RuleEditDialogProps> = ({
           setNoResolve(Boolean(p.noResolve));
           return;
         }
+        // Preserve broken rule parts instead of wiping to blank DOMAIN-SUFFIX
+        const raw = targetItem.raw.trim();
+        const firstComma = raw.indexOf(",");
+        const lastComma = raw.lastIndexOf(",");
+        const rawType = firstComma > 0 ? raw.slice(0, firstComma).trim().toUpperCase() : "";
+        const validType = RULE_TYPES.some((r) => r.type === rawType) ? rawType : "DOMAIN-SUFFIX";
+        setType(validType);
+        if (firstComma > 0 && lastComma > firstComma) {
+          setContent(raw.slice(firstComma + 1, lastComma).trim());
+          setTarget(raw.slice(lastComma + 1).trim() || ENTRY_GROUP_LABEL);
+        } else {
+          setContent(firstComma > 0 ? raw.slice(firstComma + 1).trim() : raw);
+          setTarget(ENTRY_GROUP_LABEL);
+        }
+        setNoResolve(false);
+        return;
       }
     }
     setType("DOMAIN-SUFFIX");
@@ -145,11 +166,21 @@ export const RuleEditDialog: React.FC<RuleEditDialogProps> = ({
 
   const handleSave = () => {
     const check = parseRuleLine(previewLine);
-    if (check.error) {
-      pushToast({ level: "error", title: check.error || "规则格式无效" });
+    const syntaxErr = validateRuleSyntaxDetail(check);
+    if (syntaxErr) {
+      pushToast({ level: "error", title: syntaxErr || "规则格式无效" });
       return;
     }
-    let savedUid = editUid || "";
+    if (target && !legalTargets.includes(target)) {
+      pushToast({ level: "error", title: `分流目标「${target}」不存在，请重新选择有效分组` });
+      return;
+    }
+    if (type === "RULE-SET" && providerNames.length > 0 && !providerNames.includes(content.trim())) {
+      pushToast({ level: "error", title: `规则集「${content.trim()}」不存在或已停用，请重新选择` });
+      return;
+    }
+    const newUid = editUid == null ? createRuleUid() : "";
+    const savedUid = editUid || newUid;
     updateUi((prev) => {
       const items = [...prev.ruleItems];
       if (editUid != null) {
@@ -187,8 +218,6 @@ export const RuleEditDialog: React.FC<RuleEditDialogProps> = ({
         at = ln;
       }
       at = Math.max(0, Math.min(at, maxInsert));
-      const newUid = createRuleUid();
-      savedUid = newUid;
       items.splice(at, 0, { uid: newUid, raw: previewLine, source: "custom" });
       return { ...prev, ruleItems: ensureMatchLast(items) };
     });
@@ -239,9 +268,14 @@ export const RuleEditDialog: React.FC<RuleEditDialogProps> = ({
             </label>
             {type === "RULE-SET" && providerNames.length > 0 ? (
               <Select
-                value={providerNames.includes(content) ? content : providerNames[0]}
+                value={content}
                 onValueChange={setContent}
-                options={providerNames.map((nm) => ({ value: nm, label: nm }))}
+                options={[
+                  ...(content && !providerNames.includes(content)
+                    ? [{ value: content, label: `${content}（已停用/不存在）`, disabled: true }]
+                    : []),
+                  ...providerNames.map((nm) => ({ value: nm, label: nm }))
+                ]}
               />
             ) : (
               <Input
@@ -259,7 +293,12 @@ export const RuleEditDialog: React.FC<RuleEditDialogProps> = ({
           <Select
             value={target}
             onValueChange={setTarget}
-            options={legalTargets.map((t) => ({ value: t, label: t }))}
+            options={[
+              ...(target && !legalTargets.includes(target)
+                ? [{ value: target, label: `${target}（分组不存在）`, disabled: true }]
+                : []),
+              ...legalTargets.map((t) => ({ value: t, label: t }))
+            ]}
           />
         </div>
 
