@@ -1,0 +1,17 @@
+.git
+.github
+node_modules
+dist
+dist-server
+data
+out
+web
+desktop
+router
+openwrt
+tests
+docs
+.env
+.env.*
+!.env.example
+*.log

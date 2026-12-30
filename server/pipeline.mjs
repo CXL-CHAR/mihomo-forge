@@ -1,6 +1,6 @@
 // ============================================================
 // Mihomo Forge Server — 订阅全量构建流水线（客户端 mihomo + Nikki 专用工程独立构建）
-// 逐源低内存拉取（跨目标 URL 去重）→ 扁平化渲染 → mihomo -t 真机预检 → 预压缩 → 原子发布
+// 逐源低内存拉取（跨目标 URL 去重）→ 扁平化渲染 → 异步 mihomo -t 真机预检 → 预压缩 → 原子发布
 // ============================================================
 import fs from "node:fs";
 import path from "node:path";
@@ -20,7 +20,10 @@ import { fetchAndAssembleBundle, fetchAndAssembleNikkiBundle } from "./bundle.mj
 import { parseImportedNikkiProject, summarizeNikkiProject } from "./nikki-project.mjs";
 import { verifyWithMihomo, writeTempYaml } from "./verifier.mjs";
 
+const WEBHOOK_TIMEOUT_MS = 10000;
+
 let activeBuildPromise = null;
+let pendingBuild = null;
 
 async function sendWebhookNotification(webhookUrl, payload) {
   if (!webhookUrl) return;
@@ -28,7 +31,8 @@ async function sendWebhookNotification(webhookUrl, payload) {
     await fetch(webhookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS)
     });
   } catch (err) {
     console.error(`[webhook] 发送通知失败: ${err && err.message ? err.message : err}`);
@@ -40,12 +44,12 @@ function loadClientProjectFromDisk(projectPath) {
     throw new Error(`找不到客户端工程配置文件: ${projectPath}`);
   }
   const raw = JSON.parse(fs.readFileSync(projectPath, "utf8"));
-  const project = normalizeProject(raw);
-  const report = validateProject(project) || {};
+  const report = validateProject(raw) || {};
   const errors = Array.isArray(report.errors) ? report.errors : [];
   if (errors.length > 0) {
     throw new Error(`project.json 校验失败 (${errors.length} 个错误): ${errors.join("; ")}`);
   }
+  const project = normalizeProject(raw);
   return { project, projectWarnings: Array.isArray(report.warnings) ? report.warnings : [] };
 }
 
@@ -55,7 +59,7 @@ function loadNikkiProjectFromDisk(nikkiProjectPath, fallbackClientProject) {
   }
   const raw = JSON.parse(fs.readFileSync(nikkiProjectPath, "utf8"));
   const parsed = parseImportedNikkiProject(raw, fallbackClientProject);
-  const report = validateProject(parsed.project) || {};
+  const report = validateProject(parsed.rawForValidation || parsed.project) || {};
   const errors = Array.isArray(report.errors) ? report.errors : [];
   if (errors.length > 0) {
     throw new Error(`nikki-project.json 校验失败 (${errors.length} 个错误): ${errors.join("; ")}`);
@@ -68,12 +72,24 @@ function loadNikkiProjectFromDisk(nikkiProjectPath, fallbackClientProject) {
 }
 
 function countNikkiCustomNodes(nikkiProject) {
-  let count = Array.isArray(nikkiProject.customNodes) ? nikkiProject.customNodes.length : 0;
   const members = nikkiProject && nikkiProject.nikki && Array.isArray(nikkiProject.nikki.members)
     ? nikkiProject.nikki.members
     : [];
-  for (const m of members) {
-    if (m && m.enabled !== false && m.importedProject && Array.isArray(m.importedProject.customNodes)) {
+  const enabledMembers = members.filter((m) => m && m.enabled === true);
+  const anyImportedEnabled = enabledMembers.some(
+    (m) => Boolean(m.importedProject && typeof m.importedProject === "object" && !Array.isArray(m.importedProject))
+  );
+  const anyNonImportedEnabled = enabledMembers.some(
+    (m) => !(m.importedProject && typeof m.importedProject === "object" && !Array.isArray(m.importedProject))
+  );
+  // 与 src/engine/08-nikki.mjs buildFlattenedNikkiConfig 保持完全一致
+  const emitRootProviders = !anyImportedEnabled || anyNonImportedEnabled;
+
+  let count = emitRootProviders && Array.isArray(nikkiProject.customNodes)
+    ? nikkiProject.customNodes.length
+    : 0;
+  for (const m of enabledMembers) {
+    if (m.importedProject && Array.isArray(m.importedProject.customNodes)) {
       count += m.importedProject.customNodes.length;
     }
   }
@@ -84,20 +100,30 @@ async function gzipFileStreaming(srcPath, destPath) {
   await pipeline(
     fs.createReadStream(srcPath, { highWaterMark: 32 * 1024 }),
     zlib.createGzip({ level: 6 }),
-    fs.createWriteStream(destPath)
+    fs.createWriteStream(destPath, { mode: 0o600 })
   );
 }
 
-function cleanupStaged(stagedFiles) {
-  for (const item of stagedFiles) {
-    if (item.tmpPath) fs.rmSync(item.tmpPath, { force: true });
-    if (item.tmpGzPath) fs.rmSync(item.tmpGzPath, { force: true });
+function cleanupTempFiles(tempPaths) {
+  for (const p of tempPaths) {
+    if (p) fs.rmSync(p, { force: true });
   }
 }
 
 function removePublishedTarget(outDir, target) {
   fs.rmSync(path.join(outDir, `${target}.yaml`), { force: true });
   fs.rmSync(path.join(outDir, `${target}.yaml.gz`), { force: true });
+}
+
+function writeMetaAtomic(outDir, tmpDir, meta) {
+  fs.mkdirSync(tmpDir, { recursive: true });
+  fs.mkdirSync(outDir, { recursive: true });
+  const metaTmp = path.join(
+    tmpDir,
+    `meta.json.tmp.${Date.now()}.${process.pid}.${crypto.randomBytes(4).toString("hex")}`
+  );
+  fs.writeFileSync(metaTmp, JSON.stringify(meta), { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(metaTmp, path.join(outDir, "meta.json"));
 }
 
 export function readPublishedMeta(outDir) {
@@ -110,6 +136,26 @@ export function readPublishedMeta(outDir) {
   }
 }
 
+export function clearNikkiFromPublishedMeta(outDir, tmpDir) {
+  const meta = readPublishedMeta(outDir);
+  if (!meta || typeof meta !== "object") return null;
+  const nextMeta = Object.assign({}, meta, {
+    nikkiTotalNodes: 0,
+    nikkiProviders: [],
+    nikkiUserinfo: null,
+    nikkiUserinfoHeader: "",
+    nikkiSummary: null,
+    targets: Object.assign({}, meta.targets || {}, {
+      nikki: {
+        skipped: true,
+        reason: "nikki_project_missing"
+      }
+    })
+  });
+  writeMetaAtomic(outDir, tmpDir, nextMeta);
+  return nextMeta;
+}
+
 async function executeBuildOnce(config, hooks = {}) {
   ensureDataDirs(config);
   const startedAt = Date.now();
@@ -120,6 +166,7 @@ async function executeBuildOnce(config, hooks = {}) {
 
   const sharedFetchCache = new Map();
   const stagedFiles = [];
+  const tempFilesToClean = new Set();
   const targetsMeta = {};
   const allWarnings = [];
   const verifyFn = typeof hooks.verifyFn === "function" ? hooks.verifyFn : verifyWithMihomo;
@@ -142,10 +189,12 @@ async function executeBuildOnce(config, hooks = {}) {
       clientAssembled = await fetchAndAssembleBundle(clientLoaded.project, {
         cacheDir: config.cacheDir,
         now,
+        concurrency: config.fetchConcurrency,
         timeoutMs: config.fetchTimeoutMs,
         maxPayloadBytes: config.maxPayloadBytes,
         retries: config.fetchRetries,
         proxyUrl: config.proxyUrl,
+        allowPrivateFetch: config.allowPrivateFetch,
         userinfoMode: config.userinfoMode,
         primaryProviderId: config.primaryProviderId,
         fetchFn: hooks.fetchFn,
@@ -163,7 +212,9 @@ async function executeBuildOnce(config, hooks = {}) {
           warnings: allWarnings,
           timestamp: now.toISOString()
         });
-        throw new Error(errMsg);
+        const abortErr = new Error(errMsg);
+        abortErr.webhookNotified = true;
+        throw abortErr;
       }
 
       let yamlText = buildFlattenedFullConfig(clientLoaded.project, clientAssembled.bundle, {
@@ -175,20 +226,22 @@ async function executeBuildOnce(config, hooks = {}) {
       const bytes = Buffer.byteLength(yamlText, "utf8");
       const etag = '"' + crypto.createHash("sha256").update(yamlText).digest("hex").slice(0, 16) + '"';
       const tmpPath = writeTempYaml(config.tmpDir, "mihomo", yamlText);
+      const tmpGzPath = `${tmpPath}.gz`;
+      tempFilesToClean.add(tmpPath);
+      tempFilesToClean.add(tmpGzPath);
       yamlText = ""; // 立即释放大字符串
 
-      const verifyRes = verifyFn(tmpPath, {
+      const verifyRes = await verifyFn(tmpPath, {
         mihomoBin: config.mihomoBin,
         mihomoMemLimit: config.mihomoMemLimit,
         mihomoGogc: config.mihomoGogc,
+        proxyUrl: config.proxyUrl,
         skipMihomoVerify: config.skipMihomoVerify
       });
       if (!verifyRes.ok) {
-        fs.rmSync(tmpPath, { force: true });
         throw new Error(`目标 [mihomo] 未通过 mihomo -t 校验 (exit ${verifyRes.exitCode}): ${verifyRes.output}`);
       }
 
-      const tmpGzPath = `${tmpPath}.gz`;
       await gzipFileStreaming(tmpPath, tmpGzPath);
 
       stagedFiles.push({
@@ -235,10 +288,12 @@ async function executeBuildOnce(config, hooks = {}) {
         nikkiAssembled = await fetchAndAssembleNikkiBundle(nikkiLoaded.project, {
           cacheDir: config.cacheDir,
           now,
+          concurrency: config.fetchConcurrency,
           timeoutMs: config.fetchTimeoutMs,
           maxPayloadBytes: config.maxPayloadBytes,
           retries: config.fetchRetries,
           proxyUrl: config.proxyUrl,
+          allowPrivateFetch: config.allowPrivateFetch,
           userinfoMode: config.userinfoMode,
           primaryProviderId: config.primaryProviderId,
           fetchFn: hooks.fetchFn,
@@ -256,7 +311,9 @@ async function executeBuildOnce(config, hooks = {}) {
             warnings: allWarnings,
             timestamp: now.toISOString()
           });
-          throw new Error(errMsg);
+          const abortErr = new Error(errMsg);
+          abortErr.webhookNotified = true;
+          throw abortErr;
         }
 
         let nikkiYaml = buildFlattenedNikkiConfig(nikkiLoaded.project, nikkiAssembled.bundle, {
@@ -267,20 +324,22 @@ async function executeBuildOnce(config, hooks = {}) {
         const bytes = Buffer.byteLength(nikkiYaml, "utf8");
         const etag = '"' + crypto.createHash("sha256").update(nikkiYaml).digest("hex").slice(0, 16) + '"';
         const tmpPath = writeTempYaml(config.tmpDir, "nikki", nikkiYaml);
+        const tmpGzPath = `${tmpPath}.gz`;
+        tempFilesToClean.add(tmpPath);
+        tempFilesToClean.add(tmpGzPath);
         nikkiYaml = "";
 
-        const verifyRes = verifyFn(tmpPath, {
+        const verifyRes = await verifyFn(tmpPath, {
           mihomoBin: config.mihomoBin,
           mihomoMemLimit: config.mihomoMemLimit,
           mihomoGogc: config.mihomoGogc,
+          proxyUrl: config.proxyUrl,
           skipMihomoVerify: config.skipMihomoVerify
         });
         if (!verifyRes.ok) {
-          fs.rmSync(tmpPath, { force: true });
           throw new Error(`目标 [nikki] 未通过 mihomo -t 校验 (exit ${verifyRes.exitCode}): ${verifyRes.output}`);
         }
 
-        const tmpGzPath = `${tmpPath}.gz`;
         await gzipFileStreaming(tmpPath, tmpGzPath);
 
         stagedFiles.push({
@@ -307,7 +366,9 @@ async function executeBuildOnce(config, hooks = {}) {
     // 3) 全部校验通过后再原子替换上线（含预压缩 .gz）
     for (const item of stagedFiles) {
       fs.renameSync(item.tmpPath, item.finalPath);
+      tempFilesToClean.delete(item.tmpPath);
       fs.renameSync(item.tmpGzPath, item.finalGzPath);
+      tempFilesToClean.delete(item.tmpGzPath);
     }
     if (removeStaleNikki) {
       removePublishedTarget(config.outDir, "nikki");
@@ -340,9 +401,7 @@ async function executeBuildOnce(config, hooks = {}) {
       warnings: allWarnings
     };
 
-    const metaTmp = path.join(config.tmpDir, `meta.json.tmp.${Date.now()}`);
-    fs.writeFileSync(metaTmp, JSON.stringify(meta), "utf8");
-    fs.renameSync(metaTmp, path.join(config.outDir, "meta.json"));
+    writeMetaAtomic(config.outDir, config.tmpDir, meta);
 
     const allProviderStatuses = []
       .concat(clientAssembled ? clientAssembled.providerStatuses : [])
@@ -359,29 +418,81 @@ async function executeBuildOnce(config, hooks = {}) {
 
     return meta;
   } catch (err) {
-    cleanupStaged(stagedFiles);
-    await sendWebhookNotification(config.webhookUrl, {
-      event: "build_failed",
-      message: String(err && err.message ? err.message : err),
-      warnings: allWarnings,
-      timestamp: now.toISOString()
-    });
+    cleanupTempFiles(tempFilesToClean);
+    if (!(err && err.webhookNotified)) {
+      await sendWebhookNotification(config.webhookUrl, {
+        event: "build_failed",
+        message: String(err && err.message ? err.message : err),
+        warnings: allWarnings,
+        timestamp: now.toISOString()
+      });
+    }
     throw err;
   } finally {
     sharedFetchCache.clear();
   }
 }
 
-export function runBuildPipeline(config, hooks = {}) {
-  if (activeBuildPromise) {
-    return activeBuildPromise;
-  }
-  activeBuildPromise = executeBuildOnce(config, hooks).finally(() => {
+function startBuild(config, hooks) {
+  const runPromise = executeBuildOnce(config, hooks).finally(() => {
     activeBuildPromise = null;
+    if (pendingBuild) {
+      const next = pendingBuild;
+      pendingBuild = null;
+      startBuild(next.config, next.hooks).then(next.resolve, next.reject);
+    }
   });
-  return activeBuildPromise;
+  activeBuildPromise = runPromise;
+  return runPromise;
+}
+
+/**
+ * 串行单飞 + 尾随重跑调度：
+ * - 无在途构建：立即执行；
+ * - forceNew=true（配置保存/删除后的刷新）：若当前有在途构建，排队在当前轮结束后基于最新磁盘配置再跑一轮并返回新一轮 Promise；
+ * - forceNew=false（普通定时/手动刷新）：复用在途或待执行的最新构建 Promise。
+ */
+export function runBuildPipeline(config, hooks = {}, runOptions = {}) {
+  const forceNew = Boolean(runOptions && runOptions.forceNew);
+  if (!activeBuildPromise) {
+    return startBuild(config, hooks);
+  }
+  if (!forceNew) {
+    return pendingBuild ? pendingBuild.promise : activeBuildPromise;
+  }
+  if (pendingBuild) {
+    pendingBuild.config = config;
+    pendingBuild.hooks = hooks;
+    return pendingBuild.promise;
+  }
+  let resolvePending;
+  let rejectPending;
+  const promise = new Promise((resolve, reject) => {
+    resolvePending = resolve;
+    rejectPending = reject;
+  });
+  pendingBuild = {
+    config,
+    hooks,
+    promise,
+    resolve: resolvePending,
+    reject: rejectPending
+  };
+  return promise;
+}
+
+export async function waitForActiveBuild() {
+  while (activeBuildPromise || pendingBuild) {
+    const target = pendingBuild ? pendingBuild.promise : activeBuildPromise;
+    if (!target) break;
+    try {
+      await target;
+    } catch {
+      // 调用方仅等待锁释放，不吞原构建调用方的异常
+    }
+  }
 }
 
 export function isBuildRunning() {
-  return activeBuildPromise !== null;
+  return activeBuildPromise !== null || pendingBuild !== null;
 }

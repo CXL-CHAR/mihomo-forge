@@ -176,8 +176,10 @@ export function parseImportedNikkiProject(raw, fallbackClientProject = null) {
     nikki: Object.assign({}, raw.nikki, { enabled: true })
   });
 
-  const normalized = reconcileOwnerProviders(normalizeProject(mergedInput));
-  return { kind, project: normalized };
+  // 先对原始输入执行主用户 providers 对账，保留原始字段供 validateProject(rawForValidation) 校验
+  const rawForValidation = reconcileOwnerProviders(mergedInput);
+  const normalized = reconcileOwnerProviders(normalizeProject(rawForValidation));
+  return { kind, project: normalized, rawForValidation };
 }
 
 /**

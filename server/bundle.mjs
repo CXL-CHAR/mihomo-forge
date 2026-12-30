@@ -16,6 +16,8 @@ import {
   writeProviderSnapshot
 } from "./fetcher.mjs";
 
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function isValidProxyObject(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
   const name = String(obj.name == null ? "" : obj.name).trim();
@@ -159,6 +161,20 @@ function processSingleProviderResult(state, project, prov, res, options) {
     fetchedAt = res.fetchedAt || nowIso;
     status = res.status || "fresh";
     errorMessage = res.errorMessage || "";
+    // 命中本轮跨目标共享缓存且数据新鲜时，同步落盘当前 snapKey 快照，避免后续独立降级无盘可用
+    if (cacheDir && status === "fresh" && parsedProxies.length > 0) {
+      writeProviderSnapshot(cacheDir, snapKey, {
+        providerId: pid,
+        url: prov.url || "",
+        fetchedAt,
+        parser,
+        userinfo,
+        proxies: parsedProxies,
+        hosts,
+        proxyDnsPolicy,
+        proxyDnsDirectDomains
+      });
+    }
   } else if (res && res.ok && res.content) {
     const parsed = parseUpstreamProxiesLossless(res.content);
     if (parsed.proxies.length > 0) {
@@ -248,6 +264,20 @@ function processSingleProviderResult(state, project, prov, res, options) {
         fetchedAt = snap.fetchedAt || nowIso;
         status = "stale";
         state.warnings.push(`[${pid}] ${errorMessage}，已降级复用 ${fetchedAt} 的缓存快照 (${parsedProxies.length} 个节点)`);
+        if (sharedFetchCache && prov.url && !sharedFetchCache.has(fetchCacheKey)) {
+          sharedFetchCache.set(fetchCacheKey, {
+            __fromSharedCache: true,
+            status: "stale",
+            fetchedAt,
+            parser,
+            userinfo,
+            proxies: parsedProxies,
+            hosts,
+            proxyDnsPolicy,
+            proxyDnsDirectDomains,
+            errorMessage
+          });
+        }
       }
     }
 
@@ -270,8 +300,9 @@ function processSingleProviderResult(state, project, prov, res, options) {
     state.warnings.push(`[${pid}] ${errorMessage}，已复用本轮缓存快照 (${parsedProxies.length} 个节点)`);
   }
 
-  // 1) 汇总 hosts 与节点专属 DoH/DoT
+  // 1) 汇总 hosts 与节点专属 DoH/DoT（过滤原型污染键）
   for (const domain of Object.keys(hosts)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(domain)) continue;
     const val = hosts[domain];
     if (Object.prototype.hasOwnProperty.call(state.extraHosts, domain)) {
       const prev = JSON.stringify(state.extraHosts[domain]);
@@ -283,6 +314,7 @@ function processSingleProviderResult(state, project, prov, res, options) {
     state.extraHosts[domain] = val;
   }
   for (const domain of Object.keys(proxyDnsPolicy)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(domain)) continue;
     state.extraProxyDns[domain] = proxyDnsPolicy[domain];
   }
   for (const d of proxyDnsDirectDomains) {
@@ -328,8 +360,8 @@ function createAssembleState() {
   return {
     nodes: [],
     usedNames: new Set(),
-    extraHosts: {},
-    extraProxyDns: {},
+    extraHosts: Object.create(null),
+    extraProxyDns: Object.create(null),
     directDomainsSet: new Set(),
     warnings: [],
     providerStatuses: []
@@ -354,24 +386,71 @@ function finalizeAssembleState(state, options) {
   };
 }
 
-async function fetchOneSource(prov, customFetch, options) {
+async function fetchOneSource(prov, customFetch, options, inFlightMap = null) {
   const sharedFetchCache = options.sharedFetchCache instanceof Map ? options.sharedFetchCache : null;
   const fetchCacheKey = `${prov.url || ""}\0${prov.ua || DEFAULT_UA}`;
   if (sharedFetchCache && prov.url && sharedFetchCache.has(fetchCacheKey)) {
     return sharedFetchCache.get(fetchCacheKey);
   }
-  return customFetch(prov.url, {
+  if (inFlightMap && prov.url && inFlightMap.has(fetchCacheKey)) {
+    const rawRes = await inFlightMap.get(fetchCacheKey);
+    if (sharedFetchCache && sharedFetchCache.has(fetchCacheKey)) {
+      return sharedFetchCache.get(fetchCacheKey);
+    }
+    return rawRes;
+  }
+  const p = Promise.resolve(customFetch(prov.url, {
     ua: prov.ua || DEFAULT_UA,
     timeoutMs: options.timeoutMs,
     maxPayloadBytes: options.maxPayloadBytes,
     retries: options.retries,
-    proxyUrl: options.proxyUrl
-  });
+    proxyUrl: options.proxyUrl,
+    allowPrivateFetch: options.allowPrivateFetch
+  }));
+  if (inFlightMap && prov.url) inFlightMap.set(fetchCacheKey, p);
+  try {
+    return await p;
+  } finally {
+    if (inFlightMap && prov.url) inFlightMap.delete(fetchCacheKey);
+  }
+}
+
+async function runWithBoundedConcurrency(items, getProv, customFetch, options, processItem) {
+  const concurrency = Math.max(1, Number(options.concurrency || 1));
+  if (concurrency <= 1) {
+    for (const item of items) {
+      const res = await fetchOneSource(getProv(item), customFetch, options);
+      processItem(item, res);
+      if (res && typeof res === "object" && !res.__fromSharedCache) res.content = "";
+    }
+    return;
+  }
+
+  for (let start = 0; start < items.length; start += concurrency) {
+    const batch = items.slice(start, start + concurrency);
+    const inFlightMap = new Map();
+    const batchResults = await Promise.all(
+      batch.map((item) => fetchOneSource(getProv(item), customFetch, options, inFlightMap))
+    );
+    for (let i = 0; i < batch.length; i += 1) {
+      const item = batch[i];
+      const prov = getProv(item);
+      const sharedFetchCache = options.sharedFetchCache instanceof Map ? options.sharedFetchCache : null;
+      const fetchCacheKey = `${prov.url || ""}\0${prov.ua || DEFAULT_UA}`;
+      let res = batchResults[i];
+      // 若同批前一个相同 URL 已经解析并写入 sharedFetchCache，直接复用解析结果
+      if (res && !res.__fromSharedCache && sharedFetchCache && prov.url && sharedFetchCache.has(fetchCacheKey)) {
+        res = sharedFetchCache.get(fetchCacheKey);
+      }
+      processItem(item, res);
+      if (res && typeof res === "object" && !res.__fromSharedCache) res.content = "";
+    }
+  }
 }
 
 /**
  * 低内存逐源拉取并即时解析整合（客户端工程）：
- * 每次仅在内存中保留当前单个订阅的原始文本，解析落盘后立即释放，防止多份大订阅同时常驻 V8 堆。
+ * 默认 FETCH_CONCURRENCY=1 时逐源流式拉取，支持配置并发度按批拉取并保持确定性顺序。
  */
 export async function fetchAndAssembleBundle(project, options = {}) {
   const providers = Array.isArray(project && project.providers) ? project.providers : [];
@@ -379,25 +458,28 @@ export async function fetchAndAssembleBundle(project, options = {}) {
   const nowIso = (options.now instanceof Date ? options.now : new Date()).toISOString();
   const state = createAssembleState();
 
-  for (const prov of providers) {
-    const res = await fetchOneSource(prov, customFetch, options);
-    processSingleProviderResult(state, project, prov, res, {
-      cacheDir: options.cacheDir || "",
-      nowIso,
-      namespaceId: prov.id,
-      cacheKey: prov.id,
-      sharedFetchCache: options.sharedFetchCache
-    });
-    // 主动断开原始大字符串引用，便于 V8 立即回收
-    if (res && typeof res === "object" && !res.__fromSharedCache) res.content = "";
-  }
+  await runWithBoundedConcurrency(
+    providers,
+    (prov) => prov,
+    customFetch,
+    options,
+    (prov, res) => {
+      processSingleProviderResult(state, project, prov, res, {
+        cacheDir: options.cacheDir || "",
+        nowIso,
+        namespaceId: prov.id,
+        cacheKey: prov.id,
+        sharedFetchCache: options.sharedFetchCache
+      });
+    }
+  );
 
   return finalizeAssembleState(state, options);
 }
 
 /**
  * 低内存逐源拉取并即时解析整合（Nikki 专用工程：包含根工程与所有启用成员的 importedProject 订阅源）。
- * 若同一轮构建已拉取过相同 URL+UA（例如与客户端 project.json 共用的机场），直接复用紧凑解析结果，零重复请求。
+ * 根订阅使用独立缓存前缀 nikki_root__，避免与客户端 project.json 的同名 provider ID 互相覆写磁盘快照。
  */
 export async function fetchAndAssembleNikkiBundle(nikkiProject, options = {}) {
   const sources = collectNikkiFetchSources(nikkiProject);
@@ -405,20 +487,24 @@ export async function fetchAndAssembleNikkiBundle(nikkiProject, options = {}) {
   const nowIso = (options.now instanceof Date ? options.now : new Date()).toISOString();
   const state = createAssembleState();
 
-  for (const src of sources) {
-    const prov = src.provider;
-    const res = await fetchOneSource(prov, customFetch, options);
-    const cacheKey = src.isRoot ? src.namespaceId : `nikki__${src.namespaceId}`;
-    processSingleProviderResult(state, src.sourceProject, prov, res, {
-      cacheDir: options.cacheDir || "",
-      nowIso,
-      namespaceId: src.namespaceId,
-      cacheKey,
-      memberName: src.memberName || "",
-      sharedFetchCache: options.sharedFetchCache
-    });
-    if (res && typeof res === "object" && !res.__fromSharedCache) res.content = "";
-  }
+  await runWithBoundedConcurrency(
+    sources,
+    (src) => src.provider,
+    customFetch,
+    options,
+    (src, res) => {
+      const prov = src.provider;
+      const cacheKey = src.isRoot ? `nikki_root__${src.namespaceId}` : `nikki__${src.namespaceId}`;
+      processSingleProviderResult(state, src.sourceProject, prov, res, {
+        cacheDir: options.cacheDir || "",
+        nowIso,
+        namespaceId: src.namespaceId,
+        cacheKey,
+        memberName: src.memberName || "",
+        sharedFetchCache: options.sharedFetchCache
+      });
+    }
+  );
 
   return finalizeAssembleState(state, options);
 }

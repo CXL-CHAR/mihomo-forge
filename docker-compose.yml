@@ -3,6 +3,7 @@ services:
     build: .
     image: mihomo-forge-server:latest
     container_name: mihomo-forge-server
+    init: true
     restart: unless-stopped
     mem_limit: 512m
     memswap_limit: 1g

@@ -73,6 +73,7 @@ export function loadServerConfig(env = process.env) {
     fetchTimeoutMs: parsePositiveInt(env.FETCH_TIMEOUT_MS, 15000),
     fetchRetries: parsePositiveInt(env.FETCH_RETRIES, 2),
     maxPayloadBytes: parsePositiveInt(env.MAX_PAYLOAD_BYTES, 4 * 1024 * 1024),
+    allowPrivateFetch: parseBool(env.ALLOW_PRIVATE_FETCH, false),
     proxyUrl: String(env.PROXY_URL || "").trim(),
     mihomoBin: String(env.MIHOMO_BIN || "mihomo").trim(),
     // 限制 mihomo -t 子进程 Go 运行时内存上限，防止 1G 机器 OOM
@@ -99,8 +100,7 @@ export function ensureDataDirs(config) {
 
 export function safeTokenEqual(actual, expected) {
   if (!actual || !expected) return false;
-  const a = Buffer.from(String(actual), "utf8");
-  const b = Buffer.from(String(expected), "utf8");
-  if (a.length !== b.length) return false;
+  const a = crypto.createHash("sha256").update(String(actual), "utf8").digest();
+  const b = crypto.createHash("sha256").update(String(expected), "utf8").digest();
   return crypto.timingSafeEqual(a, b);
 }

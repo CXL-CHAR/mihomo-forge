@@ -283,8 +283,7 @@
             <label for="ruleSourceBase">内置规则集镜像源</label>
             <select id="ruleSourceBase">
               <option value="fastly">fastly (jsDelivr Fastly)</option>
-              <option value="gcore">gcore (jsDelivr Gcore)</option>
-              <option value="ghproxy">ghproxy (GitHub 代理镜像)</option>
+              <option value="jsdelivr">jsdelivr (jsDelivr 主站)</option>
               <option value="github">github (GitHub Raw 直连)</option>
               <option value="custom">custom (自定义前缀)</option>
             </select>
@@ -415,11 +414,12 @@
   <script>
     const REGION_LABELS = [
       ["HK", "🇭🇰 香港"], ["TW", "🇹🇼 台湾"], ["JP", "🇯🇵 日本"], ["SG", "🇸🇬 新加坡"],
-      ["US", "🇺🇸 美国"], ["KR", "🇰🇷 韩国"], ["GB", "🇬🇧 英国"], ["DE", "🇩🇪 德国"],
-      ["FR", "🇫🇷 法国"], ["NL", "🇳🇱 荷兰"], ["CA", "🇨🇦 加拿大"], ["AU", "🇦🇺 澳大利亚"],
-      ["IN", "🇮🇳 印度"], ["TR", "🇹🇷 土耳其"], ["RU", "🇷🇺 俄罗斯"]
+      ["US", "🇺🇸 美国"], ["DE", "🇩🇪 德国"], ["KR", "🇰🇷 韩国"], ["GB", "🇬🇧 英国"],
+      ["CA", "🇨🇦 加拿大"], ["AU", "🇦🇺 澳大利亚"], ["FR", "🇫🇷 法国"], ["NL", "🇳🇱 荷兰"],
+      ["IN", "🇮🇳 印度"], ["TR", "🇹🇷 土耳其"], ["TH", "🇹🇭 泰国"]
     ];
     const BUILTIN_RPS = ["private", "reject", "direct", "proxy"];
+    const DISABLED_RULE_PREFIX = "# [disabled] ";
 
     let adminToken = "";
     let statusData = null;
@@ -427,6 +427,8 @@
     let nikkiProjectData = null;
     let nikkiSummaryData = null;
     let nikkiExists = false;
+    let nikkiDirty = false;
+    let rawDirty = false;
     let currentTab = "overview";
 
     const $ = (id) => document.getElementById(id);
@@ -473,6 +475,8 @@
       nikkiExists = Boolean(nk && nk.exists);
       nikkiProjectData = nk ? nk.project : null;
       nikkiSummaryData = nk ? nk.summary : null;
+      nikkiDirty = false;
+      rawDirty = false;
       renderAll();
     }
 
@@ -517,7 +521,7 @@
                 ${statusTag}
                 <span class="code-line">${escapeHtml(full)}</span>
               </div>
-              <button class="sm" type="button" onclick="copyText('${full.replace(/'/g, "\\'")}')">复制链接</button>
+              <button class="sm" type="button" onclick="copyText(${escapeHtml(JSON.stringify(full))})">复制链接</button>
             </div>
           `;
         }).join("");
@@ -649,8 +653,8 @@
 
       const items = (projectData.rules && Array.isArray(projectData.rules.items)) ? projectData.rules.items : [];
       $("rulesTextarea").value = items
-        .filter((it) => it && !it.disabled && it.raw)
-        .map((it) => it.raw)
+        .filter((it) => it && it.raw)
+        .map((it) => (it.disabled ? `${DISABLED_RULE_PREFIX}${it.raw}` : it.raw))
         .join("\n");
     }
 
@@ -827,10 +831,12 @@
       const nikkiRel = st.subPaths && st.subPaths.nikki ? st.subPaths.nikki : "";
       const nikkiUrl = nikkiRel ? (origin + nikkiRel) : "";
 
-      if (nikkiProjectData) {
-        $("nikkiRawJsonTextarea").value = JSON.stringify(nikkiProjectData, null, 2);
-      } else if (document.activeElement !== $("nikkiRawJsonTextarea")) {
-        $("nikkiRawJsonTextarea").value = "";
+      if (!nikkiDirty) {
+        if (nikkiProjectData) {
+          $("nikkiRawJsonTextarea").value = JSON.stringify(nikkiProjectData, null, 2);
+        } else if (document.activeElement !== $("nikkiRawJsonTextarea")) {
+          $("nikkiRawJsonTextarea").value = "";
+        }
       }
 
       if (!nikkiExists || !nikkiSummaryData) {
@@ -866,7 +872,7 @@
             <span class="badge ok" style="margin-right: 6px;">nikki.yaml</span>
             <span class="code-line">${escapeHtml(nikkiUrl)}</span>
           </div>
-          <button class="sm" type="button" onclick="copyText('${nikkiUrl.replace(/'/g, "\\'")}')">复制 Nikki 订阅链接</button>
+          <button class="sm" type="button" onclick="copyText(${escapeHtml(JSON.stringify(nikkiUrl))})">复制 Nikki 订阅链接</button>
         </div>
       ` : `<div class="muted" style="margin-top: 10px;">提示：需在服务端 .env 的 BUILD_TARGETS 中包含 nikki 才会对外开放 nikki.yaml 订阅路由。</div>`;
 
@@ -903,7 +909,9 @@
     }
 
     function renderRaw() {
-      $("rawJsonTextarea").value = JSON.stringify(projectData, null, 2);
+      if (!rawDirty) {
+        $("rawJsonTextarea").value = JSON.stringify(projectData, null, 2);
+      }
     }
 
     function renderAll() {
@@ -915,10 +923,12 @@
       renderRaw();
     }
 
-    function syncFormToProject() {
+    function syncFormToProject(opts = {}) {
+      const skipCustomNodes = Boolean(opts && opts.skipCustomNodes);
       if (currentTab === "raw") {
         const parsed = JSON.parse($("rawJsonTextarea").value);
         projectData = parsed;
+        rawDirty = false;
         return;
       }
 
@@ -966,13 +976,43 @@
       });
       projectData.customRuleProviders = nextRp;
 
-      // Rules lines
-      const lines = $("rulesTextarea").value
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter((s) => s && !s.startsWith("#"));
+      // Rules lines（保留 disabled: true 停用规则与既有规则 source/modified 元数据）
+      const prevRuleItems = (projectData.rules && Array.isArray(projectData.rules.items)) ? projectData.rules.items : [];
+      const prevRuleMetaMap = new Map();
+      for (const it of prevRuleItems) {
+        if (!it || !it.raw) continue;
+        const key = String(it.raw).trim();
+        if (!prevRuleMetaMap.has(key)) prevRuleMetaMap.set(key, []);
+        prevRuleMetaMap.get(key).push({
+          source: it.source || "custom",
+          modified: it.modified === true
+        });
+      }
+      const nextRuleItems = [];
+      for (const line of $("rulesTextarea").value.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let disabled = false;
+        let rawLine = trimmed;
+        if (trimmed.startsWith(DISABLED_RULE_PREFIX)) {
+          disabled = true;
+          rawLine = trimmed.slice(DISABLED_RULE_PREFIX.length).trim();
+          if (!rawLine) continue;
+        } else if (trimmed.startsWith("#")) {
+          continue;
+        }
+        const queue = prevRuleMetaMap.get(rawLine);
+        const prevMeta = queue && queue.length > 0 ? queue.shift() : null;
+        const entry = {
+          raw: rawLine,
+          source: prevMeta ? prevMeta.source : "custom"
+        };
+        if (prevMeta && prevMeta.modified) entry.modified = true;
+        if (disabled) entry.disabled = true;
+        nextRuleItems.push(entry);
+      }
       projectData.rules = Object.assign({}, projectData.rules || {}, {
-        items: lines.map((raw) => ({ raw, source: "custom" }))
+        items: nextRuleItems
       });
 
       // Regions & customNodes
@@ -1015,32 +1055,44 @@
         else delete item.proxies;
         if (providers.length > 0) item.providers = providers;
         else delete item.providers;
-        if (strategy) item.strategy = strategy;
-        else if (type !== "load-balance") delete item.strategy;
+        if (strategy && type === "load-balance") item.strategy = strategy;
+        else delete item.strategy;
         nextCg.push(item);
       });
       projectData.customGroups = nextCg;
 
-      const customNodesRaw = $("customNodesTextarea").value.trim();
-      projectData.customNodes = customNodesRaw ? JSON.parse(customNodesRaw) : [];
+      if (!skipCustomNodes) {
+        const customNodesRaw = $("customNodesTextarea").value.trim();
+        projectData.customNodes = customNodesRaw ? JSON.parse(customNodesRaw) : [];
+      }
+    }
+
+    function safeSyncForm(opts) {
+      try {
+        syncFormToProject(opts);
+        return true;
+      } catch (err) {
+        showToast(`JSON 格式有误：${err.message}`, true);
+        return false;
+      }
     }
 
     window.removeProvider = (idx) => {
-      syncFormToProject();
+      if (!safeSyncForm({ skipCustomNodes: true })) return;
       projectData.providers.splice(idx, 1);
       renderProviders();
       renderRaw();
     };
 
     window.removeCustomRp = (idx) => {
-      syncFormToProject();
+      if (!safeSyncForm({ skipCustomNodes: true })) return;
       projectData.customRuleProviders.splice(idx, 1);
       renderRules();
       renderRaw();
     };
 
     window.removeCustomGroup = (idx) => {
-      syncFormToProject();
+      if (!safeSyncForm({ skipCustomNodes: true })) return;
       projectData.customGroups.splice(idx, 1);
       renderCustomGroups();
       renderRuleTargetsHint();
@@ -1048,7 +1100,7 @@
     };
 
     window.moveCustomGroup = (idx, dir) => {
-      syncFormToProject();
+      if (!safeSyncForm({ skipCustomNodes: true })) return;
       const list = projectData.customGroups || [];
       const target = idx + dir;
       if (target < 0 || target >= list.length) return;
@@ -1146,6 +1198,7 @@
         nikkiExists = true;
         nikkiProjectData = res.project;
         nikkiSummaryData = res.summary;
+        nikkiDirty = false;
         await loadAll();
         const kindMap = {
           "nikki-bundled": "Nikki 完整工程单文件",
@@ -1175,6 +1228,7 @@
         nikkiExists = false;
         nikkiProjectData = null;
         nikkiSummaryData = null;
+        nikkiDirty = false;
         $("nikkiRawJsonTextarea").value = "";
         await loadAll();
         showToast("已清除 Nikki 专用工程并下线 nikki.yaml");
@@ -1185,11 +1239,25 @@
       }
     }
 
+    $("nikkiRawJsonTextarea").addEventListener("input", () => {
+      nikkiDirty = true;
+    });
+    $("rawJsonTextarea").addEventListener("input", () => {
+      rawDirty = true;
+    });
+
     // Tab 切换
     document.querySelectorAll(".tab").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (currentTab !== "nikki") {
-          try { syncFormToProject(); } catch { /* ignore while switching */ }
+        if (currentTab === "raw") {
+          try {
+            syncFormToProject();
+          } catch (err) {
+            rawDirty = true;
+            showToast(`原始 JSON 存在语法错误，已保留未保存内容：${err.message}`, true);
+          }
+        } else if (currentTab !== "nikki") {
+          try { syncFormToProject({ skipCustomNodes: currentTab !== "regions" }); } catch { /* ignore while switching */ }
         }
         currentTab = btn.getAttribute("data-tab");
         document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
@@ -1201,7 +1269,7 @@
     });
 
     $("addProviderBtn").addEventListener("click", () => {
-      syncFormToProject();
+      if (!safeSyncForm({ skipCustomNodes: true })) return;
       const idx = (projectData.providers || []).length + 1;
       const num = String(idx).padStart(2, "0");
       projectData.providers.push({
@@ -1216,7 +1284,7 @@
     });
 
     $("addCustomGroupBtn").addEventListener("click", () => {
-      syncFormToProject();
+      if (!safeSyncForm({ skipCustomNodes: true })) return;
       projectData.customGroups = projectData.customGroups || [];
       projectData.customGroups.push({
         name: "自建分组_" + (projectData.customGroups.length + 1),
@@ -1234,7 +1302,7 @@
     });
 
     $("addCustomRpBtn").addEventListener("click", () => {
-      syncFormToProject();
+      if (!safeSyncForm({ skipCustomNodes: true })) return;
       projectData.customRuleProviders = projectData.customRuleProviders || [];
       projectData.customRuleProviders.push({
         name: `custom_rules_${projectData.customRuleProviders.length + 1}`,
@@ -1282,6 +1350,7 @@
           return;
         }
         projectData = parsed;
+        rawDirty = false;
         renderAll();
         showToast(`已导入 ${file.name}，请点击「保存并立即更新订阅」生效`);
       } catch (err) {
@@ -1303,6 +1372,7 @@
           return;
         }
         $("nikkiRawJsonTextarea").value = JSON.stringify(parsed, null, 2);
+        nikkiDirty = true;
         showToast(`已载入 ${file.name}，请点击「保存 Nikki 并立即更新订阅」生效`);
       } catch (err) {
         showToast(`Nikki 工程导入失败：${err.message}`, true);
@@ -1341,6 +1411,7 @@
     $("applyRawJsonBtn").addEventListener("click", () => {
       try {
         projectData = JSON.parse($("rawJsonTextarea").value);
+        rawDirty = false;
         renderAll();
         showToast("已将原始 JSON 同步到表单");
       } catch (err) {
@@ -1361,12 +1432,19 @@
       $("loginErr").textContent = "";
       try {
         await loadAll();
-        if (save) localStorage.setItem("mf_admin_token", adminToken);
-        else sessionStorage.setItem("mf_admin_token", adminToken);
+        if (save) {
+          localStorage.setItem("mf_admin_token", adminToken);
+          sessionStorage.removeItem("mf_admin_token");
+        } else {
+          sessionStorage.setItem("mf_admin_token", adminToken);
+          localStorage.removeItem("mf_admin_token");
+        }
         $("loginView").classList.add("hidden");
         $("appView").classList.remove("hidden");
       } catch (err) {
         adminToken = "";
+        localStorage.removeItem("mf_admin_token");
+        sessionStorage.removeItem("mf_admin_token");
         $("loginErr").textContent = `登录失败：${err.message}`;
       } finally {
         $("loginBtn").disabled = false;
